@@ -6,6 +6,7 @@ import asyncio
 import signal
 from contextlib import suppress
 
+import httpx
 from redis.asyncio import Redis
 
 from app.adapters.registry import AdapterRegistry
@@ -28,12 +29,13 @@ async def _run_worker() -> None:
         encoding="utf-8",
         decode_responses=True,
     )
+    http_client = httpx.AsyncClient(timeout=30.0)
     cipher = TokenCipher.from_settings(settings)
     identity_store = RedisChannelIdentityStore(redis_client, cipher)
 
     adapters = AdapterRegistry()
-    adapters.register(SlackAdapter.from_settings(settings))
-    adapters.register(TelegramAdapter.from_settings(settings))
+    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
 
     debouncer = RedisDebounceBuffer(
         redis_client,
@@ -55,6 +57,7 @@ async def _run_worker() -> None:
     try:
         await worker.run_forever(stop_event)
     finally:
+        await http_client.aclose()
         await redis_client.aclose()
 
 

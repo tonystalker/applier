@@ -42,14 +42,16 @@ def test_highlight_text_spans_handles_overlapping_and_special_chars() -> None:
 
 
 def test_extract_urls_deduplicates_and_strips_trailing_punctuation() -> None:
-    """URLs are extracted in order with trailing punctuation cleaned."""
+    """URLs are extracted in order with trailing punctuation and Slack pipes cleaned."""
     text = (
         "Check https://github.com/alice/bitcask-go, and also "
-        "https://alice.dev/portfolio! Duplicate: https://github.com/alice/bitcask-go."
+        "https://alice.dev/portfolio! Duplicate: https://github.com/alice/bitcask-go. "
+        "Slack style: <https://acme.ai/changelog|changelog>."
     )
     assert extract_urls(text) == [
         "https://github.com/alice/bitcask-go",
         "https://alice.dev/portfolio",
+        "https://acme.ai/changelog",
     ]
 
 

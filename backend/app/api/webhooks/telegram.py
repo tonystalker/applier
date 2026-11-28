@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from app.adapters.base import ChannelAdapterError
 from app.adapters.registry import AdapterRegistry
 from app.adapters.telegram import TelegramAdapter
 from app.api.webhooks.deps import (
@@ -99,7 +100,10 @@ async def telegram_webhook(
     if normalized.kind == InboundEventKind.BUTTON_ACTION:
         cb_id = normalized.metadata.get("callback_query_id")
         if cb_id:
-            await adapter.answer_callback_query(str(cb_id))
+            try:
+                await adapter.answer_callback_query(str(cb_id))
+            except ChannelAdapterError as exc:
+                logger.warning("telegram_answer_callback_failed", error_type=type(exc).__name__)
 
     outcome = await intake_service.ingest(normalized)
     return {

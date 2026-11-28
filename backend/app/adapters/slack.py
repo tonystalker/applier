@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -39,6 +40,12 @@ _DEFAULT_SLACK_SCOPES = [
 ]
 
 
+_SLACK_URL_RE = re.compile(r"<(https?://[^|>]+)(?:\|[^>]*)?>")
+_SLACK_MAILTO_RE = re.compile(r"<mailto:([^|>]+)(?:\|[^>]*)?>")
+_ALLOWED_SLACK_SUBTYPES = {None, "file_share", "thread_broadcast"}
+_SLACK_SECTION_TEXT_LIMIT = 3000
+
+
 def _get_header_ci(headers: Mapping[str, str], name: str) -> str | None:
     target = name.lower()
     for key, value in headers.items():
@@ -51,15 +58,41 @@ def _escape_slack_mrkdwn(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _unescape_slack_text(text: str) -> str:
+    """Convert Slack mrkdwn URL wrappers and HTML entities into clean plain text."""
+    unwrapped = _SLACK_URL_RE.sub(r"\1", text)
+    unwrapped = _SLACK_MAILTO_RE.sub(r"\1", unwrapped)
+    return unwrapped.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+
+
+def _split_slack_section_chunks(text: str, limit: int = _SLACK_SECTION_TEXT_LIMIT) -> list[str]:
+    """Split text into <=3000-char chunks at newline/space boundaries for Block Kit sections."""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    remaining = text
+    while len(remaining) > limit:
+        split_at = remaining.rfind("\n", 0, limit)
+        if split_at <= 0:
+            split_at = remaining.rfind(" ", 0, limit)
+        if split_at <= 0:
+            split_at = limit
+        chunks.append(remaining[:split_at].rstrip())
+        remaining = remaining[split_at:].lstrip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
 def _classify_slack_file(file_obj: dict[str, Any]) -> AttachmentType:
     mime = str(file_obj.get("mimetype") or "").lower()
     filetype = str(file_obj.get("filetype") or "").lower()
     name = str(file_obj.get("name") or "").lower()
 
-    audio_exts = (".ogg", ".mp3", ".m4a", ".wav", ".webm")
+    audio_exts = (".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav", ".webm", ".flac")
     if (
         mime.startswith("audio/")
-        or filetype in {"ogg", "mp3", "m4a", "wav", "webm"}
+        or filetype in {"ogg", "oga", "opus", "mp3", "m4a", "wav", "webm", "flac"}
         or name.endswith(audio_exts)
     ):
         return AttachmentType.AUDIO
@@ -191,13 +224,17 @@ class SlackAdapter(ChannelAdapter):
             raise ChannelAdapterError(f"Slack OAuth exchange failed: {err}")
 
         team = data.get("team") or {}
-        return {
+        result: dict[str, Any] = {
             "team_id": str(team.get("id") or ""),
             "team_name": str(team.get("name") or ""),
             "bot_user_id": str(data.get("bot_user_id") or ""),
             "access_token": str(data.get("access_token") or ""),
             "scopes": [s.strip() for s in str(data.get("scope") or "").split(",") if s.strip()],
         }
+        authed_user_id = str((data.get("authed_user") or {}).get("id") or "").strip()
+        if authed_user_id:
+            result["authed_user_id"] = authed_user_id
+        return result
 
     def parse_webhook(
         self,
@@ -219,8 +256,9 @@ class SlackAdapter(ChannelAdapter):
         if not isinstance(event, dict):
             return None
 
-        # Prevent feedback loops from bot echoes or message updates/deletes.
-        if event.get("bot_id") or event.get("subtype") in {"bot_message", "message_deleted"}:
+        # Prevent feedback loops from bot echoes or non-user message subtypes.
+        subtype = event.get("subtype")
+        if event.get("bot_id") or subtype not in _ALLOWED_SLACK_SUBTYPES:
             return None
 
         event_type = event.get("type")
@@ -274,7 +312,7 @@ class SlackAdapter(ChannelAdapter):
             thread_id=thread_ts,
             message_id=ts,
             kind=InboundEventKind.MESSAGE,
-            text=str(event.get("text") or ""),
+            text=_unescape_slack_text(str(event.get("text") or "")),
             attachments=attachments,
             metadata={"slack_event_type": event_type},
         )
@@ -373,12 +411,13 @@ class SlackAdapter(ChannelAdapter):
             wrap_fn=lambda span: f"*{span}*",
             escape_fn=_escape_slack_mrkdwn,
         )
-        blocks.append(
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": mrkdwn_body},
-            }
-        )
+        for chunk in _split_slack_section_chunks(mrkdwn_body):
+            blocks.append(
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": chunk},
+                }
+            )
 
         if card.footer:
             blocks.append(

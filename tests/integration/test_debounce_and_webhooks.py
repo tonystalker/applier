@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import fakeredis.aioredis
@@ -573,4 +575,336 @@ async def test_wire_messaging_services_unlinked_tenant_and_corrupt_attachment_re
         assert tg_resp.status_code == 200
         assert tg_resp.json() == {"status": "ignored", "reason": "unlinked_tenant"}
 
+    await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_channel_identity_prevents_impersonation_and_binds_slack_oauth_installer(
+    test_settings: Settings,
+) -> None:
+    """Unbound users in shared chats cannot impersonate bound tenants; OAuth binds installer."""
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    cipher = TokenCipher.from_settings(test_settings)
+    identity_store = RedisChannelIdentityStore(fake_redis, cipher)
+
+    await identity_store.bind_channel_user(
+        TenantBinding(
+            tenant_id="tenant_alice",
+            workspace_id="ws_alice",
+            channel=ChannelType.SLACK,
+            external_team_id="T_SHARED",
+            external_user_id="U_ALICE",
+            external_chat_id="C_SHARED",
+        )
+    )
+
+    # Bound user Alice resolves
+    alice = await identity_store.resolve_tenant(
+        ChannelType.SLACK,
+        external_chat_id="C_SHARED",
+        external_user_id="U_ALICE",
+        external_team_id="T_SHARED",
+    )
+    assert alice is not None
+    assert alice.tenant_id == "tenant_alice"
+
+    # Unbound user Bob in the SAME shared channel MUST NOT impersonate Alice
+    bob = await identity_store.resolve_tenant(
+        ChannelType.SLACK,
+        external_chat_id="C_SHARED",
+        external_user_id="U_BOB",
+        external_team_id="T_SHARED",
+    )
+    assert bob is None
+
+    # Slack OAuth callback with authed_user.id binds installer for future DMs
+    now_sec = 1_700_000_000
+    slack_secret = "slack-oauth-sec"
+
+    def oauth_handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/oauth.v2.access"):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "access_token": "xoxb-installer-token",
+                    "bot_user_id": "U_BOT",
+                    "scope": "chat:write,im:read",
+                    "team": {"id": "T_NEW", "name": "NewCo"},
+                    "authed_user": {"id": "U_INSTALLER"},
+                },
+            )
+        return httpx.Response(200, json={"ok": True, "channel": "D_DM_NEW", "ts": "1.1"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(oauth_handler)) as mock_http:
+        app = create_app(test_settings)
+        slack = SlackAdapter(
+            signing_secret=slack_secret,
+            client_id="cid",
+            client_secret="csec",
+            http_client=mock_http,
+            clock=lambda: float(now_sec),
+        )
+        registry = AdapterRegistry()
+        registry.register(slack)
+        app.state.adapter_registry = registry
+        app.state.identity_store = identity_store
+        app.state.intake_service = MessageIntakeService(
+            debouncer=RedisDebounceBuffer(fake_redis, window_seconds=4.0),
+            adapters=registry,
+            stt_service=GroqWhisperSTTService(api_key="gsk_test", http_client=mock_http),
+            pdf_parser=PDFParserService(),
+            identity_store=identity_store,
+        )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as api:
+            # Denied OAuth flow consumes state and returns 400 cleanly
+            deny_install = await api.get("/api/v1/oauth/slack/install", params={"user_id": "u_x"})
+            deny_state = deny_install.json()["state"]
+            deny_cb = await api.get(
+                "/api/v1/oauth/slack/callback",
+                params={"error": "access_denied", "state": deny_state},
+            )
+            assert deny_cb.status_code == 400
+            # State was consumed
+            deny_replay = await api.get(
+                "/api/v1/oauth/slack/callback",
+                params={"code": "c1", "state": deny_state},
+            )
+            assert deny_replay.status_code == 400
+
+            # Successful OAuth flow binds (T_NEW, U_INSTALLER)
+            ok_install = await api.get(
+                "/api/v1/oauth/slack/install",
+                params={"user_id": "tenant_installer", "workspace_id": "ws_inst"},
+            )
+            ok_state = ok_install.json()["state"]
+            ok_cb = await api.get(
+                "/api/v1/oauth/slack/callback",
+                params={"code": "good_code", "state": ok_state},
+            )
+            assert ok_cb.status_code == 200
+
+            # Subsequent DM from U_INSTALLER on any DM channel D_DM_NEW resolves immediately
+            dm_body = json.dumps(
+                {
+                    "type": "event_callback",
+                    "event_id": "Ev_dm_auto",
+                    "team_id": "T_NEW",
+                    "event": {
+                        "type": "message",
+                        "user": "U_INSTALLER",
+                        "channel": "D_DM_NEW",
+                        "ts": "1700.9",
+                        "text": "Onboard me <https://github.com/installer/app|my app>",
+                    },
+                }
+            ).encode()
+            dm_resp = await api.post(
+                "/api/v1/webhooks/slack/events",
+                content=dm_body,
+                headers=_slack_headers(slack_secret, now_sec, dm_body),
+            )
+            assert dm_resp.status_code == 200
+            assert dm_resp.json()["status"] == "buffered"
+            assert dm_resp.json()["first_look_sent"] is True
+
+    await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_debounce_watch_error_isolation_chronological_sort_and_worker_loop() -> None:
+    """WatchError aborts same-chat flush safely, ignores other chats, and run_forever works."""
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    now_ms = 1_700_000_000_000
+    debouncer = RedisDebounceBuffer(fake_redis, window_seconds=4.0, clock_ms=lambda: now_ms)
+
+    from app.domain.channels import NormalizedInboundEvent
+
+    t0 = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
+    ev1 = NormalizedInboundEvent(
+        event_id="e_1",
+        channel=ChannelType.TELEGRAM,
+        tenant_id="tenant_a",
+        external_user_id="u_a",
+        chat_id="chat_a",
+        text="First message",
+        received_at=t0,
+    )
+    ev2 = NormalizedInboundEvent(
+        event_id="e_2",
+        channel=ChannelType.TELEGRAM,
+        tenant_id="tenant_a",
+        external_user_id="u_a",
+        chat_id="chat_a",
+        text="Second message",
+        received_at=t0 + timedelta(seconds=1),
+    )
+    # Push out of order (simulating slow STT on ev1 finishing after ev2)
+    await debouncer.push_event(ev2)
+    await debouncer.push_event(ev1)
+
+    now_ms += 4000
+
+    # Concurrent push on tenant_b MUST NOT trigger WatchError on tenant_a's WATCH
+    ev_other = NormalizedInboundEvent(
+        event_id="e_other",
+        channel=ChannelType.TELEGRAM,
+        tenant_id="tenant_b",
+        external_user_id="u_b",
+        chat_id="chat_b",
+        text="Unrelated tenant",
+        received_at=t0,
+    )
+
+    # Intercept zscore on debouncer's underlying pipeline via manual WATCH verification:
+    async with fake_redis.pipeline(transaction=True) as pipe:
+        await pipe.watch("inbox:tenant_a:chat_a")
+        await debouncer.push_event(ev_other)
+        pipe.multi()
+        pipe.llen("inbox:tenant_a:chat_a")
+        res = await pipe.execute()
+        assert res == [2]
+
+    # Now test explicit WatchError when SAME chat pushes between WATCH and EXEC:
+    original_zscore = fake_redis.zscore
+    injected = {"done": False}
+
+    class _RaceRedisProxy:
+        def __init__(self, inner: fakeredis.aioredis.FakeRedis) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+        def pipeline(self, transaction: bool = True) -> object:
+            pipe = self._inner.pipeline(transaction=transaction)
+            orig_lrange = pipe.lrange
+
+            async def racing_lrange(name: str, start: int, end: int) -> list[str]:
+                items = await orig_lrange(name, start, end)
+                if not injected["done"]:
+                    injected["done"] = True
+                    ev3 = NormalizedInboundEvent(
+                        event_id="e_3_race",
+                        channel=ChannelType.TELEGRAM,
+                        tenant_id="tenant_a",
+                        external_user_id="u_a",
+                        chat_id="chat_a",
+                        text="Arrived mid-flush!",
+                        received_at=t0 + timedelta(seconds=4),
+                    )
+                    await debouncer.push_event(ev3)
+                return list(items)
+
+            pipe.lrange = racing_lrange  # type: ignore[method-assign]
+            return pipe
+
+    del original_zscore
+    racing_debouncer = RedisDebounceBuffer(
+        _RaceRedisProxy(fake_redis),  # type: ignore[arg-type]
+        window_seconds=4.0,
+        clock_ms=lambda: now_ms,
+    )
+    # Flush aborts cleanly on WatchError without deleting any message!
+    aborted = await racing_debouncer.pop_due_turns()
+    assert aborted == []
+    assert await fake_redis.llen("inbox:tenant_a:chat_a") == 3
+
+    # Advance clock past new 4s window and run DebounceWorker.run_forever()
+    now_ms += 4000
+    delivered: list[MergedTurn] = []
+    stop_event = asyncio.Event()
+
+    async def on_turn(turn: MergedTurn) -> None:
+        delivered.append(turn)
+        stop_event.set()
+        return None
+
+    worker = DebounceWorker(
+        debouncer=debouncer,
+        adapters=AdapterRegistry(),
+        turn_handler=on_turn,
+        poll_interval_seconds=0.01,
+    )
+    await asyncio.wait_for(worker.run_forever(stop_event), timeout=2.0)
+
+    assert len(delivered) == 2
+    by_tenant = {t.tenant_id: t for t in delivered}
+    assert set(by_tenant.keys()) == {"tenant_a", "tenant_b"}
+    turn_a = by_tenant["tenant_a"]
+    assert [e.event_id for e in turn_a.events] == ["e_1", "e_2", "e_3_race"]
+    assert turn_a.combined_text == "First message\n\nSecond message\n\nArrived mid-flush!"
+    await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_telegram_expired_callback_query_does_not_fail_webhook(
+    test_settings: Settings,
+) -> None:
+    """If Telegram answerCallbackQuery returns 400 (expired query), action still succeeds."""
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    actions: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "answerCallbackQuery" in str(request.url):
+            return httpx.Response(400, json={"ok": False, "description": "query is too old"})
+        return httpx.Response(200, json={"ok": True, "result": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_http:
+        app = create_app(test_settings)
+        cipher = TokenCipher.from_settings(test_settings)
+        identity_store = RedisChannelIdentityStore(fake_redis, cipher)
+        await identity_store.bind_channel_user(
+            TenantBinding(
+                tenant_id="u_tg",
+                channel=ChannelType.TELEGRAM,
+                external_user_id="777",
+                external_chat_id="777",
+            )
+        )
+        tg = TelegramAdapter(bot_token="tg-tok", webhook_secret="tg-sec", http_client=mock_http)
+        registry = AdapterRegistry()
+        registry.register(tg)
+
+        async def handle_action(event: object) -> None:
+            from app.domain.channels import NormalizedInboundEvent
+
+            assert isinstance(event, NormalizedInboundEvent)
+            actions.append(f"{event.action_id}:{event.action_value}")
+            return None
+
+        app.state.adapter_registry = registry
+        app.state.identity_store = identity_store
+        app.state.intake_service = MessageIntakeService(
+            debouncer=RedisDebounceBuffer(fake_redis, window_seconds=4.0),
+            adapters=registry,
+            stt_service=GroqWhisperSTTService(api_key="gsk_test", http_client=mock_http),
+            pdf_parser=PDFParserService(),
+            identity_store=identity_store,
+            action_handler=handle_action,
+        )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as api:
+            resp = await api.post(
+                "/api/v1/webhooks/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "tg-sec"},
+                json={
+                    "update_id": 800,
+                    "callback_query": {
+                        "id": "old_cb",
+                        "from": {"id": 777},
+                        "data": "send_founder:lead_8",
+                        "message": {"message_id": 5, "chat": {"id": 777}},
+                    },
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.json()["status"] == "action_handled"
+
+    assert actions == ["send_founder:lead_8"]
     await fake_redis.aclose()

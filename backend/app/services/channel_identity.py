@@ -49,6 +49,18 @@ class ChannelIdentityStore(ABC):
         """Bind a channel user/chat/team tuple to an internal tenant_id and workspace_id."""
 
     @abstractmethod
+    async def bind_team_user(
+        self,
+        *,
+        channel: ChannelType,
+        external_team_id: str,
+        external_user_id: str,
+        tenant_id: str,
+        workspace_id: str | None = None,
+    ) -> None:
+        """Bind a workspace/team user (e.g. Slack OAuth installer) across any DM chat_id."""
+
+    @abstractmethod
     async def resolve_tenant(
         self,
         channel: ChannelType,
@@ -114,6 +126,15 @@ def _chat_fallback_key(
     return f"channel:chat:{channel.value}:{team_part}:{external_chat_id}"
 
 
+def _team_user_key(
+    channel: ChannelType,
+    *,
+    external_team_id: str,
+    external_user_id: str,
+) -> str:
+    return f"channel:team_user:{channel.value}:{external_team_id}:{external_user_id}"
+
+
 class RedisChannelIdentityStore(ChannelIdentityStore):
     """Redis-backed channel identity and Fernet-encrypted Slack installation store."""
 
@@ -137,6 +158,30 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
         await self._redis.set(exact_key, payload)
         await self._redis.set(chat_key, payload)
 
+    async def bind_team_user(
+        self,
+        *,
+        channel: ChannelType,
+        external_team_id: str,
+        external_user_id: str,
+        tenant_id: str,
+        workspace_id: str | None = None,
+    ) -> None:
+        binding = TenantBinding(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            channel=channel,
+            external_team_id=external_team_id,
+            external_user_id=external_user_id,
+            external_chat_id="*",
+        )
+        key = _team_user_key(
+            channel,
+            external_team_id=external_team_id,
+            external_user_id=external_user_id,
+        )
+        await self._redis.set(key, binding.model_dump_json())
+
     async def resolve_tenant(
         self,
         channel: ChannelType,
@@ -155,6 +200,20 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             raw = await self._redis.get(exact_key)
             if raw:
                 return TenantBinding.model_validate_json(raw)
+
+            if external_team_id:
+                team_user_key = _team_user_key(
+                    channel,
+                    external_team_id=external_team_id,
+                    external_user_id=external_user_id,
+                )
+                raw = await self._redis.get(team_user_key)
+                if raw:
+                    binding = TenantBinding.model_validate_json(raw)
+                    return binding.model_copy(update={"external_chat_id": external_chat_id})
+
+            # Never fall back to user-agnostic chat bindings when external_user_id is known.
+            return None
 
         chat_key = _chat_fallback_key(
             channel,
@@ -246,6 +305,30 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
             )
         ] = binding
 
+    async def bind_team_user(
+        self,
+        *,
+        channel: ChannelType,
+        external_team_id: str,
+        external_user_id: str,
+        tenant_id: str,
+        workspace_id: str | None = None,
+    ) -> None:
+        self._bindings[
+            _team_user_key(
+                channel,
+                external_team_id=external_team_id,
+                external_user_id=external_user_id,
+            )
+        ] = TenantBinding(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            channel=channel,
+            external_team_id=external_team_id,
+            external_user_id=external_user_id,
+            external_chat_id="*",
+        )
+
     async def resolve_tenant(
         self,
         channel: ChannelType,
@@ -265,6 +348,17 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
             )
             if exact is not None:
                 return exact
+            if external_team_id:
+                team_user = self._bindings.get(
+                    _team_user_key(
+                        channel,
+                        external_team_id=external_team_id,
+                        external_user_id=external_user_id,
+                    )
+                )
+                if team_user is not None:
+                    return team_user.model_copy(update={"external_chat_id": external_chat_id})
+            return None
         return self._bindings.get(
             _chat_fallback_key(
                 channel,

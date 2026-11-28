@@ -23,6 +23,9 @@ from app.domain.channels import (
     highlight_text_spans,
 )
 
+_AUDIO_DOC_EXTS = (".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav", ".webm", ".flac")
+_TG_MAX_TEXT_CHARS = 4096
+
 
 def _get_header_ci(headers: Mapping[str, str], name: str) -> str | None:
     target = name.lower()
@@ -34,6 +37,14 @@ def _get_header_ci(headers: Mapping[str, str], name: str) -> str | None:
 
 def _escape_tg_html(text: str) -> str:
     return html.escape(text, quote=False)
+
+
+def _truncate_utf8_bytes(value: str, max_bytes: int = 64) -> str:
+    """Truncate a UTF-8 string so its encoded byte length never exceeds max_bytes."""
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
 
 
 class TelegramAdapter(ChannelAdapter):
@@ -161,11 +172,13 @@ class TelegramAdapter(ChannelAdapter):
         if isinstance(document, dict) and document.get("file_id"):
             doc_mime = str(document.get("mime_type") or "").lower()
             doc_name = str(document.get("file_name") or "document")
-            att_type = (
-                AttachmentType.PDF
-                if (doc_mime == "application/pdf" or doc_name.lower().endswith(".pdf"))
-                else AttachmentType.OTHER
-            )
+            doc_name_lower = doc_name.lower()
+            if doc_mime == "application/pdf" or doc_name_lower.endswith(".pdf"):
+                att_type = AttachmentType.PDF
+            elif doc_mime.startswith("audio/") or doc_name_lower.endswith(_AUDIO_DOC_EXTS):
+                att_type = AttachmentType.AUDIO
+            else:
+                att_type = AttachmentType.OTHER
             attachments.append(
                 InboundAttachment(
                     attachment_id=str(document.get("file_unique_id") or document["file_id"]),
@@ -275,28 +288,47 @@ class TelegramAdapter(ChannelAdapter):
 
     def render_card(self, card: OutboundCard) -> dict[str, Any]:
         """Render OutboundCard as Telegram HTML text + InlineKeyboardMarkup."""
-        highlighted_body = highlight_text_spans(
-            card.body,
-            card.highlighted_phrases,
-            wrap_fn=lambda span: f"<b><u>{span}</u></b>",
-            escape_fn=_escape_tg_html,
-        )
-
-        sections: list[str] = []
+        prefix_sections: list[str] = []
         if card.title:
-            sections.append(f"<b>{_escape_tg_html(card.title)}</b>")
-        sections.append(highlighted_body)
+            prefix_sections.append(f"<b>{_escape_tg_html(card.title)}</b>")
+        suffix_sections: list[str] = []
         if card.footer:
-            sections.append(f"<i>{_escape_tg_html(card.footer)}</i>")
+            suffix_sections.append(f"<i>{_escape_tg_html(card.footer)}</i>")
+
+        def _assemble(body_text: str) -> str:
+            highlighted = highlight_text_spans(
+                body_text,
+                card.highlighted_phrases,
+                wrap_fn=lambda span: f"<b><u>{span}</u></b>",
+                escape_fn=_escape_tg_html,
+            )
+            return "\n\n".join([*prefix_sections, highlighted, *suffix_sections])
+
+        rendered_text = _assemble(card.body)
+        if len(rendered_text) > _TG_MAX_TEXT_CHARS:
+            overhead = len("\n\n".join([*prefix_sections, "", *suffix_sections]))
+            budget = max(32, _TG_MAX_TEXT_CHARS - overhead - 256)
+            candidate = card.body[:budget].rstrip() + "..."
+            rendered_text = _assemble(candidate)
+            while len(rendered_text) > _TG_MAX_TEXT_CHARS and len(candidate) > 16:
+                excess = len(rendered_text) - _TG_MAX_TEXT_CHARS
+                shrink = max(16, excess)
+                candidate = candidate[: max(16, len(candidate) - shrink - 3)].rstrip() + "..."
+                rendered_text = _assemble(candidate)
 
         payload: dict[str, Any] = {
             "chat_id": self._coerce_chat_id(card.chat_id),
-            "text": "\n\n".join(sections),
+            "text": rendered_text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
         if card.target_message_id:
-            payload["message_id"] = int(card.target_message_id)
+            try:
+                payload["message_id"] = int(card.target_message_id)
+            except ValueError as exc:
+                raise ChannelAdapterError(
+                    "Telegram target_message_id must be a numeric message ID."
+                ) from exc
         elif card.thread_id and card.thread_id.isdigit():
             payload["reply_to_message_id"] = int(card.thread_id)
 
@@ -314,7 +346,7 @@ class TelegramAdapter(ChannelAdapter):
                 button_obj["url"] = btn.url
             else:
                 cb_data = f"{btn.action_id}:{btn.value}" if btn.value else btn.action_id
-                button_obj["callback_data"] = cb_data[:64]
+                button_obj["callback_data"] = _truncate_utf8_bytes(cb_data, 64)
             current_row.append(button_obj)
             if len(current_row) == 2:
                 rows.append(current_row)

@@ -90,12 +90,13 @@ def coalesce_events(
     if not events:
         raise ValueError("Cannot coalesce an empty list of inbound events.")
 
-    first = events[0]
+    ordered_events = sorted(events, key=lambda item: item.received_at)
+    first = ordered_events[0]
     text_blocks: list[str] = []
     has_voice = False
     has_pdf = False
 
-    for event in events:
+    for event in ordered_events:
         if event.text.strip():
             text_blocks.append(event.text.strip())
         for attachment in event.attachments:
@@ -112,9 +113,11 @@ def coalesce_events(
     combined_text = "\n\n".join(text_blocks).strip()
     urls = extract_urls(combined_text)
 
-    thread_id = next((e.thread_id for e in events if e.thread_id), None)
-    workspace_id = next((e.workspace_id for e in events if e.workspace_id), None)
-    external_team_id = next((e.external_team_id for e in events if e.external_team_id), None)
+    thread_id = next((e.thread_id for e in ordered_events if e.thread_id), None)
+    workspace_id = next((e.workspace_id for e in ordered_events if e.workspace_id), None)
+    external_team_id = next(
+        (e.external_team_id for e in ordered_events if e.external_team_id), None
+    )
 
     return MergedTurn(
         tenant_id=first.tenant_id,
@@ -124,7 +127,7 @@ def coalesce_events(
         thread_id=thread_id,
         external_user_id=first.external_user_id,
         external_team_id=external_team_id,
-        events=events,
+        events=ordered_events,
         combined_text=combined_text,
         urls=urls,
         has_voice=has_voice,
@@ -163,6 +166,7 @@ class RedisDebounceBuffer:
     async def push_event(self, event: NormalizedInboundEvent) -> EnqueueResult:
         """Append event to inbox:{tenant_id}:{chat_id} and slide the debounce deadline."""
         list_key = _inbox_list_key(event.tenant_id, event.chat_id)
+        ack_key = _first_ack_key(event.tenant_id, event.chat_id)
         member = _due_member(event.tenant_id, event.chat_id)
         flush_at_ms = self._clock_ms() + self._window_ms
         serialized = event.model_dump_json()
@@ -171,6 +175,7 @@ class RedisDebounceBuffer:
             pipe.rpush(list_key, serialized)
             pipe.zadd(_DUE_ZSET_KEY, {member: float(flush_at_ms)})
             pipe.llen(list_key)
+            pipe.expire(ack_key, _FIRST_ACK_TTL_SECONDS)
             results = await pipe.execute()
 
         buffer_length = int(results[2])
@@ -229,7 +234,9 @@ class RedisDebounceBuffer:
 
         async with self._redis.pipeline(transaction=True) as pipe:
             try:
-                await pipe.watch(_DUE_ZSET_KEY, list_key)
+                # Watch only this chat's list_key so unrelated chats never cause WatchError,
+                # while any concurrent push_event() for this chat (RPUSH + ZADD) aborts EXEC.
+                await pipe.watch(list_key)
                 if enforce_deadline:
                     score = await pipe.zscore(_DUE_ZSET_KEY, member)
                     if score is None or float(score) > float(self._clock_ms()):

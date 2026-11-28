@@ -143,12 +143,12 @@ uv run alembic upgrade head
 - Created voice, PDF, identity, and 4s sliding debounce services:
   - `backend/app/services/stt.py` — `GroqWhisperSTTService` sending raw `.ogg`/audio bytes directly to Groq `whisper-large-v3-turbo` without FFmpeg.
   - `backend/app/services/pdf_parser.py` — `PDFParserService` using `pypdf.PdfReader` off the event loop via `asyncio.to_thread()`.
-  - `backend/app/services/channel_identity.py` — `ChannelIdentityStore`, `RedisChannelIdentityStore`, and `InMemoryChannelIdentityStore` mapping external chat/user/team IDs to internal `(tenant_id, workspace_id)` and storing Slack OAuth `bot_token`s Fernet-encrypted at rest.
-  - `backend/app/services/debouncer.py` — `RedisDebounceBuffer`, `MessageIntakeService`, and `coalesce_events()` implementing `inbox:{tenant_id}:{chat_id}` lists, `inbox:due` sorted-set sliding timers, webhook idempotency deduplication, and single-fire `"reading it now 👀"` first-look acknowledgments.
+  - `backend/app/services/channel_identity.py` — `ChannelIdentityStore`, `RedisChannelIdentityStore`, and `InMemoryChannelIdentityStore` mapping external chat/user/team IDs (including `bind_team_user()` for Slack OAuth installers without allowing cross-user chat impersonation) to internal `(tenant_id, workspace_id)` and storing Slack OAuth `bot_token`s Fernet-encrypted at rest.
+  - `backend/app/services/debouncer.py` — `RedisDebounceBuffer`, `MessageIntakeService`, and `coalesce_events()` implementing `inbox:{tenant_id}:{chat_id}` lists, `inbox:due` sorted-set sliding timers, chronological burst ordering, webhook idempotency deduplication, and single-fire `"reading it now 👀"` first-look acknowledgments.
 - Created transport abstraction and two production adapters:
   - `backend/app/adapters/base.py` & `backend/app/adapters/registry.py` — `ChannelAdapter` ABC and `AdapterRegistry`.
-  - `backend/app/adapters/slack.py` — `SlackAdapter` (HMAC-SHA256 + timestamp replay verification, OAuth 2.0 multi-workspace install/exchange, Events API & `block_actions` parsing, Block Kit `*bold*` highlight rendering, `chat.postMessage` / `chat.update` in-place edits).
-  - `backend/app/adapters/telegram.py` — `TelegramAdapter` (constant-time `X-Telegram-Bot-Api-Secret-Token` verification, `voice` `.ogg` / PDF `document` / `callback_query` parsing, `getFile` native `.ogg` downloads, HTML-escaped `<b><u>...</u></b>` highlights + 2-column inline keyboards, `sendMessage` / `editMessageText` in-place edits).
+  - `backend/app/adapters/slack.py` — `SlackAdapter` (HMAC-SHA256 + timestamp replay verification, OAuth 2.0 multi-workspace install/exchange with `authed_user` binding, Events API & `block_actions` parsing with mrkdwn URL unescaping, Block Kit `*bold*` highlight rendering + 3000-char section chunking, `chat.postMessage` / `chat.update` in-place edits).
+  - `backend/app/adapters/telegram.py` — `TelegramAdapter` (constant-time `X-Telegram-Bot-Api-Secret-Token` verification, `voice` `.ogg` / forwarded audio / PDF `document` / `callback_query` parsing, `getFile` native `.ogg` downloads, HTML-escaped `<b><u>...</u></b>` highlights + 4096-char HTML-safe truncation + 2-column inline keyboards with 64-byte UTF-8 `callback_data` caps, `sendMessage` / `editMessageText` in-place edits).
 - Wired FastAPI webhooks, lifespan, and background debounce worker:
   - `backend/app/api/webhooks/deps.py`, `backend/app/api/webhooks/slack.py`, `backend/app/api/webhooks/telegram.py`, `backend/app/api/webhooks/__init__.py`
   - `backend/app/main.py` — `wire_messaging_services()` and `webhooks_router` registration.
@@ -165,7 +165,7 @@ uv run alembic upgrade head
 - **LLD:**
   - `NormalizedInboundEvent` & `OutboundCard` enforce strict plain-text `body` separation (`highlighted_phrases` are rendered natively at adapter edge only).
   - `RedisDebounceBuffer` tracks `inbox:{tenant_id}:{chat_id}` (LIST), `inbox:due` (ZSET scored by `now_ms + 4000`), `inbox:first_ack:{tenant_id}:{chat_id}` (`SET NX EX 60`), and `inbox:dedup:{channel}:{event_id}` (`SET NX EX 3600`).
-  - `DebounceWorker.run_once()` pops expired members using optimistic `WATCH` / `MULTI` / `EXEC` so concurrent arrivals extending the 4s timer trigger `WatchError` and never lose messages.
+  - `DebounceWorker.run_once()` pops expired members using optimistic `WATCH(list_key)` / `MULTI` / `EXEC` so unrelated chats never contend while concurrent same-chat arrivals trigger `WatchError` and never lose messages.
 - **Behind the Scenes:** On message 1 of a burst, `claim_first_look()` atomically claims `SET NX` *before* Whisper/PDF extraction runs so the user sees `"reading it now 👀"` immediately even while a 15-second voice memo transcribes. Every subsequent message within 4 seconds overwrites the chat's score in `inbox:due`, sliding the flush deadline forward cleanly.
 
 ### 3. Architectural Decisions — Why We Built It This Way

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
+import zlib
 
 import httpx
 import pytest
+from pypdf import PdfWriter
 
 from app.services.pdf_parser import PDFExtractionError, PDFParserService
 from app.services.stt import GroqWhisperSTTService, STTTranscriptionError
@@ -147,3 +150,51 @@ async def test_pdf_parser_extracts_multipage_text_and_rejects_bad_inputs() -> No
     blank_pdf = build_minimal_pdf(["   "])
     with pytest.raises(PDFExtractionError, match="No extractable text"):
         await parser.extract_text(blank_pdf)
+
+
+@pytest.mark.asyncio
+async def test_pdf_parser_handles_flate_compressed_streams_and_encrypted_pdfs() -> None:
+    """PDFParserService reads FlateDecode streams and rejects password-locked PDFs."""
+    # Build a FlateDecode compressed stream PDF (real-world PDFs use compressed streams).
+    raw_stream = zlib.compress(b"BT /F1 12 Tf 72 720 Td (Compressed Resume - Zurich / EU) Tj ET")
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        (
+            b"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>\nendobj\n"
+        ),
+        (
+            f"5 0 obj\n<< /Length {len(raw_stream)} /Filter /FlateDecode >>\nstream\n".encode()
+            + raw_stream
+            + b"\nendstream\nendobj\n"
+        ),
+    ]
+    header = b"%PDF-1.4\n"
+    parts = [header]
+    offsets = [0]
+    cursor = len(header)
+    for obj in objs:
+        offsets.append(cursor)
+        parts.append(obj)
+        cursor += len(obj)
+    xref = [f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode()]
+    xref.extend(f"{off:010d} 00000 n \n".encode() for off in offsets[1:])
+    trailer = (
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{cursor}\n%%EOF\n"
+    ).encode()
+    compressed_pdf = b"".join([*parts, *xref, trailer])
+
+    parser = PDFParserService()
+    extracted = await parser.extract_text(compressed_pdf)
+    assert "Compressed Resume - Zurich / EU" in extracted
+
+    # Password-protected PDF raises PDFExtractionError
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    writer.encrypt("hunter2")
+    buf = io.BytesIO()
+    writer.write(buf)
+    with pytest.raises(PDFExtractionError, match="password-protected"):
+        await parser.extract_text(buf.getvalue())

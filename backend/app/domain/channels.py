@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-_URL_PATTERN = re.compile(r"https?://[^\s<>()\[\]\"']+")
+_URL_PATTERN = re.compile(r"https?://[^\s<>()\[\]\"'|]+")
 
 
 class ChannelType(StrEnum):

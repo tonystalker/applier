@@ -217,3 +217,69 @@ async def test_slack_block_kit_render_send_update_and_download() -> None:
 
     assert calls[0][1].endswith("/chat.postMessage")
     assert calls[1][1].endswith("/chat.update")
+
+
+@pytest.mark.asyncio
+async def test_slack_mrkdwn_url_unescape_subtype_guard_and_long_card_chunking() -> None:
+    """SlackAdapter unescapes <url|label>, ignores message_changed, and chunks >3000 chars."""
+    adapter = SlackAdapter(signing_secret="sec")
+
+    link_msg = {
+        "type": "event_callback",
+        "event_id": "EvLink1",
+        "team_id": "T_1",
+        "event": {
+            "type": "message",
+            "user": "U_ALICE",
+            "channel": "D_1",
+            "ts": "1700.5",
+            "text": "See <https://github.com/alice/repo|repo> &amp; <https://alice.dev>",
+        },
+    }
+    evt = adapter.parse_webhook(link_msg, tenant_id="t1")
+    assert evt is not None
+    assert evt.text == "See https://github.com/alice/repo & https://alice.dev"
+
+    changed_msg = {
+        "type": "event_callback",
+        "event_id": "EvEdit",
+        "team_id": "T_1",
+        "event": {
+            "type": "message",
+            "subtype": "message_changed",
+            "channel": "D_1",
+            "ts": "1700.6",
+        },
+    }
+    assert adapter.parse_webhook(changed_msg, tenant_id="t1") is None
+
+    long_body = ("Line with concrete details about Bitcask Go engine.\n" * 90).strip()
+    long_card = OutboundCard(
+        channel=ChannelType.SLACK,
+        chat_id="D_1",
+        body=long_body,
+        highlighted_phrases=["Bitcask Go"],
+    )
+    rendered = adapter.render_card(long_card)
+    section_blocks = [b for b in rendered["blocks"] if b["type"] == "section"]
+    assert len(section_blocks) >= 2
+    assert all(len(b["text"]["text"]) <= 3000 for b in section_blocks)
+
+    # authed_user.id is returned when Slack includes it in oauth.v2.access
+    def oauth_handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "access_token": "xoxb-1",
+                "bot_user_id": "U_BOT",
+                "scope": "chat:write",
+                "team": {"id": "T_1", "name": "Acme"},
+                "authed_user": {"id": "U_INSTALLER"},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(oauth_handler)) as client:
+        oauth_adapter = SlackAdapter(client_id="cid", client_secret="csec", http_client=client)
+        exchanged = await oauth_adapter.exchange_oauth_code(code="c1")
+        assert exchanged["authed_user_id"] == "U_INSTALLER"

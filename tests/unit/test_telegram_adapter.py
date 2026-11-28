@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 
+from app.adapters.base import ChannelAdapterError
 from app.adapters.telegram import TelegramAdapter
 from app.domain.channels import (
     AttachmentType,
@@ -159,3 +160,56 @@ async def test_telegram_html_render_send_edit_and_ogg_download() -> None:
     assert requests_seen[0][0].endswith("/bot123:abc/sendMessage")
     assert requests_seen[1][0].endswith("/bot123:abc/editMessageText")
     assert requests_seen[1][1]["message_id"] == 777  # type: ignore[index]
+
+
+def test_telegram_forwarded_audio_doc_byte_limit_long_html_and_bad_msg_id() -> None:
+    """TelegramAdapter classifies audio docs, caps callback_data bytes, and guards HTML length."""
+    adapter = TelegramAdapter(bot_token="123:abc", webhook_secret="sec")
+
+    forwarded_audio = {
+        "update_id": 2001,
+        "message": {
+            "message_id": 91,
+            "from": {"id": 999, "is_bot": False},
+            "chat": {"id": 999, "type": "private"},
+            "document": {
+                "file_id": "DOC_OGG_1",
+                "file_name": "memo.ogg",
+                "mime_type": "audio/ogg",
+            },
+        },
+    }
+    evt = adapter.parse_webhook(forwarded_audio, tenant_id="t1")
+    assert evt is not None
+    assert evt.attachments[0].type == AttachmentType.AUDIO
+
+    long_body = ("HighlightMe & more details about distributed storage. " * 120).strip()
+    long_card = OutboundCard(
+        channel=ChannelType.TELEGRAM,
+        chat_id="999",
+        title="Long Brief",
+        body=long_body,
+        highlighted_phrases=["HighlightMe"],
+        footer="Footer",
+        buttons=[
+            CardActionButton(
+                action_id="act",
+                label="Go",
+                value="🔥" * 30,  # >64 UTF-8 bytes
+            )
+        ],
+    )
+    rendered = adapter.render_card(long_card)
+    assert len(rendered["text"]) <= 4096
+    assert rendered["text"].count("<b><u>") == rendered["text"].count("</u></b>")
+    cb_data = rendered["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    assert len(cb_data.encode("utf-8")) <= 64
+
+    bad_edit_card = OutboundCard(
+        channel=ChannelType.TELEGRAM,
+        chat_id="999",
+        target_message_id="not-an-int",
+        body="Hello",
+    )
+    with pytest.raises(ChannelAdapterError, match="numeric"):
+        adapter.render_card(bad_edit_card)

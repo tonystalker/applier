@@ -9,6 +9,7 @@ from urllib.parse import parse_qs
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from app.adapters.base import ChannelAdapterError
 from app.adapters.registry import AdapterRegistry
 from app.adapters.slack import SlackAdapter
 from app.api.webhooks.deps import (
@@ -46,7 +47,13 @@ async def slack_oauth_install(
     """Generate a Slack OAuth v2 install URL protected by a single-use CSRF state token."""
     adapter = _get_slack_adapter(registry)
     state = await identity_store.create_oauth_state(tenant_id=user_id, workspace_id=workspace_id)
-    install_url = adapter.build_oauth_install_url(state=state)
+    try:
+        install_url = adapter.build_oauth_install_url(state=state)
+    except ChannelAdapterError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
     if redirect:
         return RedirectResponse(url=install_url, status_code=status.HTTP_302_FOUND)
     return JSONResponse(content={"install_url": install_url, "state": state})
@@ -54,8 +61,9 @@ async def slack_oauth_install(
 
 @router.get("/api/v1/oauth/slack/callback")
 async def slack_oauth_callback(
-    code: str = Query(min_length=1),
     state: str = Query(min_length=1),
+    code: str | None = Query(default=None, min_length=1),
+    error: str | None = Query(default=None),
     registry: AdapterRegistry = Depends(get_adapter_registry),
     identity_store: ChannelIdentityStore = Depends(get_identity_store),
 ) -> dict[str, Any]:
@@ -67,9 +75,21 @@ async def slack_oauth_callback(
             detail="Invalid or expired Slack OAuth state.",
         )
 
+    if error or not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Slack OAuth authorization failed: {error or 'missing_code'}.",
+        )
+
     tenant_id, workspace_id = consumed
     adapter = _get_slack_adapter(registry)
-    oauth_data = await adapter.exchange_oauth_code(code=code)
+    try:
+        oauth_data = await adapter.exchange_oauth_code(code=code)
+    except ChannelAdapterError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
 
     install = await identity_store.save_slack_installation(
         team_id=oauth_data["team_id"],
@@ -80,6 +100,15 @@ async def slack_oauth_callback(
         workspace_id=workspace_id,
         scopes=oauth_data["scopes"],
     )
+    authed_user_id = str(oauth_data.get("authed_user_id") or "").strip()
+    if authed_user_id and install.team_id:
+        await identity_store.bind_team_user(
+            channel=ChannelType.SLACK,
+            external_team_id=install.team_id,
+            external_user_id=authed_user_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+        )
     logger.info(
         "slack_workspace_installed",
         team_id=install.team_id,
@@ -202,6 +231,8 @@ async def slack_interactions_webhook(
         or ""
     )
     external_user_id = str((payload.get("user") or {}).get("id") or "")
+    if not channel_id:
+        return {"status": "ignored"}
 
     binding = await identity_store.resolve_tenant(
         ChannelType.SLACK,
