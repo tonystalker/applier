@@ -54,19 +54,19 @@ run-api:
 	uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
 
 run-worker:
-	PYTHONPATH=backend uv run python -m app.workers --mode debounce
+	uv run python -m app.workers --mode debounce
 
 run-recrawl:
-	PYTHONPATH=backend uv run python -m app.workers --mode recrawl
+	uv run python -m app.workers --mode recrawl
 
 run-morning-drop:
-	PYTHONPATH=backend uv run python -m app.workers --mode morning-drop
+	uv run python -m app.workers --mode morning-drop
 
 run-send-queue:
-	PYTHONPATH=backend uv run python -m app.workers --mode send-queue
+	uv run python -m app.workers --mode send-queue
 
 run-followup:
-	PYTHONPATH=backend uv run python -m app.workers --mode followup
+	uv run python -m app.workers --mode followup
 
 gen-key:
 	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

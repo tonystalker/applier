@@ -442,6 +442,7 @@ class RankedStartupMatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    lead_id: str | None = None
     startup_id: str
     domain: str
     company_name: str

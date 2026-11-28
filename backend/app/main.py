@@ -376,10 +376,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
 
     lg_persistence: LangGraphPersistenceManager | None = None
-    has_openai = bool(
-        settings.openai_api_key and settings.openai_api_key.get_secret_value().strip()
-    )
-    if settings.app_env != "test" and has_openai:
+    if settings.app_env != "test":
         try:
             lg_persistence = LangGraphPersistenceManager.from_settings(
                 settings,

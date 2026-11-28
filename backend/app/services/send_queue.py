@@ -8,6 +8,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
@@ -213,13 +214,16 @@ class JitteredSendQueueService:
         redis_client: Redis,
         memory_store: TenantMemoryStore,
         gmail_client: GmailAPIClient | None = None,
+        http_client: httpx.AsyncClient | None = None,
         clock: Callable[[], datetime] | None = None,
         rng: IntRangeRNG | None = None,
     ) -> JitteredSendQueueService:
         """Build JitteredSendQueueService from application Settings."""
         cipher = TokenCipher.from_settings(settings)
         resolved_gmail = gmail_client or GmailAPIClient.from_settings(
-            settings, session_provider=session_provider
+            settings,
+            session_provider=session_provider,
+            http_client=http_client,
         )
         return cls(
             session_provider=session_provider,

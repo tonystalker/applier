@@ -121,6 +121,7 @@ async def _run_debounce_worker() -> None:
             session_provider=session_provider,
             redis_client=redis_client,
             memory_store=memory_store,
+            http_client=http_client,
         )
         followup_engine = FollowUpEngineService.from_settings(
             settings,
@@ -273,11 +274,39 @@ async def _run_morning_drop_worker() -> None:
 
     try:
         await persistence.open(setup_tables=True)
-        if persistence.store is None:
-            raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
+        if persistence.store is None or persistence.checkpointer is None:
+            raise RuntimeError("LangGraph Postgres persistence failed to initialize.")
+
+        cipher = TokenCipher.from_settings(settings)
+        identity_store = RedisChannelIdentityStore(redis_client, cipher)
+        adapters = AdapterRegistry()
+        adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
+        adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
 
         session_provider = AsyncSessionProvider(session_factory=db.session_factory)
         memory_store = TenantMemoryStore(persistence.store)
+        send_queue = JitteredSendQueueService.from_settings(
+            settings,
+            session_provider=session_provider,
+            redis_client=redis_client,
+            memory_store=memory_store,
+            http_client=http_client,
+        )
+        hitl_service = OutreachHITLService.from_settings(
+            settings,
+            raw_store=persistence.store,
+            session_provider=session_provider,
+            checkpointer=persistence.checkpointer,
+            send_dispatcher=send_queue.enqueue_from_hitl,
+            http_client=http_client,
+        )
+        bridge = OutreachHITLChannelBridge(
+            hitl_service=hitl_service,
+            session_registry=RedisHITLSessionRegistry(redis_client),
+            session_provider=session_provider,
+            adapters=adapters,
+            identity_store=identity_store,
+        )
         discovery_service = SharedDiscoveryService.from_settings(
             settings,
             session_provider=session_provider,
@@ -294,6 +323,8 @@ async def _run_morning_drop_worker() -> None:
             matching_service=matching_service,
             discovery_service=discovery_service,
             redis_client=redis_client,
+            draft_presenter=bridge,
+            identity_store=identity_store,
             drop_hour_local=settings.morning_drop_hour_local,
             drop_window_minutes=settings.morning_drop_window_minutes,
             poll_interval_seconds=settings.morning_drop_poll_interval_seconds,
@@ -337,6 +368,7 @@ async def _run_send_queue_worker() -> None:
             session_provider=session_provider,
             redis_client=redis_client,
             memory_store=memory_store,
+            http_client=http_client,
         )
         worker = SendQueueWorker(
             send_queue=send_queue,
@@ -385,6 +417,7 @@ async def _run_followup_worker() -> None:
             session_provider=session_provider,
             redis_client=redis_client,
             memory_store=memory_store,
+            http_client=http_client,
         )
         followup_engine = FollowUpEngineService.from_settings(
             settings,

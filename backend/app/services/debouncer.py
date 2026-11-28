@@ -24,7 +24,7 @@ from app.domain.channels import (
     OutboundCard,
     extract_urls,
 )
-from app.services.channel_identity import ChannelIdentityStore
+from app.services.channel_identity import ChannelIdentityStore, PreferredChat
 from app.services.pdf_parser import PDFExtractionError, PDFParserService
 from app.services.stt import GroqWhisperSTTService, STTTranscriptionError
 
@@ -311,6 +311,16 @@ class MessageIntakeService:
             return IntakeOutcome(status="duplicate")
 
         bot_token = await self._resolve_bot_token(event.channel, event.external_team_id)
+        if self._identity_store is not None:
+            await self._identity_store.set_preferred_chat(
+                PreferredChat(
+                    tenant_id=event.tenant_id,
+                    workspace_id=event.workspace_id,
+                    channel=event.channel,
+                    chat_id=event.chat_id,
+                    external_team_id=event.external_team_id,
+                )
+            )
 
         if event.kind == InboundEventKind.BUTTON_ACTION:
             if self._action_handler is not None:

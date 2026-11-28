@@ -486,3 +486,129 @@ async def test_morning_drop_worker_respects_timezone_daily_cap_and_idempotency(
     assert run2.workspaces_skipped_window == 1
 
     await redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_morning_drop_presents_draft_ready_leads_to_preferred_chat(
+    db_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.core.crypto import TokenCipher, generate_fernet_key
+    from app.domain.channels import ChannelType
+    from app.services.channel_identity import InMemoryChannelIdentityStore, PreferredChat
+
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    memory = TenantMemoryStore(InMemoryStore())
+    session_provider = AsyncSessionProvider(session_factory=db_factory)
+    identity_store = InMemoryChannelIdentityStore(TokenCipher([generate_fernet_key()]))
+
+    async with db_factory() as session:
+        ws_repo = WorkspaceRepository(session)
+        user, ws = await ws_repo.create_user_with_default_workspace(
+            email="drop_presenter@example.com",
+            timezone="UTC",
+            daily_cap=2,
+        )
+        await session.commit()
+
+    await identity_store.set_preferred_chat(
+        PreferredChat(
+            tenant_id=str(user.id),
+            workspace_id=str(ws.id),
+            channel=ChannelType.SLACK,
+            chat_id="D_DROP_CHAT",
+            external_team_id="T_DROP",
+        )
+    )
+    await memory.save_profile(
+        user_id=str(user.id),
+        workspace_id=str(ws.id),
+        profile=UserProfileSchema(full_name="Dev", target_roles=["Founding Engineer"]),
+    )
+
+    provider = _DynamicProvider(
+        {
+            "present1.dev": [
+                ContactCandidate(
+                    full_name="Founder One",
+                    role_title="Founder",
+                    contact_email="f1@present1.dev",
+                    email_source="https://present1.dev/about",
+                    provider_name="dynamic_provider",
+                    verification_status=VerificationStatus.VERIFIED,
+                )
+            ],
+            "present2.dev": [
+                ContactCandidate(
+                    full_name="Founder Two",
+                    role_title="Founder",
+                    contact_email="f2@present2.dev",
+                    email_source="https://present2.dev/about",
+                    provider_name="dynamic_provider",
+                    verification_status=VerificationStatus.VERIFIED,
+                )
+            ],
+        }
+    )
+    discovery = SharedDiscoveryService(session_provider=session_provider)
+    await discovery.ingest_candidates(
+        [
+            DiscoveredStartupCandidate(
+                domain="present1.dev",
+                company_name="Present One",
+                website_url="https://present1.dev",
+                employee_band=EmployeeBand.BAND_1_30,
+            ),
+            DiscoveredStartupCandidate(
+                domain="present2.dev",
+                company_name="Present Two",
+                website_url="https://present2.dev",
+                employee_band=EmployeeBand.BAND_1_30,
+            ),
+        ]
+    )
+
+    presented: list[tuple[str, ChannelType, str, str | None]] = []
+
+    class _FakePresenter:
+        async def present_lead_for_review(
+            self,
+            *,
+            user_id: object,
+            workspace_id: object,
+            lead_id: object,
+            channel: ChannelType,
+            chat_id: str,
+            channel_thread_id: str | None = None,
+            external_team_id: str | None = None,
+            email_type_slug: str | None = None,
+        ) -> None:
+            del user_id, workspace_id, channel_thread_id, email_type_slug
+            if len(presented) == 0:
+                presented.append((str(lead_id), channel, chat_id, external_team_id))
+                raise RuntimeError("transient_slack_error")
+            presented.append((str(lead_id), channel, chat_id, external_team_id))
+
+    matching = StartupMatchingService(
+        session_provider=session_provider,
+        memory_store=memory,
+        contact_waterfall=ContactWaterfallService(providers=[provider]),
+    )
+    worker = MorningDropWorker(
+        session_provider=session_provider,
+        matching_service=matching,
+        discovery_service=discovery,
+        redis_client=redis,
+        draft_presenter=_FakePresenter(),
+        identity_store=identity_store,
+        drop_hour_local=8,
+        drop_window_minutes=60,
+        refresh_feeds_on_run=False,
+        run_discovery_queries=False,
+    )
+
+    summary = await worker.run_once(now=datetime(2026, 1, 15, 8, 15, tzinfo=UTC))
+    assert summary.workspaces_dropped == 1
+    assert summary.total_draft_ready == 2
+    assert len(presented) == 2
+    assert all(ch == ChannelType.SLACK and cid == "D_DROP_CHAT" for _, ch, cid, _ in presented)
+    await redis.aclose()

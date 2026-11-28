@@ -908,3 +908,40 @@ async def test_telegram_expired_callback_query_does_not_fail_webhook(
 
     assert actions == ["send_founder:lead_8"]
     await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_intake_updates_preferred_chat_on_inbound_event(test_settings: Settings) -> None:
+    """MessageIntakeService refreshes preferred_chat whenever a user messages from a channel."""
+    from app.domain.channels import NormalizedInboundEvent
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    cipher = TokenCipher.from_settings(test_settings)
+    identity_store = RedisChannelIdentityStore(fake_redis, cipher)
+    intake = MessageIntakeService(
+        debouncer=RedisDebounceBuffer(fake_redis, window_seconds=4.0),
+        adapters=AdapterRegistry(),
+        stt_service=GroqWhisperSTTService(api_key="gsk_test"),
+        pdf_parser=PDFParserService(),
+        identity_store=identity_store,
+    )
+
+    event = NormalizedInboundEvent(
+        event_id="ev_pref_1",
+        channel=ChannelType.SLACK,
+        tenant_id="tenant_pref",
+        workspace_id="ws_pref",
+        external_user_id="U_PREF",
+        external_team_id="T_PREF",
+        chat_id="D_PREF_CHAT",
+        text="hello",
+    )
+    outcome = await intake.ingest(event)
+    assert outcome.status == "buffered"
+
+    preferred = await identity_store.get_preferred_chat("tenant_pref", workspace_id="ws_pref")
+    assert preferred is not None
+    assert preferred.channel == ChannelType.SLACK
+    assert preferred.chat_id == "D_PREF_CHAT"
+    assert preferred.external_team_id == "T_PREF"
+    await fake_redis.aclose()

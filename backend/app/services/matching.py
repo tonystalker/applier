@@ -334,6 +334,7 @@ class StartupMatchingService:
                 summary.leads_created_draft_ready += 1
                 summary.matches.append(
                     RankedStartupMatch(
+                        lead_id=str(lead.id),
                         startup_id=str(startup.id),
                         domain=startup.domain,
                         company_name=startup.company_name,
@@ -471,6 +472,7 @@ class StartupMatchingService:
                     summary.leads_created_draft_ready += 1
                     summary.matches.append(
                         RankedStartupMatch(
+                            lead_id=str(lead.id),
                             startup_id=str(startup.id),
                             domain=startup.domain,
                             company_name=startup.company_name,
@@ -502,6 +504,7 @@ class StartupMatchingService:
                     summary.leads_retrying_contact += 1
                     summary.matches.append(
                         RankedStartupMatch(
+                            lead_id=str(lead.id),
                             startup_id=str(startup.id),
                             domain=startup.domain,
                             company_name=startup.company_name,

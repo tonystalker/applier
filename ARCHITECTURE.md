@@ -28,27 +28,35 @@ This monorepo implements a **global, channel-agnostic, voice-first, human-in-the
 
 ```text
 applier/
-├── CHANGELOG.md                     # Living part-by-part build & ADR decision log
-├── ARCHITECTURE.md                  # Maintained system overview & onboarding guide
-├── docker-compose.yml               # Local Postgres (pgvector:pg16) + Redis 7 + API/Worker
-├── Dockerfile                       # Python 3.12 container image
-├── Makefile                         # lint, typecheck, test, up, down, run-api, gen-key
-├── pyproject.toml                   # uv/PEP 621 dependencies, ruff, mypy strict, pytest
-├── .env.example                     # Documented environment variables
+├── CHANGELOG.md                                # Living part-by-part build & ADR decision log
+├── ARCHITECTURE.md                             # Maintained system overview & onboarding guide
+├── alembic.ini                                 # Async Alembic configuration
+├── docker-compose.yml                          # Local Postgres (pgvector:pg16) + Redis 7 + API/Worker
+├── Dockerfile                                  # Python 3.12 container image
+├── Makefile                                    # lint, typecheck, test, migrate, run-api, worker targets
+├── pyproject.toml                              # uv/PEP 621 dependencies, ruff, mypy strict, pytest
+├── .env.example                                # Documented environment variables
 ├── backend/
-│   ├── alembic/                     # Async DB migrations (populated in Part 2)
+│   ├── alembic/                                # Async DB migrations (20261128_0001 initial schema)
 │   └── app/
-│       ├── main.py                  # FastAPI entrypoint, lifespan pools, request-ID middleware
-│       ├── core/                    # config.py, logging.py, crypto.py, security.py
-│       ├── domain/                  # Pure domain models (Part 2+)
-│       ├── db/                      # Async SQLAlchemy & repositories (Part 2+)
-│       ├── memory/                  # 3-layer memory & link crawlers (Part 2+)
-│       ├── agents/                  # LangGraph graphs (Part 5+)
-│       ├── services/                # External APIs & business engines (Part 3+)
-│       ├── adapters/                # ChannelAdapter + Slack/Telegram/Sendblue (Part 3+)
-│       ├── workers/                 # Async debouncer & cron workers (Part 3+)
-│       └── api/                     # FastAPI REST & webhook routers (health.py in Part 1)
-├── frontend/                        # Next.js / React trust front-door (Part 10)
+│       ├── main.py                             # FastAPI entrypoint, lifespan wiring, request-ID middleware
+│       ├── core/                               # config.py, logging.py, crypto.py, security.py
+│       ├── domain/                             # Pure models: enums, memory, channels, crawler, agent,
+│       │                                       # discovery, drafting, email_dispatch
+│       ├── db/                                 # base.py, session.py, models.py, repositories.py
+│       ├── memory/                             # store.py, crawlers.py, distiller.py, pipeline.py
+│       ├── agents/                             # context.py, profile_manager.py, tools.py,
+│       │                                       # conversational.py, outreach_hitl.py
+│       ├── services/                           # stt.py, pdf_parser.py, channel_identity.py, debouncer.py,
+│       │                                       # query_generator.py, discovery_connectors.py,
+│       │                                       # contact_waterfall.py, matching.py, micro_audit.py,
+│       │                                       # drafter.py, hitl_router.py, gmail_oauth.py,
+│       │                                       # gmail_sender.py, send_queue.py, followup_engine.py
+│       ├── adapters/                           # base.py, registry.py, slack.py, telegram.py
+│       ├── workers/                            # __main__.py, debounce_worker.py, recrawl_worker.py,
+│       │                                       # morning_drop_worker.py, send_queue_worker.py, followup_worker.py
+│       └── api/                                # health.py, oauth_google.py, webhooks/{slack,telegram,exa}.py
+├── frontend/                                   # Next.js / React trust front-door (planned Part 10)
 └── tests/
     ├── conftest.py
     ├── unit/
@@ -169,14 +177,33 @@ flowchart LR
    ```bash
    docker compose up -d postgres redis
    ```
-4. **Run quality checks:**
+4. **Apply database migrations:**
    ```bash
+   uv run alembic upgrade head
+   ```
+5. **Run quality checks:**
+   ```bash
+   uv run ruff format --check backend tests
    uv run ruff check backend tests
    uv run mypy backend/app
-   uv run pytest
+   uv run pytest -v
    ```
-5. **Boot the API server:**
+6. **Boot the API server & background workers (each in its own terminal):**
    ```bash
    uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
+   uv run python -m app.workers --mode debounce
+   uv run python -m app.workers --mode morning-drop
+   uv run python -m app.workers --mode send-queue
+   uv run python -m app.workers --mode followup
+   uv run python -m app.workers --mode recrawl
    ```
    Then verify `http://localhost:8000/health` and `http://localhost:8000/ready`.
+
+---
+
+## 5. Build Progress & Remaining Roadmap
+
+- **Implemented (Parts 1–8):** Core foundation, PostgreSQL + `pgvector` schema & 3-layer memory, Slack & Telegram adapters with 4s Redis debouncer + Groq Whisper STT + `pypdf`, multi-source link crawler & Proof-Card distiller + weekly re-crawl, conversational LangGraph onboarding & Rules-That-Replace agent, dual-mode startup discovery + verified-only contact waterfall + 14-day anti-saturation + Morning Drop worker, zero-slop drafter + micro-audit + durable LangGraph HITL approval loop, and minimal-scope Google OAuth2 + warm-up jittered Gmail dispatcher + Day +3/+7/+12 follow-up engine.
+- **Planned (Parts 9–10):**
+  - **Part 9:** 4-case Gmail inbox watcher (`FOUNDER_REPLY`, `USER_MANUAL_REPLY`, `OOO_PAUSED`, `BOUNCED`), 60-second Reply Prep Briefs + Google Calendar slots, and manual-send social DM fallback cards.
+  - **Part 10:** Next.js Trust Front-Door (`frontend/`), Sendblue (iMessage/RCS/SMS) adapter, Merchant of Record billing webhooks (Dodo/Paddle), and Google CASA Tier 2 production hardening.

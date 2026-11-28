@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import Any, Protocol, runtime_checkable
 
 from redis.asyncio import Redis
 
@@ -12,15 +14,37 @@ from app.agents.profile_manager import AsyncSessionProvider
 from app.core.logging import bind_request_context, clear_request_context, get_logger
 from app.db.models import Workspace
 from app.db.repositories import WorkspaceRepository
+from app.domain.channels import ChannelType
 from app.domain.discovery import (
     MorningDropRunSummary,
     MorningDropUserSummary,
     is_within_morning_drop_window,
 )
+from app.domain.enums import LeadStatus
+from app.services.channel_identity import ChannelIdentityStore
 from app.services.discovery_connectors import SharedDiscoveryService
 from app.services.matching import StartupMatchingService
 
 logger = get_logger(__name__)
+
+
+@runtime_checkable
+class DraftReadyPresenter(Protocol):
+    """Presents newly matched DRAFT_READY leads into the user's active chat channel."""
+
+    async def present_lead_for_review(
+        self,
+        *,
+        user_id: uuid.UUID | str,
+        workspace_id: uuid.UUID | str,
+        lead_id: uuid.UUID | str,
+        channel: ChannelType,
+        chat_id: str,
+        channel_thread_id: str | None = None,
+        external_team_id: str | None = None,
+        email_type_slug: str | None = None,
+    ) -> Any:
+        """Draft an email for lead_id and send an approval preview card to chat_id."""
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -39,6 +63,8 @@ class MorningDropWorker:
         matching_service: StartupMatchingService,
         discovery_service: SharedDiscoveryService | None = None,
         redis_client: Redis | None = None,
+        draft_presenter: DraftReadyPresenter | None = None,
+        identity_store: ChannelIdentityStore | None = None,
         drop_hour_local: int = 8,
         drop_window_minutes: int = 60,
         poll_interval_seconds: float = 300.0,
@@ -51,6 +77,8 @@ class MorningDropWorker:
         self._matching = matching_service
         self._discovery = discovery_service
         self._redis = redis_client
+        self._draft_presenter = draft_presenter
+        self._identity_store = identity_store
         self._drop_hour_local = drop_hour_local
         self._drop_window_minutes = drop_window_minutes
         self._poll_interval_seconds = poll_interval_seconds
@@ -163,6 +191,11 @@ class MorningDropWorker:
                     now=current_time,
                     run_discovery_queries=self._run_discovery_queries,
                 )
+                await self._present_draft_ready_matches(
+                    user_id=ws.user_id,
+                    workspace_id=ws.id,
+                    ws_summary=ws_summary,
+                )
                 await self._mark_dropped(ws_str, local_date)
                 summary.workspaces_dropped += 1
                 summary.total_draft_ready += ws_summary.leads_created_draft_ready
@@ -194,6 +227,59 @@ class MorningDropWorker:
             errors=summary.errors,
         )
         return summary
+
+    async def _present_draft_ready_matches(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        ws_summary: MorningDropUserSummary,
+    ) -> int:
+        if self._draft_presenter is None or self._identity_store is None:
+            return 0
+        draft_ready = [
+            match
+            for match in ws_summary.matches
+            if match.status == LeadStatus.DRAFT_READY and match.lead_id
+        ]
+        if not draft_ready:
+            return 0
+
+        preferred = await self._identity_store.get_preferred_chat(
+            str(user_id),
+            workspace_id=str(workspace_id),
+        )
+        if preferred is None:
+            logger.info(
+                "morning_drop_no_preferred_chat",
+                user_id=str(user_id),
+                workspace_id=str(workspace_id),
+                pending_leads=len(draft_ready),
+            )
+            return 0
+
+        presented = 0
+        for match in draft_ready:
+            assert match.lead_id is not None
+            try:
+                await self._draft_presenter.present_lead_for_review(
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                    lead_id=match.lead_id,
+                    channel=preferred.channel,
+                    chat_id=preferred.chat_id,
+                    external_team_id=preferred.external_team_id,
+                )
+                presented += 1
+            except Exception as exc:
+                logger.warning(
+                    "morning_drop_card_present_failed",
+                    user_id=str(user_id),
+                    workspace_id=str(workspace_id),
+                    lead_id=match.lead_id,
+                    error_type=type(exc).__name__,
+                )
+        return presented
 
     async def run_forever(self, stop_event: asyncio.Event | None = None) -> None:
         """Continuously run Morning Drop passes on `poll_interval_seconds` until stopped."""
