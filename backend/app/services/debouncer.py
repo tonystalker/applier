@@ -288,6 +288,10 @@ class MessageIntakeService:
         self._action_handler = action_handler
         self._first_look_text = first_look_text
 
+    def set_action_handler(self, handler: ActionHandler | None) -> None:
+        """Register or replace the synchronous BUTTON_ACTION callback handler."""
+        self._action_handler = handler
+
     async def ingest(self, event: NormalizedInboundEvent) -> IntakeOutcome:
         """Process an inbound event through dedup, first-look ack, attachment intake, and buffer."""
         is_new = await self._debouncer.claim_dedup(event.channel, event.event_id)

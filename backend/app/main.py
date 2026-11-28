@@ -5,10 +5,15 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from langchain_openai import OpenAIEmbeddings
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.store.base import BaseStore
+from langgraph.store.postgres.base import PostgresIndexConfig
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -21,6 +26,7 @@ from sqlalchemy.ext.asyncio import (
 from app.adapters.registry import AdapterRegistry
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
+from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
@@ -33,9 +39,11 @@ from app.core.logging import (
     configure_logging,
     get_logger,
 )
+from app.memory.store import LangGraphPersistenceManager
 from app.services.channel_identity import RedisChannelIdentityStore
-from app.services.debouncer import MessageIntakeService, RedisDebounceBuffer
+from app.services.debouncer import ActionHandler, MessageIntakeService, RedisDebounceBuffer
 from app.services.discovery_connectors import SharedDiscoveryService
+from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
 from app.services.pdf_parser import PDFParserService
 from app.services.stt import GroqWhisperSTTService
 
@@ -71,6 +79,7 @@ def wire_messaging_services(
     redis_client: Redis,
     settings: Settings,
     http_client: httpx.AsyncClient | None = None,
+    action_handler: ActionHandler | None = None,
 ) -> None:
     """Attach Part 3 messaging adapters, identity store, and 4s debouncer to app.state."""
     if getattr(app.state, "adapter_registry", None) is None:
@@ -96,6 +105,7 @@ def wire_messaging_services(
             stt_service=GroqWhisperSTTService.from_settings(settings, http_client=http_client),
             pdf_parser=PDFParserService(),
             identity_store=app.state.identity_store,
+            action_handler=action_handler,
         )
 
 
@@ -118,6 +128,67 @@ def wire_discovery_services(
             session_provider=AsyncSessionProvider(session_factory=session_factory),
             http_client=http_client,
         )
+
+
+def wire_hitl_services(
+    app: FastAPI,
+    *,
+    db_engine: AsyncEngine,
+    redis_client: Redis,
+    settings: Settings,
+    raw_store: BaseStore,
+    checkpointer: BaseCheckpointSaver[Any],
+    http_client: httpx.AsyncClient | None = None,
+) -> OutreachHITLChannelBridge:
+    """Attach Part 7 OutreachHITLService & channel bridge to app.state and intake_service."""
+    session_factory = async_sessionmaker(
+        db_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    session_provider = AsyncSessionProvider(session_factory=session_factory)
+    hitl_service = OutreachHITLService.from_settings(
+        settings,
+        raw_store=raw_store,
+        session_provider=session_provider,
+        checkpointer=checkpointer,
+        http_client=http_client,
+    )
+    bridge = OutreachHITLChannelBridge(
+        hitl_service=hitl_service,
+        session_registry=RedisHITLSessionRegistry(redis_client),
+        session_provider=session_provider,
+        adapters=getattr(app.state, "adapter_registry", None),
+        identity_store=getattr(app.state, "identity_store", None),
+    )
+    app.state.hitl_service = hitl_service
+    app.state.hitl_bridge = bridge
+    intake: MessageIntakeService | None = getattr(app.state, "intake_service", None)
+    if intake is not None:
+        intake.set_action_handler(bridge.handle_button_action)
+    return bridge
+
+
+def _build_hitl_index_config(
+    settings: Settings,
+    *,
+    http_client: httpx.AsyncClient,
+) -> PostgresIndexConfig | None:
+    if not (settings.openai_api_key and settings.openai_api_key.get_secret_value().strip()):
+        return None
+    dims = 3072 if "large" in settings.embedding_model.lower() else 1536
+    embed = OpenAIEmbeddings(
+        model=settings.embedding_model,
+        openai_api_key=settings.openai_api_key,
+        openai_api_base=settings.openai_base_url,
+        http_async_client=http_client,
+    )
+    return PostgresIndexConfig(
+        dims=dims,
+        embed=embed,
+        fields=["headline", "concrete_details", "tags"],
+        distance_type="cosine",
+    )
 
 
 @asynccontextmanager
@@ -166,10 +237,39 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         http_client=shared_http,
     )
 
+    lg_persistence: LangGraphPersistenceManager | None = None
+    has_openai = bool(
+        settings.openai_api_key and settings.openai_api_key.get_secret_value().strip()
+    )
+    if settings.app_env != "test" and has_openai:
+        try:
+            lg_persistence = LangGraphPersistenceManager.from_settings(
+                settings,
+                index_config=_build_hitl_index_config(settings, http_client=shared_http),
+            )
+            await lg_persistence.open(setup_tables=True)
+            if lg_persistence.store is not None and lg_persistence.checkpointer is not None:
+                wire_hitl_services(
+                    app,
+                    db_engine=engine,
+                    redis_client=redis_client,
+                    settings=settings,
+                    raw_store=lg_persistence.store,
+                    checkpointer=lg_persistence.checkpointer,
+                    http_client=shared_http,
+                )
+        except Exception as exc:
+            logger.warning("hitl_persistence_unavailable", error_type=type(exc).__name__)
+            if lg_persistence is not None:
+                await lg_persistence.close()
+                lg_persistence = None
+
     logger.info("app_started", env=settings.app_env, version=settings.app_version)
     try:
         yield
     finally:
+        if lg_persistence is not None:
+            await lg_persistence.close()
         await shared_http.aclose()
         await redis_client.aclose()
         await engine.dispose()

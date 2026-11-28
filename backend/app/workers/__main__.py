@@ -16,6 +16,7 @@ from app.adapters.registry import AdapterRegistry
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
 from app.agents.conversational import ConversationalMemoryAgent
+from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings, get_settings
 from app.core.crypto import TokenCipher
@@ -27,6 +28,7 @@ from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import RedisDebounceBuffer, TurnHandler
 from app.services.discovery_connectors import SharedDiscoveryService
+from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
 from app.services.matching import StartupMatchingService
 from app.workers.debounce_worker import DebounceWorker
 from app.workers.morning_drop_worker import MorningDropWorker
@@ -109,15 +111,31 @@ async def _run_debounce_worker() -> None:
             memory_store=memory_store,
             http_client=http_client,
         )
+        session_provider = AsyncSessionProvider(session_factory=db.session_factory)
         agent = ConversationalMemoryAgent.from_settings(
             settings,
             raw_store=persistence.store,
-            session_provider=AsyncSessionProvider(session_factory=db.session_factory),
+            session_provider=session_provider,
             checkpointer=persistence.checkpointer,
             link_pipeline=pipeline,
             http_client=http_client,
         )
-        turn_handler = agent.handle_turn
+        hitl_service = OutreachHITLService.from_settings(
+            settings,
+            raw_store=persistence.store,
+            session_provider=session_provider,
+            checkpointer=persistence.checkpointer,
+            http_client=http_client,
+        )
+        bridge = OutreachHITLChannelBridge(
+            hitl_service=hitl_service,
+            session_registry=RedisHITLSessionRegistry(redis_client),
+            session_provider=session_provider,
+            adapters=adapters,
+            identity_store=identity_store,
+            conversational_agent=agent,
+        )
+        turn_handler = bridge.handle_turn
     else:
         logger.warning(
             "debounce_worker_using_default_handler",
