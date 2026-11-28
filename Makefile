@@ -1,0 +1,55 @@
+.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker gen-key
+
+help:
+	@echo "Available commands:"
+	@echo "  make install     Install dependencies with uv"
+	@echo "  make lint        Run ruff linter"
+	@echo "  make format      Format code with ruff"
+	@echo "  make typecheck   Run mypy strict type checks"
+	@echo "  make test        Run all pytest suites"
+	@echo "  make test-unit   Run unit tests only"
+	@echo "  make up          Start local Postgres (pgvector) and Redis"
+	@echo "  make down        Stop local infrastructure containers"
+	@echo "  make logs        Tail infrastructure container logs"
+	@echo "  make run-api     Start FastAPI dev server with reload"
+	@echo "  make gen-key     Generate a new Fernet encryption key"
+
+install:
+	uv sync --all-groups
+
+lint:
+	uv run ruff check backend tests
+
+format:
+	uv run ruff format backend tests
+	uv run ruff check --fix backend tests
+
+typecheck:
+	uv run mypy backend/app
+
+test:
+	uv run pytest
+
+test-unit:
+	uv run pytest tests/unit
+
+up:
+	docker compose up -d postgres redis
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f postgres redis
+
+migrate:
+	@echo "Migrations will be configured in Part 2 (Alembic async)."
+
+run-api:
+	uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
+
+run-worker:
+	@echo "Background workers will be implemented starting in Part 3."
+
+gen-key:
+	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

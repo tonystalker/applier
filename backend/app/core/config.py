@@ -1,0 +1,149 @@
+"""Application configuration powered by Pydantic v2 BaseSettings."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from functools import lru_cache
+from typing import Literal, Self
+
+from cryptography.fernet import Fernet
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["development", "staging", "production", "test"]
+
+_DEV_INSECURE_SECRET_KEY = "dev-only-insecure-secret-key-replace-in-prod"
+
+
+class Settings(BaseSettings):
+    """Typed, validated application settings loaded from environment / .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # --- Application ---
+    app_name: str = "Outreach Agent SaaS"
+    app_version: str = "0.1.0"
+    app_env: Environment = "development"
+    debug: bool = False
+    log_level: str = "INFO"
+    log_json: bool | None = None
+    api_host: str = "0.0.0.0"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    base_url: str = "http://localhost:8000"
+    allowed_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://localhost:8000"]
+    )
+    healthcheck_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
+
+    # --- Security & Cryptography ---
+    secret_key: SecretStr = Field(default=SecretStr(_DEV_INSECURE_SECRET_KEY))
+    oauth_encryption_key: SecretStr = Field(default=SecretStr(""))
+
+    # --- PostgreSQL + pgvector ---
+    database_url: str = (
+        "postgresql+psycopg://outreach:outreach_dev_password@localhost:5432/outreach"
+    )
+    db_pool_size: int = Field(default=10, ge=1, le=100)
+    db_max_overflow: int = Field(default=20, ge=0, le=100)
+    db_echo: bool = False
+
+    # --- Redis ---
+    redis_url: str = "redis://localhost:6379/0"
+
+    # --- LLM Providers ---
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+
+    # --- Voice STT ---
+    groq_api_key: SecretStr | None = None
+
+    # --- Discovery & Link Enrichment ---
+    exa_api_key: SecretStr | None = None
+    jina_api_key: SecretStr | None = None
+    firecrawl_api_key: SecretStr | None = None
+    github_token: SecretStr | None = None
+
+    # --- Google OAuth2 / Gmail / Calendar ---
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_redirect_uri: str = "http://localhost:8000/api/v1/oauth/google/callback"
+
+    # --- Messaging Channels ---
+    slack_client_id: str | None = None
+    slack_client_secret: SecretStr | None = None
+    slack_signing_secret: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None
+    telegram_webhook_secret: SecretStr | None = None
+    sendblue_api_key: SecretStr | None = None
+    sendblue_api_secret: SecretStr | None = None
+
+    # --- Billing (Merchant of Record) ---
+    dodo_api_key: SecretStr | None = None
+    dodo_webhook_secret: SecretStr | None = None
+
+    @property
+    def use_json_logs(self) -> bool:
+        """Use structured JSON logs automatically in staging/production unless overridden."""
+        if self.log_json is not None:
+            return self.log_json
+        return self.app_env in {"staging", "production"}
+
+    @property
+    def effective_oauth_keys(self) -> list[bytes]:
+        """Return ordered Fernet keys (primary first) for encrypting/rotating OAuth tokens."""
+        raw = self.oauth_encryption_key.get_secret_value().strip()
+        if raw:
+            return [part.strip().encode("utf-8") for part in raw.split(",") if part.strip()]
+
+        # Development/test deterministic fallback derived from secret_key so local tokens
+        # survive process restarts; staging/production require an explicit Fernet key.
+        digest = hashlib.sha256(self.secret_key.get_secret_value().encode("utf-8")).digest()
+        return [base64.urlsafe_b64encode(digest)]
+
+    @model_validator(mode="after")
+    def _validate_security_posture(self) -> Self:
+        """Fail fast on missing or malformed security secrets."""
+        raw_oauth_keys = self.oauth_encryption_key.get_secret_value().strip()
+        if raw_oauth_keys:
+            parsed_keys = [k.strip() for k in raw_oauth_keys.split(",") if k.strip()]
+            if not parsed_keys:
+                raise ValueError("OAUTH_ENCRYPTION_KEY must contain at least one Fernet key.")
+            for key in parsed_keys:
+                try:
+                    Fernet(key.encode("utf-8"))
+                except Exception as exc:
+                    raise ValueError(
+                        "Invalid Fernet key in OAUTH_ENCRYPTION_KEY. "
+                        "Generate one with `make gen-key`."
+                    ) from exc
+
+        if self.app_env in {"staging", "production"}:
+            secret = self.secret_key.get_secret_value()
+            if secret == _DEV_INSECURE_SECRET_KEY or len(secret) < 32:
+                raise ValueError(
+                    "SECRET_KEY must be set to a strong >=32-char secret in staging/production."
+                )
+            if not raw_oauth_keys:
+                raise ValueError(
+                    "OAUTH_ENCRYPTION_KEY must be explicitly configured in staging/production."
+                )
+
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached singleton Settings instance."""
+    return Settings()
+
+
+def clear_settings_cache() -> None:
+    """Reset cached settings (primarily for test isolation)."""
+    get_settings.cache_clear()
