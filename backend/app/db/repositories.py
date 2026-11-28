@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -617,14 +617,34 @@ class ApplicationLedgerRepository:
                 EmailThread.workspace_id == workspace_id,
             )
         )
-        if company:
-            pattern = f"%{company.strip().lower()}%"
-            stmt = stmt.where(func.lower(SharedStartup.company_name).like(pattern))
+        if company and company.strip():
+            escaped = (
+                company.strip()
+                .lower()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(SharedStartup.company_name).like(pattern, escape="\\"),
+                    func.lower(SharedStartup.domain).like(pattern, escape="\\"),
+                )
+            )
         if status is not None:
             stmt = stmt.where(EmailThread.status == status.value)
         if days_back is not None:
             cutoff = datetime.now(UTC) - timedelta(days=days_back)
-            stmt = stmt.where(EmailThread.created_at >= cutoff)
+            stmt = stmt.where(
+                or_(
+                    EmailThread.sent_emails.any(SentEmail.sent_at >= cutoff),
+                    and_(
+                        ~EmailThread.sent_emails.any(),
+                        EmailThread.created_at >= cutoff,
+                    ),
+                )
+            )
 
         stmt = stmt.order_by(EmailThread.created_at.desc()).limit(limit)
         rows = (await self._session.execute(stmt)).all()
@@ -697,14 +717,39 @@ class ApplicationLedgerRepository:
                 EmailThread.workspace_id == workspace_id,
             )
         )
-        if company:
-            pattern = f"%{company.strip().lower()}%"
-            stmt = stmt.where(func.lower(SharedStartup.company_name).like(pattern))
+        if company and company.strip():
+            escaped = (
+                company.strip()
+                .lower()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            stmt = stmt.where(
+                or_(
+                    func.lower(SharedStartup.company_name).like(pattern, escape="\\"),
+                    func.lower(SharedStartup.domain).like(pattern, escape="\\"),
+                )
+            )
         if status is not None:
             stmt = stmt.where(EmailThread.status == status.value)
         if days_back is not None:
             cutoff = datetime.now(UTC) - timedelta(days=days_back)
-            stmt = stmt.where(EmailThread.created_at >= cutoff)
+            stmt = stmt.where(
+                or_(
+                    EmailThread.sent_emails.any(SentEmail.sent_at >= cutoff),
+                    and_(
+                        ~EmailThread.sent_emails.any(),
+                        EmailThread.created_at >= cutoff,
+                    ),
+                )
+            )
+
+        has_topic_filter = bool(
+            (topic_query and topic_query.strip()) or topic_embedding is not None
+        )
+        candidate_limit = max(bounded_limit * 5, 100) if has_topic_filter else bounded_limit
 
         bind = self._session.get_bind()
         is_postgres = bind is not None and bind.dialect.name == "postgresql"
@@ -713,19 +758,11 @@ class ApplicationLedgerRepository:
                 EmailThread.pitch_summary_embedding.is_(None).asc(),
                 EmailThread.pitch_summary_embedding.cosine_distance(topic_embedding).asc(),
                 EmailThread.created_at.desc(),
-            ).limit(bounded_limit)
+            ).limit(candidate_limit)
         else:
-            candidate_limit = (
-                max(bounded_limit * 5, 100)
-                if (topic_query and topic_query.strip()) or topic_embedding is not None
-                else bounded_limit
-            )
             stmt = stmt.order_by(EmailThread.created_at.desc()).limit(candidate_limit)
 
         rows = (await self._session.execute(stmt)).all()
-        has_topic_filter = bool(
-            (topic_query and topic_query.strip()) or topic_embedding is not None
-        )
 
         scored: list[tuple[float, ApplicationRecordSummary]] = []
         for thread, startup in rows:
@@ -744,7 +781,10 @@ class ApplicationLedgerRepository:
             score: float | None = None
             if has_topic_filter:
                 vec_score = (
-                    self._cosine_similarity(topic_embedding, list(thread.pitch_summary_embedding))
+                    self._cosine_similarity(
+                        topic_embedding,
+                        [float(x) for x in thread.pitch_summary_embedding],
+                    )
                     if topic_embedding is not None and thread.pitch_summary_embedding is not None
                     else 0.0
                 )

@@ -81,14 +81,12 @@ def _derive_link_slot_key(url: str, existing_links: dict[str, Any]) -> str:
     else:
         base = "website"
 
-    # Reuse the key if the same URL (or same base domain) is already registered.
+    # Reuse the key if the same URL is already registered.
     normalized_target = url.strip().rstrip("/")
     for key, existing_val in existing_links.items():
         if str(existing_val).strip().rstrip("/") == normalized_target:
             return key
 
-    if base in {"github", "linkedin"}:
-        return base
     if base not in existing_links:
         return base
 
@@ -131,7 +129,7 @@ class ProfilePersistenceService:
         merged_rules = dict(profile.writing_rules)
         merged_rules.update(sql_rules)
 
-        sign_off = profile.sign_off or merged_rules.get(RuleCategory.SIGN_OFF)
+        sign_off = sql_rules.get(RuleCategory.SIGN_OFF) or profile.sign_off
         resolved_mode = WorkspaceMode(workspace.mode)
         hydrated = profile.model_copy(
             update={
@@ -173,7 +171,7 @@ class ProfilePersistenceService:
                     "timezone": workspace.timezone or current.timezone,
                     "daily_cap": workspace.daily_cap,
                     "writing_rules": merged_rules,
-                    "sign_off": current.sign_off or merged_rules.get(RuleCategory.SIGN_OFF),
+                    "sign_off": sql_rules.get(RuleCategory.SIGN_OFF) or current.sign_off,
                 }
             )
 
@@ -223,7 +221,11 @@ class ProfilePersistenceService:
                 new_val = getattr(patch, scalar_field)
                 if new_val is not None:
                     cleaned = new_val.strip()
-                    prev_val = getattr(current, scalar_field)
+                    prev_val = (
+                        updates[scalar_field]
+                        if scalar_field in updates
+                        else getattr(current, scalar_field)
+                    )
                     if cleaned and cleaned != prev_val:
                         updates[scalar_field] = cleaned
                         echoes.append(
@@ -268,26 +270,41 @@ class ProfilePersistenceService:
                             )
                         )
 
-            # 5. Active links (slot-keyed upsert)
-            if patch.active_links is not None:
+            # 5. Active links (slot-keyed upsert + selective deletion)
+            if patch.active_links is not None or patch.delete_active_links:
                 updated_links: dict[str, Any] = dict(
                     updates.get("active_links", current.active_links)
                 )
-                for raw_key, raw_url in patch.active_links.items():
-                    slot_key = raw_key.strip().lower()
-                    url_val = raw_url.strip()
-                    if not slot_key or not url_val:
-                        continue
-                    prev_url = str(updated_links[slot_key]) if slot_key in updated_links else None
-                    if prev_url != url_val:
-                        updated_links[slot_key] = url_val
+                for del_key in patch.delete_active_links:
+                    slot_key = del_key.strip().lower()
+                    if slot_key in updated_links:
+                        removed_url = str(updated_links.pop(slot_key))
                         echoes.append(
                             format_overwrite_confirmation(
                                 f"active_links.{slot_key}",
-                                previous_value=prev_url,
-                                new_value=url_val,
+                                previous_value=removed_url,
+                                new_value=None,
+                                deleted=True,
                             )
                         )
+                if patch.active_links is not None:
+                    for raw_key, raw_url in patch.active_links.items():
+                        slot_key = raw_key.strip().lower()
+                        url_val = raw_url.strip()
+                        if not slot_key or not url_val:
+                            continue
+                        prev_url: str | None = (
+                            str(updated_links[slot_key]) if slot_key in updated_links else None
+                        )
+                        if prev_url != url_val:
+                            updated_links[slot_key] = url_val
+                            echoes.append(
+                                format_overwrite_confirmation(
+                                    f"active_links.{slot_key}",
+                                    previous_value=prev_url,
+                                    new_value=url_val,
+                                )
+                            )
                 updates["active_links"] = updated_links
 
             # 6. Rule deletions
@@ -313,14 +330,20 @@ class ProfilePersistenceService:
 
             # 7. Sign-off and daily_cap bidirectional sync with user_rules
             incoming_rules = dict(patch.writing_rules)
+            raw_rule_sign_off = incoming_rules.pop(RuleCategory.SIGN_OFF, None)
             resolved_sign_off: str | None = (
-                patch.sign_off.strip() if patch.sign_off is not None else None
+                patch.sign_off.strip() if patch.sign_off and patch.sign_off.strip() else None
             )
-            if resolved_sign_off is None and RuleCategory.SIGN_OFF in incoming_rules:
-                resolved_sign_off = incoming_rules[RuleCategory.SIGN_OFF].strip()
+            if resolved_sign_off is None and raw_rule_sign_off is not None:
+                cleaned_rule_sign_off = raw_rule_sign_off.strip()
+                resolved_sign_off = cleaned_rule_sign_off or None
 
             if resolved_sign_off:
-                prev_sign = current.sign_off or new_rules.get(RuleCategory.SIGN_OFF)
+                prev_sign = (
+                    updates["sign_off"]
+                    if "sign_off" in updates
+                    else (current.sign_off or new_rules.get(RuleCategory.SIGN_OFF))
+                )
                 if resolved_sign_off != prev_sign:
                     updates["sign_off"] = resolved_sign_off
                     new_rules[RuleCategory.SIGN_OFF] = resolved_sign_off
@@ -337,15 +360,14 @@ class ProfilePersistenceService:
                             new_value=resolved_sign_off,
                         )
                     )
-                incoming_rules.pop(RuleCategory.SIGN_OFF, None)
 
+            raw_rule_daily_cap = incoming_rules.pop(RuleCategory.DAILY_CAP, None)
             resolved_daily_cap = patch.daily_cap
-            if resolved_daily_cap is None and RuleCategory.DAILY_CAP in incoming_rules:
-                raw_cap = incoming_rules[RuleCategory.DAILY_CAP].strip()
-                if raw_cap.isdigit():
-                    parsed_cap = int(raw_cap)
-                    if 1 <= parsed_cap <= 30:
-                        resolved_daily_cap = parsed_cap
+            if resolved_daily_cap is None and raw_rule_daily_cap is not None:
+                raw_cap = raw_rule_daily_cap.strip()
+                if not raw_cap.isdigit() or not (1 <= int(raw_cap) <= 30):
+                    raise ValueError("daily_cap rule must be an integer between 1 and 30")
+                resolved_daily_cap = int(raw_cap)
 
             if resolved_daily_cap is not None and resolved_daily_cap != current.daily_cap:
                 prev_cap = str(current.daily_cap)
@@ -364,7 +386,6 @@ class ProfilePersistenceService:
                         new_value=str(resolved_daily_cap),
                     )
                 )
-                incoming_rules.pop(RuleCategory.DAILY_CAP, None)
 
             # 8. Remaining writing_rules slot upserts ('Rules That Replace')
             for category, raw_rule in incoming_rules.items():
@@ -503,6 +524,7 @@ class LangMemProfileSync:
         candidate: UserProfileSchema,
     ) -> ProfilePatch:
         patch_kwargs: dict[str, Any] = {}
+        clear_fields: list[str] = []
         for scalar in (
             "full_name",
             "headline",
@@ -515,8 +537,21 @@ class LangMemProfileSync:
             "active_email_type_slug",
         ):
             new_val = getattr(candidate, scalar)
-            if new_val != getattr(current, scalar) and new_val is not None:
-                patch_kwargs[scalar] = new_val
+            prev_val = getattr(current, scalar)
+            if new_val != prev_val:
+                if new_val is not None:
+                    patch_kwargs[scalar] = new_val
+                elif scalar in {
+                    "full_name",
+                    "headline",
+                    "resume_summary",
+                    "value_proposition",
+                    "sign_off",
+                }:
+                    clear_fields.append(scalar)
+
+        if clear_fields:
+            patch_kwargs["clear_fields"] = clear_fields
 
         for list_field in (
             "target_roles",
@@ -536,6 +571,9 @@ class LangMemProfileSync:
             }
             if changed_links:
                 patch_kwargs["active_links"] = changed_links
+            deleted_links = [k for k in current.active_links if k not in candidate.active_links]
+            if deleted_links:
+                patch_kwargs["delete_active_links"] = deleted_links
 
         changed_rules = {
             cat: val

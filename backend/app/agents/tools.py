@@ -11,7 +11,7 @@ import langmem
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
 from langgraph.store.base import BaseStore
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.agents.context import extract_tenant_context
 from app.agents.profile_manager import AsyncSessionProvider, ProfilePersistenceService
@@ -188,6 +188,10 @@ class UpdateProfileInput(BaseModel):
     delete_rule_categories: list[RuleCategory] = Field(
         default_factory=list,
         description="Rule categories to remove.",
+    )
+    delete_active_links: list[str] = Field(
+        default_factory=list,
+        description="Active link slot keys to remove (e.g. 'website', 'github_2').",
     )
     clear_fields: list[str] = Field(
         default_factory=list,
@@ -367,31 +371,42 @@ def build_agent_tools(
         active_email_type_slug: str | None = None,
         writing_rules: dict[RuleCategory, str] | None = None,
         delete_rule_categories: list[RuleCategory] | None = None,
+        delete_active_links: list[str] | None = None,
         clear_fields: list[str] | None = None,
         *,
         config: RunnableConfig,
     ) -> str:
         ctx = extract_tenant_context(config)
-        patch = ProfilePatch(
-            full_name=full_name,
-            headline=headline,
-            workspace_mode=workspace_mode,
-            target_roles=target_roles,
-            preferred_locations=preferred_locations,
-            excluded_companies=excluded_companies,
-            excluded_industries=excluded_industries,
-            active_links=active_links,
-            resume_summary=resume_summary,
-            value_proposition=value_proposition,
-            sign_off=sign_off,
-            daily_cap=daily_cap,
-            timezone=timezone,
-            active_email_type_slug=active_email_type_slug,
-            writing_rules=writing_rules or {},
-            delete_rule_categories=delete_rule_categories or [],
-            clear_fields=clear_fields or [],
-        )
-        updated_profile, echoes, onboarding = await persistence.apply_patch(ctx, patch)
+        try:
+            patch = ProfilePatch(
+                full_name=full_name,
+                headline=headline,
+                workspace_mode=workspace_mode,
+                target_roles=target_roles,
+                preferred_locations=preferred_locations,
+                excluded_companies=excluded_companies,
+                excluded_industries=excluded_industries,
+                active_links=active_links,
+                resume_summary=resume_summary,
+                value_proposition=value_proposition,
+                sign_off=sign_off,
+                daily_cap=daily_cap,
+                timezone=timezone,
+                active_email_type_slug=active_email_type_slug,
+                writing_rules=writing_rules or {},
+                delete_rule_categories=delete_rule_categories or [],
+                delete_active_links=delete_active_links or [],
+                clear_fields=clear_fields or [],
+            )
+            updated_profile, echoes, onboarding = await persistence.apply_patch(ctx, patch)
+        except (ValidationError, ValueError) as exc:
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error": str(exc),
+                    "confirmation_echoes": [],
+                }
+            )
         return json.dumps(
             {
                 "status": "updated",
@@ -480,16 +495,26 @@ def build_agent_tools(
                     }
                 )
         else:
+            candidate_dicts: list[tuple[str, dict[str, Any]]] = []
+            if len(items) >= fetch_limit:
+                all_cards = await memory_store.list_all_proof_cards(user_id=user_id_str)
+                candidate_dicts = [
+                    (card.proof_id, card.model_dump(mode="json")) for card in all_cards
+                ]
+            else:
+                for item in items:
+                    val = dict(item.value) if isinstance(item.value, dict) else {"raw": item.value}
+                    candidate_dicts.append((item.key, val))
+
             scored_items: list[tuple[float, dict[str, Any]]] = []
-            for item in items:
-                val = dict(item.value) if isinstance(item.value, dict) else {"raw": item.value}
+            for key, val in candidate_dicts:
                 score = _lexical_card_score(query, val)
                 if score > 0.0:
                     scored_items.append(
                         (
                             score,
                             {
-                                "proof_id": item.key,
+                                "proof_id": key,
                                 "score": round(score, 4),
                                 **val,
                             },

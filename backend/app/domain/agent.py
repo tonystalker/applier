@@ -8,6 +8,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.channels import OutboundCard
+from app.domain.crawler import normalize_source_url
 from app.domain.enums import EmailThreadStatus, RuleCategory, WorkspaceMode
 from app.domain.memory import UserProfileSchema
 
@@ -223,7 +224,36 @@ class ProfilePatch(BaseModel):
     active_email_type_slug: str | None = None
     writing_rules: dict[RuleCategory, str] = Field(default_factory=dict)
     delete_rule_categories: list[RuleCategory] = Field(default_factory=list)
+    delete_active_links: list[str] = Field(default_factory=list)
     clear_fields: list[str] = Field(default_factory=list)
+
+    @field_validator("active_links")
+    @classmethod
+    def _validate_active_links(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return None
+        normalized: dict[str, str] = {}
+        for raw_key, raw_url in value.items():
+            slot = raw_key.strip().lower()
+            if not slot:
+                raise ValueError("active_links slot key must not be empty")
+            normalized[slot] = normalize_source_url(raw_url)
+        return normalized
+
+    @field_validator("writing_rules")
+    @classmethod
+    def _validate_writing_rules(cls, value: dict[RuleCategory, str]) -> dict[RuleCategory, str]:
+        if RuleCategory.DAILY_CAP in value:
+            raw_cap = value[RuleCategory.DAILY_CAP].strip()
+            if not raw_cap.isdigit() or not (1 <= int(raw_cap) <= 30):
+                raise ValueError("daily_cap rule must be an integer between 1 and 30")
+        return value
+
+    @field_validator("delete_active_links")
+    @classmethod
+    def _validate_delete_active_links(cls, values: list[str]) -> list[str]:
+        cleaned = [item.strip().lower() for item in values if item and item.strip()]
+        return list(dict.fromkeys(cleaned))
 
     @field_validator("clear_fields")
     @classmethod

@@ -891,3 +891,329 @@ async def test_end_to_end_debounce_worker_to_agent_link_ingestion_and_prune(
             assert await memory_store.list_proof_cards(user_id=str(user.id)) == []
     finally:
         await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_profile_edge_cases_multi_github_links_ssrf_and_langmem_deletes(
+    db_session: AsyncSession,
+) -> None:
+    """Verify multi-repo active_links, SQL sign_off sync, SSRF guard, and LangMem clears."""
+    ws_repo = WorkspaceRepository(db_session)
+    user, ws = await ws_repo.create_user_with_default_workspace(email="edge-prof@example.com")
+
+    raw_store = InMemoryStore()
+    memory_store = TenantMemoryStore(raw_store)
+    session_provider = AsyncSessionProvider(session=db_session)
+    persistence = ProfilePersistenceService(
+        memory_store=memory_store,
+        session_provider=session_provider,
+    )
+    cfg = build_tenant_runnable_config(user_id=user.id, workspace_id=ws.id)
+    from app.agents.context import extract_tenant_context
+    from app.domain.agent import ProfilePatch
+
+    ctx = extract_tenant_context(cfg)
+
+    # 1. Multiple GitHub repos do not overwrite each other in register_active_link
+    await persistence.register_active_link(ctx, url="https://github.com/alice/repo1")
+    prof = await persistence.register_active_link(ctx, url="https://github.com/alice/repo2")
+    assert set(prof.active_links.keys()) == {"github", "github_2"}
+
+    # 2. SQL user_rules sign_off takes precedence in load_state when updated in SQL
+    await UserRuleRepository(db_session).upsert_rule(
+        user_id=user.id,
+        workspace_id=ws.id,
+        category=RuleCategory.SIGN_OFF,
+        rule_value="Regards,\nAlice SQL",
+    )
+    hydrated, _, _ = await persistence.load_state(ctx)
+    assert hydrated.sign_off == "Regards,\nAlice SQL"
+
+    # 3. clear_fields + new sign_off in same patch does not echo stale pre-clear value
+    updated, echoes, _ = await persistence.apply_patch(
+        ctx,
+        ProfilePatch(clear_fields=["sign_off"], sign_off="Best,\nAlice"),
+    )
+    assert updated.sign_off == "Best,\nAlice"
+    assert any("Removed sign_off" in e.confirmation_line for e in echoes)
+    assert any(e.confirmation_line == "Set sign_off: 'Best, | Alice'." for e in echoes)
+
+    # 4. update_profile_tool rejects SSRF/invalid patches gracefully via JSON error
+    tools = {
+        t.name: t
+        for t in build_agent_tools(
+            raw_store=raw_store,
+            memory_store=memory_store,
+            session_provider=session_provider,
+            persistence=persistence,
+        )
+    }
+    err_payload = json.loads(
+        await tools["update_profile_tool"].ainvoke(
+            {"active_links": {"website": "http://169.254.169.254/latest/meta-data"}},
+            config=cfg,
+        )
+    )
+    assert err_payload["status"] == "error"
+
+    # 5. Selective active_links deletion works
+    del_payload = json.loads(
+        await tools["update_profile_tool"].ainvoke(
+            {"delete_active_links": ["github_2"]},
+            config=cfg,
+        )
+    )
+    assert del_payload["status"] == "updated"
+    assert any("Removed active_links.github_2" in e for e in del_payload["confirmation_echoes"])
+
+    # 6. LangMemProfileSync handles scalar clear + active_link removal
+    from langchain_core.messages import HumanMessage
+
+    await persistence.apply_patch(ctx, ProfilePatch(full_name="Alice Dev"))
+    model = _ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "patch_clear",
+                        "name": "PatchDoc",
+                        "args": {
+                            "json_doc_id": "canonical",
+                            "planned_edits": "Remove full_name and github link.",
+                            "patches": [
+                                {"op": "replace", "path": "/full_name", "value": None},
+                                {"op": "remove", "path": "/active_links/github"},
+                            ],
+                        },
+                    }
+                ],
+            )
+        ]
+    )
+    sync = LangMemProfileSync(model)
+    after_sync, sync_echoes, _ = await sync.extract_and_sync(
+        ctx=ctx,
+        messages=[HumanMessage(content="Remove my name and github link.")],
+        persistence=persistence,
+    )
+    assert after_sync.full_name is None
+    assert "github" not in after_sync.active_links
+    assert any("Removed full_name" in e.confirmation_line for e in sync_echoes)
+    assert any("Removed active_links.github" in e.confirmation_line for e in sync_echoes)
+
+
+@pytest.mark.asyncio
+async def test_query_applications_sent_at_days_back_and_search_memory_pagination(
+    db_session: AsyncSession,
+) -> None:
+    """Verify sent_at days_back filtering and search_memory_tool >100 cards & vectors."""
+    ws_repo = WorkspaceRepository(db_session)
+    startup_repo = SharedStartupRepository(db_session)
+    ledger_repo = ApplicationLedgerRepository(db_session)
+    user, ws = await ws_repo.create_user_with_default_workspace(email="daysback@example.com")
+
+    startup = await startup_repo.upsert_startup(
+        domain="oldfollowup.dev",
+        company_name="OldFollowUp 100%",
+        website_url="https://oldfollowup.dev",
+    )
+    lead = await ledger_repo.create_lead(user_id=user.id, workspace_id=ws.id, startup_id=startup.id)
+    now = datetime.now(UTC)
+    # Initial email sent 45 days ago (without touching thread.created_at)
+    await ledger_repo.record_sent_email(
+        user_id=user.id,
+        workspace_id=ws.id,
+        lead_id=lead.id,
+        startup_id=startup.id,
+        contact_email="founder@oldfollowup.dev",
+        gmail_thread_id="gt_old",
+        gmail_message_id="gm_old_0",
+        rfc_message_id_header="<old0@gmail.com>",
+        subject="Old pitch",
+        plain_body="Initial outreach",
+        proof_points_used=["p1"],
+        sent_at=now - timedelta(days=45),
+    )
+    # Should NOT appear in days_back=7 even though thread.created_at is today
+    recent = await ledger_repo.query_applications_detailed(
+        user_id=user.id, workspace_id=ws.id, days_back=7
+    )
+    assert recent == []
+
+    # Follow-up sent 2 days ago on the same thread SHOULD appear in days_back=7
+    await ledger_repo.record_sent_email(
+        user_id=user.id,
+        workspace_id=ws.id,
+        lead_id=lead.id,
+        startup_id=startup.id,
+        contact_email="founder@oldfollowup.dev",
+        gmail_thread_id="gt_old",
+        gmail_message_id="gm_old_1",
+        rfc_message_id_header="<old1@gmail.com>",
+        subject="Re: Old pitch",
+        plain_body="Follow-up",
+        proof_points_used=["p2"],
+        sent_at=now - timedelta(days=2),
+    )
+    recent_after_followup = await ledger_repo.query_applications_detailed(
+        user_id=user.id, workspace_id=ws.id, days_back=7, company="100%"
+    )
+    assert len(recent_after_followup) == 1
+    assert recent_after_followup[0].followup_step == 1
+
+    # Domain match works too
+    by_domain = await ledger_repo.query_applications_detailed(
+        user_id=user.id, workspace_id=ws.id, company="oldfollowup.dev"
+    )
+    assert len(by_domain) == 1
+
+    # Test search_memory_tool with >100 cards on non-indexed store
+    raw_store = InMemoryStore()
+    memory_store = TenantMemoryStore(raw_store)
+    session_provider = AsyncSessionProvider(session=db_session)
+    persistence = ProfilePersistenceService(
+        memory_store=memory_store,
+        session_provider=session_provider,
+    )
+    for idx in range(105):
+        await memory_store.upsert_proof_card(
+            user_id=str(user.id),
+            card=ProofCardSchema(
+                proof_id=f"card_{idx:03d}",
+                source_url=f"https://example.com/{idx}",
+                category=ProofCategory.PROJECT,
+                headline=(
+                    "Built Raft consensus engine" if idx == 104 else f"Standard Project {idx}"
+                ),
+                concrete_details="Details",
+                tags=["raft"] if idx == 104 else ["misc"],
+            ),
+        )
+    tools = {
+        t.name: t
+        for t in build_agent_tools(
+            raw_store=raw_store,
+            memory_store=memory_store,
+            session_provider=session_provider,
+            persistence=persistence,
+        )
+    }
+    cfg = build_tenant_runnable_config(user_id=user.id, workspace_id=ws.id)
+    found_105 = json.loads(
+        await tools["search_memory_tool"].ainvoke(
+            {"query": "Raft consensus", "limit": 3}, config=cfg
+        )
+    )
+    assert found_105["count"] == 1
+    assert found_105["proof_cards"][0]["proof_id"] == "card_104"
+
+    # Test search_memory_tool with vector-indexed store
+    def _fake_embed(texts: list[str]) -> list[list[float]]:
+        return [[1.0, 0.0] if "rust" in t.lower() else [0.0, 1.0] for t in texts]
+
+    vec_store = InMemoryStore(
+        index={
+            "dims": 2,
+            "embed": _fake_embed,
+            "fields": ["headline", "concrete_details", "tags"],
+        }
+    )
+    vec_memory = TenantMemoryStore(vec_store)
+    await vec_memory.upsert_proof_card(
+        user_id=str(user.id),
+        card=ProofCardSchema(
+            proof_id="p_rust",
+            source_url="https://github.com/u/rust-db",
+            category=ProofCategory.PROJECT,
+            headline="Rust HNSW Index",
+            concrete_details="SIMD distance kernels",
+            tags=["rust"],
+        ),
+    )
+    await vec_memory.upsert_proof_card(
+        user_id=str(user.id),
+        card=ProofCardSchema(
+            proof_id="p_ui",
+            source_url="https://github.com/u/ui",
+            category=ProofCategory.PROJECT,
+            headline="React Dashboard",
+            concrete_details="Charts and tables",
+            tags=["react"],
+        ),
+    )
+    vec_tools = {
+        t.name: t
+        for t in build_agent_tools(
+            raw_store=vec_store,
+            memory_store=vec_memory,
+            session_provider=session_provider,
+            persistence=ProfilePersistenceService(
+                memory_store=vec_memory,
+                session_provider=session_provider,
+            ),
+        )
+    }
+    vec_res = json.loads(
+        await vec_tools["search_memory_tool"].ainvoke({"query": "rust", "limit": 1}, config=cfg)
+    )
+    assert vec_res["count"] == 1
+    assert vec_res["proof_cards"][0]["proof_id"] == "p_rust"
+    assert vec_res["proof_cards"][0]["score"] is not None
+
+
+@pytest.mark.asyncio
+async def test_handle_turn_unreadable_pdf_surfaces_context(db_session: AsyncSession) -> None:
+    """An unreadable PDF with empty text does not collapse silently into 'Hello'."""
+    ws_repo = WorkspaceRepository(db_session)
+    user, ws = await ws_repo.create_user_with_default_workspace(email="pdf-fail@example.com")
+
+    model = _ScriptedToolChatModel(
+        responses=[AIMessage(content="I couldn't read that PDF—could you paste your summary?")]
+    )
+    agent = ConversationalMemoryAgent(
+        model=model,
+        raw_store=InMemoryStore(),
+        session_provider=AsyncSessionProvider(session=db_session),
+        checkpointer=MemorySaver(),
+    )
+    captured_inputs: list[str] = []
+    orig_chat = agent.chat
+
+    async def _spy_chat(**kwargs: Any) -> Any:
+        captured_inputs.append(str(kwargs["text"]))
+        return await orig_chat(**kwargs)
+
+    agent.chat = _spy_chat  # type: ignore[method-assign]
+
+    card = await agent.handle_turn(
+        MergedTurn(
+            tenant_id=str(user.id),
+            workspace_id=str(ws.id),
+            channel=ChannelType.SLACK,
+            chat_id="C123",
+            external_user_id="U123",
+            events=[
+                NormalizedInboundEvent(
+                    event_id="ev_pdf_empty",
+                    channel=ChannelType.SLACK,
+                    tenant_id=str(user.id),
+                    workspace_id=str(ws.id),
+                    external_user_id="U123",
+                    chat_id="C123",
+                    attachments=[
+                        InboundAttachment(
+                            type=AttachmentType.PDF,
+                            filename="scanned_resume.pdf",
+                            extracted_text=None,
+                        )
+                    ],
+                )
+            ],
+            combined_text="",
+            has_pdf=True,
+            first_received_at=datetime.now(UTC),
+        )
+    )
+    assert "PDF" in captured_inputs[0]
+    assert "paste" in card.body.lower()

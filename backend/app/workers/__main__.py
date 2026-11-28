@@ -8,6 +8,8 @@ import signal
 from contextlib import suppress
 
 import httpx
+from langchain_openai import OpenAIEmbeddings
+from langgraph.store.postgres.base import PostgresIndexConfig
 from redis.asyncio import Redis
 
 from app.adapters.registry import AdapterRegistry
@@ -15,7 +17,7 @@ from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
 from app.agents.conversational import ConversationalMemoryAgent
 from app.agents.profile_manager import AsyncSessionProvider
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.crypto import TokenCipher
 from app.core.logging import configure_logging, get_logger
 from app.db.repositories import WorkspaceRepository
@@ -36,6 +38,28 @@ def _install_signal_handlers(stop_event: asyncio.Event) -> None:
         with suppress(NotImplementedError):
             # Windows ProactorEventLoop does not support add_signal_handler.
             loop.add_signal_handler(sig, stop_event.set)
+
+
+def _build_proof_index_config(
+    settings: Settings,
+    *,
+    http_client: httpx.AsyncClient,
+) -> PostgresIndexConfig | None:
+    if not (settings.openai_api_key and settings.openai_api_key.get_secret_value().strip()):
+        return None
+    dims = 3072 if "large" in settings.embedding_model.lower() else 1536
+    embed = OpenAIEmbeddings(
+        model=settings.embedding_model,
+        openai_api_key=settings.openai_api_key,
+        openai_api_base=settings.openai_base_url,
+        http_async_client=http_client,
+    )
+    return PostgresIndexConfig(
+        dims=dims,
+        embed=embed,
+        fields=["headline", "concrete_details", "tags"],
+        distance_type="cosine",
+    )
 
 
 async def _run_debounce_worker() -> None:
@@ -69,7 +93,10 @@ async def _run_debounce_worker() -> None:
     )
     if has_openai_key:
         db = DatabaseManager.from_settings(settings)
-        persistence = LangGraphPersistenceManager.from_settings(settings)
+        persistence = LangGraphPersistenceManager.from_settings(
+            settings,
+            index_config=_build_proof_index_config(settings, http_client=http_client),
+        )
         await persistence.open(setup_tables=True)
         if persistence.store is None or persistence.checkpointer is None:
             raise RuntimeError("LangGraph Postgres persistence failed to initialize.")
@@ -120,13 +147,16 @@ async def _run_recrawl_worker() -> None:
     configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
 
     db = DatabaseManager.from_settings(settings)
-    persistence = LangGraphPersistenceManager.from_settings(settings)
     redis_client = Redis.from_url(
         settings.redis_url,
         encoding="utf-8",
         decode_responses=True,
     )
     http_client = httpx.AsyncClient(timeout=30.0)
+    persistence = LangGraphPersistenceManager.from_settings(
+        settings,
+        index_config=_build_proof_index_config(settings, http_client=http_client),
+    )
 
     try:
         await persistence.open(setup_tables=True)

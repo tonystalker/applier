@@ -176,3 +176,44 @@ def test_trim_conversation_history_never_orphans_tool_messages() -> None:
     assert not isinstance(trimmed[0], ToolMessage)
     assert trimmed[0].content == "answer 1"
     assert len(trimmed) == 3
+
+
+def test_trim_conversation_history_preserves_inflight_tool_turn_on_tail() -> None:
+    """When tail ends in ToolMessages, trimming backs up to include the owning AIMessage."""
+    messages = [
+        HumanMessage(content="turn 1"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"id": "c1", "name": "query_applications", "args": {}},
+                {"id": "c2", "name": "search_memory_tool", "args": {}},
+            ],
+        ),
+        ToolMessage(content="{}", tool_call_id="c1", name="query_applications"),
+        ToolMessage(content="{}", tool_call_id="c2", name="search_memory_tool"),
+    ]
+    trimmed = trim_conversation_history(messages, max_messages=2)
+    assert isinstance(trimmed[0], AIMessage)
+    assert [type(m) for m in trimmed] == [AIMessage, ToolMessage, ToolMessage]
+
+    orphan_only = [
+        ToolMessage(content="{}", tool_call_id="c1", name="query_applications"),
+        ToolMessage(content="{}", tool_call_id="c2", name="search_memory_tool"),
+    ]
+    assert trim_conversation_history(orphan_only, max_messages=1) == []
+
+
+def test_profile_patch_validates_urls_and_daily_cap_rules() -> None:
+    """ProfilePatch blocks SSRF URLs in active_links and out-of-range daily_cap rules."""
+    with pytest.raises(ValidationError):
+        ProfilePatch.model_validate({"active_links": {"website": "http://127.0.0.1:8080/secret"}})
+    with pytest.raises(ValidationError):
+        ProfilePatch.model_validate({"writing_rules": {RuleCategory.DAILY_CAP: "999"}})
+    valid = ProfilePatch.model_validate(
+        {
+            "active_links": {"github": "https://github.com/alice/kv/?utm_source=x"},
+            "delete_active_links": [" Website "],
+        }
+    )
+    assert valid.active_links == {"github": "https://github.com/alice/kv"}
+    assert valid.delete_active_links == ["website"]

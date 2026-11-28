@@ -153,12 +153,21 @@ def trim_conversation_history(
     if max_messages <= 0 or len(messages) <= max_messages:
         return list(messages)
 
-    start_idx = len(messages) - max_messages
+    raw_start = len(messages) - max_messages
+    start_idx = raw_start
     while start_idx < len(messages) and isinstance(messages[start_idx], ToolMessage):
         start_idx += 1
-    if start_idx >= len(messages):
-        return [messages[-1]]
-    return list(messages[start_idx:])
+    if start_idx < len(messages):
+        return list(messages[start_idx:])
+
+    # Tail consists of ToolMessages from an active tool-call turn; walk backward
+    # to include the owning AIMessage(tool_calls) so provider message order stays valid.
+    back_idx = raw_start - 1
+    while back_idx >= 0 and isinstance(messages[back_idx], ToolMessage):
+        back_idx -= 1
+    if back_idx >= 0 and isinstance(messages[back_idx], AIMessage):
+        return list(messages[back_idx:])
+    return []
 
 
 def _current_turn_messages(messages: list[AnyMessage]) -> list[AnyMessage]:
@@ -300,7 +309,7 @@ def build_conversational_graph(
                 )
 
             if reply_text != _message_text(last_msg).strip():
-                updated_messages = [AIMessage(content=reply_text, id=last_msg.id)]
+                updated_messages = [last_msg.model_copy(update={"content": reply_text})]
 
         return {
             "messages": updated_messages,
@@ -468,7 +477,16 @@ class ConversationalMemoryAgent:
         if not input_text and turn.urls:
             input_text = "\n".join(turn.urls)
         if not input_text:
-            input_text = "Hello"
+            if turn.has_pdf and turn.has_voice:
+                input_text = "[User sent a PDF and a voice note, but neither had extractable text.]"
+            elif turn.has_pdf:
+                input_text = (
+                    "[User uploaded a PDF attachment, but no readable text could be extracted.]"
+                )
+            elif turn.has_voice:
+                input_text = "[User sent a voice note, but audio transcription was unavailable.]"
+            else:
+                input_text = "Hello"
 
         thread_id = f"conv:{user_uuid}:{workspace_uuid}:{turn.channel.value}:{turn.chat_id}"
         turn_result = await self.chat(
