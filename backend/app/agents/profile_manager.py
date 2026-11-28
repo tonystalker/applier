@@ -236,7 +236,7 @@ class ProfilePersistenceService:
                             )
                         )
 
-            # 3. Workspace mode
+            # 3. Workspace mode & boolean settings
             new_mode: WorkspaceMode | None = None
             if patch.workspace_mode is not None and patch.workspace_mode != current.workspace_mode:
                 new_mode = patch.workspace_mode
@@ -246,6 +246,19 @@ class ProfilePersistenceService:
                         "workspace_mode",
                         previous_value=current.workspace_mode.value,
                         new_value=new_mode.value,
+                    )
+                )
+
+            if (
+                patch.followup_auto_send is not None
+                and patch.followup_auto_send != current.followup_auto_send
+            ):
+                updates["followup_auto_send"] = patch.followup_auto_send
+                echoes.append(
+                    format_overwrite_confirmation(
+                        "followup_auto_send",
+                        previous_value=str(current.followup_auto_send).lower(),
+                        new_value=str(patch.followup_auto_send).lower(),
                     )
                 )
 
@@ -535,6 +548,7 @@ class LangMemProfileSync:
             "daily_cap",
             "timezone",
             "active_email_type_slug",
+            "followup_auto_send",
         ):
             new_val = getattr(candidate, scalar)
             prev_val = getattr(current, scalar)

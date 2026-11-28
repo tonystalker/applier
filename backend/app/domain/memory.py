@@ -29,6 +29,7 @@ class UserProfileSchema(BaseModel):
     daily_cap: int = Field(default=10, ge=1, le=30)
     timezone: str = "UTC"
     active_email_type_slug: str = "founder_technical_pitch"
+    followup_auto_send: bool = False
     writing_rules: dict[RuleCategory, str] = Field(default_factory=dict)
 
     @field_validator("timezone")

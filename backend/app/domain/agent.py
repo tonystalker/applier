@@ -222,6 +222,7 @@ class ProfilePatch(BaseModel):
     daily_cap: int | None = Field(default=None, ge=1, le=30)
     timezone: str | None = None
     active_email_type_slug: str | None = None
+    followup_auto_send: bool | None = None
     writing_rules: dict[RuleCategory, str] = Field(default_factory=dict)
     delete_rule_categories: list[RuleCategory] = Field(default_factory=list)
     delete_active_links: list[str] = Field(default_factory=list)

@@ -119,6 +119,25 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     google_client_secret: SecretStr | None = None
     google_redirect_uri: str = "http://localhost:8000/api/v1/oauth/google/callback"
+    google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    google_oauth_revoke_url: str = "https://oauth2.googleapis.com/revoke"
+    gmail_api_base_url: str = "https://gmail.googleapis.com/gmail/v1"
+    gmail_oauth_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://www.googleapis.com/auth/gmail.readonly",
+        ]
+    )
+
+    # --- Warm-Up Dispatcher & 3/4/5-Day Follow-Up Engine (Part 8) ---
+    send_jitter_min_seconds: int = Field(default=240, ge=0, le=3600)
+    send_jitter_max_seconds: int = Field(default=720, ge=0, le=3600)
+    followup_step_1_days: int = Field(default=3, ge=1, le=30)
+    followup_step_2_days: int = Field(default=4, ge=1, le=30)
+    followup_step_3_days: int = Field(default=5, ge=1, le=30)
+    send_queue_poll_interval_seconds: float = Field(default=15.0, ge=0.2, le=3600.0)
+    followup_poll_interval_seconds: float = Field(default=300.0, ge=1.0, le=86400.0)
 
     # --- Messaging Channels ---
     slack_client_id: str | None = None
@@ -180,6 +199,9 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "OAUTH_ENCRYPTION_KEY must be explicitly configured in staging/production."
                 )
+
+        if self.send_jitter_max_seconds < self.send_jitter_min_seconds:
+            raise ValueError("SEND_JITTER_MAX_SECONDS must be >= SEND_JITTER_MIN_SECONDS.")
 
         return self
 

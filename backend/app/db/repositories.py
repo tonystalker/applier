@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -181,6 +182,53 @@ class WorkspaceRepository:
         await self._session.flush()
         return workspace
 
+    async def get_workspace_with_user(
+        self,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> tuple[Workspace, User]:
+        """Fetch a workspace and owning User strictly scoped to user_id."""
+        stmt = (
+            select(Workspace, User)
+            .join(User, Workspace.user_id == User.id)
+            .where(
+                Workspace.id == workspace_id,
+                Workspace.user_id == user_id,
+            )
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            raise TenantAccessError("Workspace not found for authenticated user.")
+        return row[0], row[1]
+
+    async def ensure_warmup_started(
+        self,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        started_at: datetime | None = None,
+    ) -> datetime:
+        """Initialize warmup_started_at on first outbound send if not yet set."""
+        workspace = await self.get_workspace(user_id, workspace_id)
+        if workspace.warmup_started_at is None:
+            workspace.warmup_started_at = started_at or datetime.now(UTC)
+            await self._session.flush()
+        return workspace.warmup_started_at
+
+
+@dataclass(frozen=True, slots=True)
+class DecryptedOAuthCredential:
+    """In-memory decrypted OAuth credential bundle (never serialized to logs/responses)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    provider: OAuthProvider
+    account_email: str
+    access_token: str | None
+    refresh_token: str
+    scopes: list[str]
+    token_expires_at: datetime | None
+
 
 class OAuthCredentialRepository:
     """Stores and retrieves Fernet-encrypted OAuth credentials scoped by user_id."""
@@ -201,10 +249,11 @@ class OAuthCredentialRepository:
         token_expires_at: datetime | None = None,
     ) -> OAuthCredential:
         """Encrypt tokens at rest and insert or update the user's credential record."""
+        normalized_email = account_email.strip().lower()
         stmt = select(OAuthCredential).where(
             OAuthCredential.user_id == user_id,
             OAuthCredential.provider == provider.value,
-            OAuthCredential.account_email == account_email,
+            OAuthCredential.account_email == normalized_email,
         )
         existing = await self._session.scalar(stmt)
 
@@ -223,7 +272,7 @@ class OAuthCredentialRepository:
         cred = OAuthCredential(
             user_id=user_id,
             provider=provider.value,
-            account_email=account_email,
+            account_email=normalized_email,
             encrypted_access_token=encrypted_access,
             encrypted_refresh_token=encrypted_refresh,
             scopes=scopes or [],
@@ -247,12 +296,99 @@ class OAuthCredentialRepository:
             OAuthCredential.revoked_at.is_(None),
         )
         if account_email is not None:
-            stmt = stmt.where(OAuthCredential.account_email == account_email)
+            stmt = stmt.where(OAuthCredential.account_email == account_email.strip().lower())
 
         cred = await self._session.scalar(stmt)
         if cred is None:
             return None
         return self._cipher.decrypt(cred.encrypted_refresh_token)
+
+    async def get_active_credential(
+        self,
+        *,
+        user_id: uuid.UUID,
+        provider: OAuthProvider,
+        account_email: str | None = None,
+    ) -> DecryptedOAuthCredential | None:
+        """Return decrypted active OAuth credential scoped strictly to user_id."""
+        stmt = (
+            select(OAuthCredential)
+            .where(
+                OAuthCredential.user_id == user_id,
+                OAuthCredential.provider == provider.value,
+                OAuthCredential.revoked_at.is_(None),
+            )
+            .order_by(OAuthCredential.updated_at.desc())
+        )
+        if account_email is not None:
+            stmt = stmt.where(OAuthCredential.account_email == account_email.strip().lower())
+
+        cred = await self._session.scalar(stmt)
+        if cred is None:
+            return None
+
+        return DecryptedOAuthCredential(
+            id=cred.id,
+            user_id=cred.user_id,
+            provider=OAuthProvider(cred.provider),
+            account_email=cred.account_email,
+            access_token=(
+                self._cipher.decrypt(cred.encrypted_access_token)
+                if cred.encrypted_access_token
+                else None
+            ),
+            refresh_token=self._cipher.decrypt(cred.encrypted_refresh_token),
+            scopes=list(cred.scopes or []),
+            token_expires_at=cred.token_expires_at,
+        )
+
+    async def update_access_token(
+        self,
+        *,
+        user_id: uuid.UUID,
+        provider: OAuthProvider,
+        account_email: str,
+        access_token: str,
+        token_expires_at: datetime | None,
+    ) -> bool:
+        """Encrypt and persist a refreshed OAuth2 access token."""
+        stmt = select(OAuthCredential).where(
+            OAuthCredential.user_id == user_id,
+            OAuthCredential.provider == provider.value,
+            OAuthCredential.account_email == account_email.strip().lower(),
+            OAuthCredential.revoked_at.is_(None),
+        )
+        cred = await self._session.scalar(stmt)
+        if cred is None:
+            return False
+        cred.encrypted_access_token = self._cipher.encrypt(access_token)
+        cred.token_expires_at = token_expires_at
+        await self._session.flush()
+        return True
+
+    async def revoke_credential(
+        self,
+        *,
+        user_id: uuid.UUID,
+        provider: OAuthProvider,
+        account_email: str | None = None,
+    ) -> bool:
+        """Soft-revoke matching active credentials owned by user_id."""
+        stmt = select(OAuthCredential).where(
+            OAuthCredential.user_id == user_id,
+            OAuthCredential.provider == provider.value,
+            OAuthCredential.revoked_at.is_(None),
+        )
+        if account_email is not None:
+            stmt = stmt.where(OAuthCredential.account_email == account_email.strip().lower())
+        creds = list((await self._session.scalars(stmt)).all())
+        if not creds:
+            return False
+        now = datetime.now(UTC)
+        for cred in creds:
+            cred.revoked_at = now
+        await self._session.flush()
+        return True
 
 
 class UserRuleRepository:
@@ -1100,6 +1236,125 @@ class ApplicationLedgerRepository:
         self._session.add(sent_email)
         await self._session.flush()
         return thread, sent_email
+
+    async def count_sent_emails_between(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        start_at: datetime,
+        end_at: datetime,
+    ) -> int:
+        """Count SentEmail rows for a workspace within [start_at, end_at) for warm-up limits."""
+        stmt = select(func.count(SentEmail.id)).where(
+            SentEmail.user_id == user_id,
+            SentEmail.workspace_id == workspace_id,
+            SentEmail.sent_at >= start_at,
+            SentEmail.sent_at < end_at,
+        )
+        count = await self._session.scalar(stmt)
+        return int(count or 0)
+
+    async def list_due_followup_threads(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 100,
+    ) -> list[tuple[EmailThread, SharedStartup, Workspace, User]]:
+        """Return ACTIVE threads due for Day +3/+7/+12 follow-up (step < 3)."""
+        anchor = now or datetime.now(UTC)
+        stmt = (
+            select(EmailThread, SharedStartup, Workspace, User)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .join(Workspace, EmailThread.workspace_id == Workspace.id)
+            .join(User, EmailThread.user_id == User.id)
+            .where(
+                EmailThread.status == EmailThreadStatus.ACTIVE.value,
+                EmailThread.followup_step < 3,
+                EmailThread.next_followup_at.is_not(None),
+                EmailThread.next_followup_at <= anchor,
+                User.is_active.is_(True),
+            )
+            .order_by(EmailThread.next_followup_at.asc())
+            .limit(max(1, min(limit, 500)))
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+    async def get_thread_with_history(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+    ) -> tuple[EmailThread, SharedStartup, list[SentEmail]]:
+        """Load an EmailThread, target startup, and chronological SentEmail history."""
+        stmt = (
+            select(EmailThread, SharedStartup)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .options(selectinload(EmailThread.sent_emails))
+            .where(
+                EmailThread.id == thread_id,
+                EmailThread.user_id == user_id,
+                EmailThread.workspace_id == workspace_id,
+            )
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            raise TenantAccessError("Email thread not found for authenticated user/workspace.")
+        thread: EmailThread = row[0]
+        startup: SharedStartup = row[1]
+        history = sorted(
+            thread.sent_emails,
+            key=lambda item: (item.sequence_step, item.sent_at),
+        )
+        return thread, startup, history
+
+    async def advance_thread_without_send(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+        next_followup_at: datetime | None,
+    ) -> EmailThread:
+        """Advance or clear a thread's follow-up schedule when the user skips a follow-up step."""
+        stmt = select(EmailThread).where(
+            EmailThread.id == thread_id,
+            EmailThread.user_id == user_id,
+            EmailThread.workspace_id == workspace_id,
+        )
+        thread = await self._session.scalar(stmt)
+        if thread is None:
+            raise TenantAccessError("Email thread not found for authenticated user/workspace.")
+        if thread.followup_step < 3:
+            thread.followup_step += 1
+        thread.next_followup_at = next_followup_at
+        if thread.followup_step >= 3 and next_followup_at is None:
+            thread.status = EmailThreadStatus.COMPLETED.value
+        await self._session.flush()
+        return thread
+
+    async def mark_thread_completed(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+    ) -> EmailThread:
+        """Transition a thread to COMPLETED and clear any pending follow-up schedule."""
+        stmt = select(EmailThread).where(
+            EmailThread.id == thread_id,
+            EmailThread.user_id == user_id,
+            EmailThread.workspace_id == workspace_id,
+        )
+        thread = await self._session.scalar(stmt)
+        if thread is None:
+            raise TenantAccessError("Email thread not found for authenticated user/workspace.")
+        thread.status = EmailThreadStatus.COMPLETED.value
+        thread.next_followup_at = None
+        await self._session.flush()
+        return thread
 
     async def query_applications(
         self,

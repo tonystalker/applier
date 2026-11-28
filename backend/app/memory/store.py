@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -14,9 +17,12 @@ from langgraph.store.postgres.base import PostgresIndexConfig
 
 from app.core.config import Settings
 from app.domain.crawler import InvalidSourceURLError, normalize_source_url
+from app.domain.email_dispatch import ResumeAssetMetadata
 from app.domain.memory import ProofCardSchema, UserProfileSchema
 
 _PROFILE_KEY = "canonical"
+_RESUME_PDF_KEY = "resume_pdf"
+_MAX_RESUME_PDF_BYTES = 10 * 1024 * 1024  # 10 MB (well below Gmail's 25 MB MIME cap)
 
 
 def to_psycopg_dsn(database_url: str) -> str:
@@ -35,6 +41,11 @@ def profile_namespace(user_id: str, workspace_id: str) -> tuple[str, ...]:
 def proof_points_namespace(user_id: str) -> tuple[str, ...]:
     """Return Layer 2 Proof Card namespace scoped strictly to user_id."""
     return ("users", user_id, "proof_points")
+
+
+def assets_namespace(user_id: str, workspace_id: str) -> tuple[str, ...]:
+    """Return workspace-scoped binary asset namespace (e.g. resume PDF)."""
+    return ("users", user_id, "workspaces", workspace_id, "assets")
 
 
 class TenantMemoryStore:
@@ -186,6 +197,83 @@ class TenantMemoryStore:
                 pruned += 1
 
         return deduped_cards, pruned
+
+    async def save_resume_pdf(
+        self,
+        *,
+        user_id: str,
+        workspace_id: str,
+        filename: str,
+        pdf_bytes: bytes,
+        uploaded_at: datetime | None = None,
+    ) -> ResumeAssetMetadata:
+        """Persist a validated resume PDF scoped strictly to (user_id, workspace_id)."""
+        if not pdf_bytes or not pdf_bytes.startswith(b"%PDF-"):
+            raise ValueError("Resume attachment must be a valid PDF (%PDF- header missing).")
+        if len(pdf_bytes) > _MAX_RESUME_PDF_BYTES:
+            raise ValueError(
+                f"Resume PDF ({len(pdf_bytes)} bytes) exceeds {_MAX_RESUME_PDF_BYTES} byte limit."
+            )
+
+        clean_name = (filename or "resume.pdf").strip() or "resume.pdf"
+        if not clean_name.lower().endswith(".pdf"):
+            clean_name = f"{clean_name}.pdf"
+        meta = ResumeAssetMetadata(
+            filename=clean_name[:120],
+            content_type="application/pdf",
+            size_bytes=len(pdf_bytes),
+            sha256=hashlib.sha256(pdf_bytes).hexdigest(),
+            uploaded_at=uploaded_at or datetime.now(UTC),
+        )
+        payload = {
+            **meta.model_dump(mode="json"),
+            "data_b64": base64.b64encode(pdf_bytes).decode("ascii"),
+        }
+        await self._store.aput(
+            assets_namespace(user_id, workspace_id),
+            _RESUME_PDF_KEY,
+            payload,
+        )
+        return meta
+
+    async def get_resume_pdf(
+        self,
+        *,
+        user_id: str,
+        workspace_id: str,
+    ) -> tuple[ResumeAssetMetadata, bytes] | None:
+        """Load resume PDF bytes and metadata scoped strictly to (user_id, workspace_id)."""
+        item = await self._store.aget(assets_namespace(user_id, workspace_id), _RESUME_PDF_KEY)
+        if item is None or not isinstance(item.value, dict):
+            return None
+        raw_b64 = item.value.get("data_b64")
+        if not isinstance(raw_b64, str) or not raw_b64:
+            return None
+        meta_dict = {k: v for k, v in item.value.items() if k != "data_b64"}
+        meta = ResumeAssetMetadata.model_validate(meta_dict)
+        return meta, base64.b64decode(raw_b64.encode("ascii"))
+
+    async def get_resume_metadata(
+        self,
+        *,
+        user_id: str,
+        workspace_id: str,
+    ) -> ResumeAssetMetadata | None:
+        """Load resume metadata without decoding PDF bytes."""
+        item = await self._store.aget(assets_namespace(user_id, workspace_id), _RESUME_PDF_KEY)
+        if item is None or not isinstance(item.value, dict):
+            return None
+        meta_dict = {k: v for k, v in item.value.items() if k != "data_b64"}
+        return ResumeAssetMetadata.model_validate(meta_dict)
+
+    async def delete_resume_pdf(self, *, user_id: str, workspace_id: str) -> bool:
+        """Delete stored resume PDF for (user_id, workspace_id)."""
+        ns = assets_namespace(user_id, workspace_id)
+        existing = await self._store.aget(ns, _RESUME_PDF_KEY)
+        if existing is None:
+            return False
+        await self._store.adelete(ns, _RESUME_PDF_KEY)
+        return True
 
 
 class LangGraphPersistenceManager:
