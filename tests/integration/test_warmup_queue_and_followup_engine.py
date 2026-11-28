@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import email
 import json
@@ -22,8 +23,10 @@ from sqlalchemy.ext.compiler import compiles
 
 from app.adapters.registry import AdapterRegistry
 from app.adapters.telegram import TelegramAdapter
+from app.agents.context import build_tenant_runnable_config
 from app.agents.outreach_hitl import HITLFeedbackClassifier, OutreachHITLService
-from app.agents.profile_manager import AsyncSessionProvider
+from app.agents.profile_manager import AsyncSessionProvider, ProfilePersistenceService
+from app.agents.tools import build_agent_tools
 from app.core.crypto import TokenCipher, generate_fernet_key
 from app.db.base import Base
 from app.db.models import EmailThread, Lead, SentEmail
@@ -35,7 +38,13 @@ from app.db.repositories import (
     UserRuleRepository,
     WorkspaceRepository,
 )
-from app.domain.channels import ChannelType, InboundEventKind, NormalizedInboundEvent
+from app.domain.channels import (
+    AttachmentType,
+    ChannelType,
+    InboundAttachment,
+    InboundEventKind,
+    NormalizedInboundEvent,
+)
 from app.domain.crawler import ExtractedDocument, LinkSourceKind
 from app.domain.drafting import ApprovedSendPayload
 from app.domain.email_dispatch import FollowUpActionId
@@ -53,15 +62,19 @@ from app.domain.enums import (
 from app.domain.memory import ProofCardSchema, UserProfileSchema, deterministic_proof_id
 from app.memory.store import TenantMemoryStore
 from app.services.channel_identity import InMemoryChannelIdentityStore, PreferredChat
+from app.services.debouncer import MessageIntakeService, RedisDebounceBuffer
 from app.services.drafter import ZeroSlopDrafterService
 from app.services.followup_engine import FollowUpApprovalHandler, FollowUpEngineService
 from app.services.gmail_oauth import GoogleOAuthService
 from app.services.gmail_sender import GmailAPIClient, GmailCredentialsMissingError
 from app.services.hitl_router import InMemoryHITLSessionRegistry, OutreachHITLChannelBridge
 from app.services.micro_audit import MicroAuditService
+from app.services.pdf_parser import PDFParserService
 from app.services.send_queue import JitteredSendQueueService, WarmupRateLimiter
+from app.services.stt import GroqWhisperSTTService
 from app.workers.followup_worker import FollowUpWorker
 from app.workers.send_queue_worker import SendQueueWorker
+from tests.unit.test_stt_and_pdf import build_minimal_pdf
 
 
 @compiles(Vector, "sqlite")
@@ -1009,3 +1022,382 @@ async def test_followup_skip_button_free_plan_block_and_llm_sanitization(
             )
             assert actual_next == clock.now + timedelta(days=4)
         assert len(gmail_harness.sent_requests) == 0
+
+
+@pytest.mark.asyncio
+async def test_send_queue_retries_transient_503_cancels_skipped_lead_and_serializes_lock(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Transient 503s retry with backoff, SKIPPED leads cancel, and concurrent enqueues work."""
+    raw_store = InMemoryStore()
+    cipher = TokenCipher([generate_fernet_key()])
+    seeded = await _seed_workspace_with_leads(
+        session_factory,
+        raw_store,
+        cipher,
+        num_leads=3,
+        plan_tier=PlanTier.JOB_PRO,
+    )
+    provider: AsyncSessionProvider = seeded["provider"]
+    memory: TenantMemoryStore = seeded["memory"]
+    user = seeded["user"]
+    workspace = seeded["workspace"]
+    leads: list[Lead] = seeded["leads"]
+
+    t0 = datetime(2026, 11, 10, 10, 0, tzinfo=UTC)
+    clock = _MutableClock(t0)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    # First Gmail POST returns 503 transient error; second succeeds.
+    gmail_harness = _FakeGmailHarness()
+    fail_once = True
+
+    def _flaky_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal fail_once
+        if str(request.url).endswith("/users/me/messages/send") and fail_once:
+            fail_once = False
+            return httpx.Response(503, json={"error": {"code": 503}})
+        return gmail_harness.transport(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_flaky_transport)) as http_client:
+        send_queue = JitteredSendQueueService(
+            session_provider=provider,
+            redis_client=fake_redis,
+            gmail_client=GmailAPIClient(
+                session_provider=provider,
+                cipher=cipher,
+                oauth_service=GoogleOAuthService(
+                    client_id="cid",
+                    client_secret="csec",
+                    redirect_uri="http://localhost:8000/api/v1/oauth/google/callback",
+                    http_client=http_client,
+                ),
+                http_client=http_client,
+            ),
+            memory_store=memory,
+            cipher=cipher,
+            min_jitter_seconds=240,
+            max_jitter_seconds=240,
+            clock=clock,
+        )
+        send_worker = SendQueueWorker(send_queue=send_queue)
+
+        payloads = [
+            ApprovedSendPayload(
+                lead_id=str(leads[i].id),
+                user_id=str(user.id),
+                workspace_id=str(workspace.id),
+                startup_id=str(leads[i].startup_id),
+                company_name=f"Startup{i}",
+                recipient_email=f"founder{i}@startup{i}.dev",
+                target_kind="founder",
+                email_source=f"https://startup{i}.dev/team",
+                subject=f"Hello {i}",
+                plain_body=f"Plain body {i}",
+                email_type_slug="founder_technical_pitch",
+            )
+            for i in range(2)
+        ]
+
+        # Concurrent enqueue for the same workspace serializes cleanly via lock retry
+        out0, out1 = await asyncio.gather(
+            send_queue.enqueue_approved_send(payloads[0]),
+            send_queue.enqueue_approved_send(payloads[1]),
+        )
+        assert out0.status == "QUEUED"
+        assert out1.status == "QUEUED"
+
+        # Mark lead 1 SKIPPED during the 4-minute jitter window
+        async with provider.acquire() as session:
+            await ApplicationLedgerRepository(session).update_lead_status(
+                user_id=user.id,
+                workspace_id=workspace.id,
+                lead_id=leads[1].id,
+                status=LeadStatus.SKIPPED,
+            )
+
+        # At t + 240s: lead 0 hits 503 -> retried (+60s backoff); lead 1 skipped -> cancelled!
+        clock.now = t0 + timedelta(seconds=240)
+        res1 = await send_worker.run_once()
+        assert res1.jobs_due == 2
+        assert res1.jobs_retried == 1
+        assert res1.jobs_skipped_inactive == 1
+        assert len(gmail_harness.sent_requests) == 0
+
+        # At t + 301s: lead 0 retries and succeeds
+        clock.now = t0 + timedelta(seconds=301)
+        res2 = await send_worker.run_once()
+        assert res2.jobs_due == 1
+        assert res2.jobs_sent == 1
+        assert len(gmail_harness.sent_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_followup_jitter_dedup_quota_preserves_buttons_and_pdf_intake_flow(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """FollowUpWorker avoids duplicate cards during jitter, keeps buttons, and saves PDFs."""
+    raw_store = InMemoryStore()
+    cipher = TokenCipher([generate_fernet_key()])
+    seeded = await _seed_workspace_with_leads(
+        session_factory,
+        raw_store,
+        cipher,
+        num_leads=2,
+        plan_tier=PlanTier.JOB_PRO,
+        followup_auto_send=False,
+    )
+    provider: AsyncSessionProvider = seeded["provider"]
+    memory: TenantMemoryStore = seeded["memory"]
+    user = seeded["user"]
+    workspace = seeded["workspace"]
+    leads: list[Lead] = seeded["leads"]
+    cards: list[ProofCardSchema] = seeded["cards"]
+
+    t0 = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
+    clock = _MutableClock(t0)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    gmail_harness = _FakeGmailHarness()
+    tg_calls: list[dict[str, Any]] = []
+
+    async with provider.acquire() as session:
+        # Day 1 -> warm-up cap = 3/day
+        await WorkspaceRepository(session).ensure_warmup_started(
+            user.id, workspace.id, started_at=t0
+        )
+        th0, _ = await ApplicationLedgerRepository(session).record_sent_email(
+            user_id=user.id,
+            workspace_id=workspace.id,
+            lead_id=leads[0].id,
+            startup_id=leads[0].startup_id,
+            contact_email="founder0@startup0.dev",
+            gmail_thread_id="gm_th_0",
+            gmail_message_id="gm_day0_0",
+            rfc_message_id_header="<day0_0@mail.gmail.com>",
+            subject="Startup0: Distributed Go",
+            plain_body="Initial pitch.",
+            proof_points_used=[cards[0].proof_id],
+            next_followup_at=t0 + timedelta(days=3),
+            sent_at=t0,
+        )
+
+    # Verify update_profile_tool can toggle followup_auto_send via RunnableConfig
+    persistence = ProfilePersistenceService(memory_store=memory, session_provider=provider)
+    tools = build_agent_tools(
+        raw_store=raw_store,
+        memory_store=memory,
+        session_provider=provider,
+        persistence=persistence,
+    )
+    update_tool = next(t for t in tools if t.name == "update_profile_tool")
+    cfg = build_tenant_runnable_config(user_id=user.id, workspace_id=workspace.id)
+    tool_res = json.loads(await update_tool.ainvoke({"followup_auto_send": True}, config=cfg))
+    assert tool_res["status"] == "updated"
+    assert tool_res["profile_summary"]["followup_auto_send"] is True
+    # Flip back to HITL mode for the button test below
+    await update_tool.ainvoke({"followup_auto_send": False}, config=cfg)
+
+    def _tg_and_gmail_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.telegram.org" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            tg_calls.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "result": {"message_id": 700 + len(tg_calls), "chat": {"id": 999}},
+                },
+            )
+        return gmail_harness.transport(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(_tg_and_gmail_transport)
+    ) as http_client:
+        tg = TelegramAdapter(bot_token="tg_tok", webhook_secret="tg_sec", http_client=http_client)
+        adapters = AdapterRegistry()
+        adapters.register(tg)
+        identity_store = InMemoryChannelIdentityStore(cipher)
+        await identity_store.set_preferred_chat(
+            PreferredChat(
+                tenant_id=str(user.id),
+                workspace_id=str(workspace.id),
+                channel=ChannelType.TELEGRAM,
+                chat_id="999",
+            )
+        )
+
+        # Verify PDF upload via MessageIntakeService saves resume_pdf into TenantMemoryStore
+        await memory.delete_resume_pdf(user_id=str(user.id), workspace_id=str(workspace.id))
+        uploaded_pdf = build_minimal_pdf(["Alice Chen - Systems Engineer Resume"])
+
+        async def _save_resume(
+            tenant_id: str,
+            ws_id: str | None,
+            filename: str,
+            pdf_bytes: bytes,
+        ) -> None:
+            await memory.save_resume_pdf(
+                user_id=tenant_id,
+                workspace_id=ws_id or str(workspace.id),
+                filename=filename,
+                pdf_bytes=pdf_bytes,
+            )
+
+        intake = MessageIntakeService(
+            debouncer=RedisDebounceBuffer(fake_redis, window_seconds=4.0),
+            adapters=adapters,
+            stt_service=GroqWhisperSTTService(api_key=None),
+            pdf_parser=PDFParserService(),
+            identity_store=identity_store,
+            resume_handler=_save_resume,
+        )
+        await intake.ingest(
+            NormalizedInboundEvent(
+                event_id="tg_pdf_upload_1",
+                channel=ChannelType.TELEGRAM,
+                tenant_id=str(user.id),
+                workspace_id=str(workspace.id),
+                external_user_id="999",
+                chat_id="999",
+                kind=InboundEventKind.MESSAGE,
+                attachments=[
+                    InboundAttachment(
+                        attachment_id="att1",
+                        type=AttachmentType.PDF,
+                        filename="Updated_Resume.pdf",
+                        mime_type="application/pdf",
+                        raw_bytes=uploaded_pdf,
+                    )
+                ],
+            )
+        )
+        stored_resume = await memory.get_resume_pdf(
+            user_id=str(user.id), workspace_id=str(workspace.id)
+        )
+        assert stored_resume is not None
+        assert stored_resume[0].filename == "Updated_Resume.pdf"
+        assert len(tg_calls) == 1
+        assert tg_calls[0]["text"] == "reading it now 👀"
+        tg_calls.clear()
+
+        send_queue = JitteredSendQueueService(
+            session_provider=provider,
+            redis_client=fake_redis,
+            gmail_client=GmailAPIClient(
+                session_provider=provider,
+                cipher=cipher,
+                oauth_service=GoogleOAuthService(
+                    client_id="cid",
+                    client_secret="csec",
+                    redirect_uri="http://localhost:8000/api/v1/oauth/google/callback",
+                    http_client=http_client,
+                ),
+                http_client=http_client,
+            ),
+            memory_store=memory,
+            cipher=cipher,
+            min_jitter_seconds=240,
+            max_jitter_seconds=720,
+            clock=clock,
+        )
+
+        # Day +3: saturate Day 3 quota (3/day) with 3 SentEmails so fup_send hits QUOTA_EXCEEDED
+        clock.now = t0 + timedelta(days=3)
+        stub_llm = _StubJSONClient(
+            {
+                "plain_body": f"Quick bump — built {cards[1].headline} ({cards[1].source_url}).",
+                "highlighted_phrases": [cards[1].headline],
+                "proof_id_used": cards[1].proof_id,
+            }
+        )
+        followup_engine = FollowUpEngineService(
+            session_provider=provider,
+            memory_store=memory,
+            send_queue=send_queue,
+            redis_client=fake_redis,
+            adapters=adapters,
+            identity_store=identity_store,
+            llm_client=stub_llm,
+            clock=clock,
+        )
+        handler = FollowUpApprovalHandler(
+            followup_engine=followup_engine,
+            send_queue=send_queue,
+            session_provider=provider,
+            redis_client=fake_redis,
+            clock=clock,
+        )
+
+        # FollowUpWorker pushes 1 Telegram HITL card
+        s1 = await followup_engine.run_once()
+        assert s1.followups_sent_for_hitl == 1
+        assert len(tg_calls) == 1
+        assert len(stub_llm.prompts) == 1
+
+        # Simulate daily quota full (7 sends already done today on Day 4)
+        async with provider.acquire() as session:
+            for k in range(7):
+                session.add(
+                    SentEmail(
+                        user_id=user.id,
+                        workspace_id=workspace.id,
+                        thread_id=th0.id,
+                        gmail_message_id=f"quota_fill_{k}",
+                        rfc_message_id_header=f"<qf_{k}@mail.gmail.com>",
+                        recipient_email="other@startup.dev",
+                        subject="Quota fill",
+                        plain_body="Body",
+                        proof_points_used=[],
+                        sequence_step=0,
+                        sent_at=clock.now - timedelta(minutes=30),
+                    )
+                )
+
+        # User clicks fup_send while quota is full -> buttons MUST remain intact!
+        quota_card = await handler.handle_button_action(
+            NormalizedInboundEvent(
+                event_id="cb_fup_quota",
+                channel=ChannelType.TELEGRAM,
+                tenant_id=str(user.id),
+                workspace_id=str(workspace.id),
+                external_user_id="999",
+                chat_id="999",
+                message_id="701",
+                kind=InboundEventKind.BUTTON_ACTION,
+                action_id=FollowUpActionId.SEND_FOLLOWUP.value,
+                action_value=f"{th0.id}:1",
+            )
+        )
+        assert quota_card is not None
+        assert [b.action_id for b in quota_card.buttons] == [
+            FollowUpActionId.SEND_FOLLOWUP.value,
+            FollowUpActionId.SKIP_FOLLOWUP.value,
+        ]
+        assert "Daily warm-up limit reached" in (quota_card.footer or "")
+
+        # Advance to Day 4 (cap = 7/day) -> user taps fup_send -> queues with 4-12m jitter
+        clock.now = t0 + timedelta(days=4)
+        queued_card = await handler.handle_button_action(
+            NormalizedInboundEvent(
+                event_id="cb_fup_ok",
+                channel=ChannelType.TELEGRAM,
+                tenant_id=str(user.id),
+                workspace_id=str(workspace.id),
+                external_user_id="999",
+                chat_id="999",
+                message_id="701",
+                kind=InboundEventKind.BUTTON_ACTION,
+                action_id=FollowUpActionId.SEND_FOLLOWUP.value,
+                action_value=f"{th0.id}:1",
+            )
+        )
+        assert queued_card is not None
+        assert "Queued Follow-Up #1" in (queued_card.title or "")
+
+        # Polling FollowUpWorker during 4-12m jitter MUST NOT send duplicate card or call LLM!
+        s2 = await followup_engine.run_once()
+        assert s2.skipped_already_queued == 1
+        assert s2.followups_sent_for_hitl == 0
+        assert len(tg_calls) == 1
+        assert len(stub_llm.prompts) == 1

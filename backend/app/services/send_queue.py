@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
@@ -34,7 +35,7 @@ from app.domain.email_dispatch import (
     compute_next_followup_at,
     compute_warmup_status,
 )
-from app.domain.enums import EmailThreadStatus, OAuthProvider, PlanTier
+from app.domain.enums import EmailThreadStatus, LeadStatus, OAuthProvider, PlanTier
 from app.memory.store import TenantMemoryStore
 from app.services.gmail_sender import (
     GmailAPIClient,
@@ -246,6 +247,44 @@ class JitteredSendQueueService:
                 "No connected Gmail account found. Connect Gmail via OAuth before sending."
             )
 
+    async def has_active_job(self, idempotency_key: str) -> bool:
+        """Return True if a job for idempotency_key is currently QUEUED, DISPATCHING, or SENT."""
+        existing_job_id = await self._redis.get(_dedup_key(idempotency_key))
+        if not existing_job_id:
+            return False
+        jid = (
+            existing_job_id.decode("utf-8")
+            if isinstance(existing_job_id, bytes)
+            else str(existing_job_id)
+        )
+        raw_existing = await self._redis.get(_job_key(jid))
+        if not raw_existing:
+            return False
+        existing_job = QueuedEmailJob.model_validate_json(raw_existing)
+        return existing_job.status in {
+            SendJobStatus.QUEUED,
+            SendJobStatus.DISPATCHING,
+            SendJobStatus.SENT,
+        }
+
+    async def _acquire_quota_lock(self, lock_key: str, *, retries: int = 10) -> str:
+        token = uuid.uuid4().hex
+        for attempt in range(retries):
+            acquired = await self._redis.set(lock_key, token, nx=True, ex=30)
+            if acquired:
+                return token
+            if attempt + 1 < retries:
+                await asyncio.sleep(0.05)
+        raise RuntimeError("Send queue quota lock contention; retry shortly.")
+
+    async def _release_quota_lock(self, lock_key: str, token: str) -> None:
+        current = await self._redis.get(lock_key)
+        if current is None:
+            return
+        current_str = current.decode("utf-8") if isinstance(current, bytes) else str(current)
+        if current_str == token:
+            await self._redis.delete(lock_key)
+
     async def _enqueue_job(
         self,
         *,
@@ -262,9 +301,7 @@ class JitteredSendQueueService:
             await self._require_gmail_credential(user_uuid)
 
         lock_key = _quota_lock_key(str(workspace_uuid))
-        acquired = await self._redis.set(lock_key, "1", nx=True, ex=30)
-        if not acquired:
-            raise RuntimeError("Send queue quota lock contention; retry shortly.")
+        lock_token = await self._acquire_quota_lock(lock_key)
 
         try:
             dedup_k = _dedup_key(idempotency_key)
@@ -362,7 +399,7 @@ class JitteredSendQueueService:
             )
             return EnqueueSendOutcome(status="QUEUED", job=job, warmup=updated_status)
         finally:
-            await self._redis.delete(lock_key)
+            await self._release_quota_lock(lock_key, lock_token)
 
     async def enqueue_approved_send(
         self,
@@ -549,6 +586,22 @@ class JitteredSendQueueService:
         async with self._sessions.acquire() as session:
             ledger = ApplicationLedgerRepository(session)
             if job.kind == SendJobKind.INITIAL:
+                lead = await ledger.get_lead(
+                    user_id=user_uuid,
+                    workspace_id=ws_uuid,
+                    lead_id=lead_uuid,
+                )
+                if lead is None or lead.status in {
+                    LeadStatus.SKIPPED.value,
+                    LeadStatus.SENT.value,
+                    LeadStatus.BOUNCED.value,
+                }:
+                    await self._finalize_job_state(
+                        job,
+                        status=SendJobStatus.CANCELLED,
+                        last_error=f"lead_inactive:{lead.status if lead else 'missing'}",
+                    )
+                    return None
                 if await ledger.has_existing_outreach(
                     user_id=user_uuid,
                     workspace_id=ws_uuid,

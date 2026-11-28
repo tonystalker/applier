@@ -25,10 +25,15 @@ from app.db.models import OAuthCredential
 from app.db.repositories import OAuthCredentialRepository, WorkspaceRepository
 from app.domain.enums import OAuthProvider, PlanTier
 from app.main import create_app
-from app.services.gmail_oauth import GoogleOAuthService, InMemoryGoogleOAuthStateStore
+from app.services.gmail_oauth import (
+    GoogleOAuthError,
+    GoogleOAuthService,
+    InMemoryGoogleOAuthStateStore,
+)
 from app.services.gmail_sender import (
     GmailAPIClient,
     GmailAuthRevokedError,
+    GmailSenderError,
 )
 
 
@@ -334,3 +339,117 @@ async def test_gmail_api_client_auto_refreshes_sends_mime_and_handles_revoked_gr
                 user_id=user.id, provider=OAuthProvider.GOOGLE_GMAIL
             )
             assert cred_after is None
+
+
+@pytest.mark.asyncio
+async def test_google_oauth_and_gmail_client_wrap_http_errors_and_401_retry(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Non-JSON 502s, httpx timeouts, and 401 refresh-retries map to typed domain errors."""
+    provider = AsyncSessionProvider(session_factory=session_factory)
+    cipher = TokenCipher([generate_fernet_key()])
+
+    async with provider.acquire() as session:
+        user, _ws = await WorkspaceRepository(session).create_user_with_default_workspace(
+            email="retry@example.com",
+            full_name="Retry User",
+            plan_tier=PlanTier.JOB_PRO,
+        )
+        await OAuthCredentialRepository(session, cipher).upsert_credential(
+            user_id=user.id,
+            provider=OAuthProvider.GOOGLE_GMAIL,
+            account_email="retry.sender@gmail.com",
+            refresh_token="refresh-tok-retry",
+            access_token="stale-not-expired-tok",
+            scopes=["https://www.googleapis.com/auth/gmail.send"],
+            token_expires_at=datetime.now(UTC) + timedelta(minutes=30),
+        )
+
+    # 1. GoogleOAuthService handles non-JSON 502 HTML and httpx.ReadTimeout as GoogleOAuthError
+    def _bad_oauth_transport(request: httpx.Request) -> httpx.Response:
+        if "timeout" in str(request.url):
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(502, text="<html>Bad Gateway</html>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_bad_oauth_transport)) as bad_http:
+        bad_oauth = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/api/v1/oauth/google/callback",
+            http_client=bad_http,
+        )
+        with pytest.raises(GoogleOAuthError, match="http_502"):
+            await bad_oauth.exchange_code(code="code123")
+
+        timeout_oauth = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/api/v1/oauth/google/callback",
+            token_url="https://oauth2.googleapis.com/timeout",
+            http_client=bad_http,
+        )
+        with pytest.raises(GoogleOAuthError, match="ReadTimeout") as err_info:
+            await timeout_oauth.refresh_access_token("ref")
+        assert err_info.value.error_code == "http_transport_error"
+
+    # 2. GmailAPIClient handles 401 -> refresh -> retry, and wraps httpx.ReadTimeout
+    send_attempts = 0
+    raise_timeout = False
+
+    def _flaky_gmail_transport(request: httpx.Request) -> httpx.Response:
+        nonlocal send_attempts
+        url = str(request.url)
+        if url == "https://oauth2.googleapis.com/token":
+            return httpx.Response(
+                200, json={"access_token": "refreshed-after-401", "expires_in": 3600}
+            )
+        if url.endswith("/users/me/messages/send"):
+            if raise_timeout:
+                raise httpx.ReadTimeout("socket read timeout", request=request)
+            send_attempts += 1
+            if send_attempts == 1:
+                return httpx.Response(401, json={"error": {"code": 401}})
+            assert request.headers["Authorization"] == "Bearer refreshed-after-401"
+            return httpx.Response(200, json={"id": "gm_401_ok", "threadId": "th_401_ok"})
+        if "/users/me/messages/gm_401_ok" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gm_401_ok",
+                    "payload": {"headers": [{"name": "Message-ID", "value": "<ok@gmail.com>"}]},
+                },
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(_flaky_gmail_transport)
+    ) as flaky_http:
+        oauth = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/api/v1/oauth/google/callback",
+            http_client=flaky_http,
+        )
+        client = GmailAPIClient(
+            session_provider=provider,
+            cipher=cipher,
+            oauth_service=oauth,
+            http_client=flaky_http,
+        )
+        res = await client.send_message(
+            user_id=user.id,
+            to_email="maya@acmedb.dev",
+            subject="Retry test",
+            plain_body="Plain body text",
+        )
+        assert res.gmail_message_id == "gm_401_ok"
+        assert send_attempts == 2
+
+        raise_timeout = True
+        with pytest.raises(GmailSenderError, match="ReadTimeout"):
+            await client.send_message(
+                user_id=user.id,
+                to_email="maya@acmedb.dev",
+                subject="Timeout test",
+                plain_body="Plain body text",
+            )

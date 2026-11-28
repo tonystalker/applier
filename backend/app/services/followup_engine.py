@@ -48,7 +48,7 @@ from app.domain.memory import ProofCardSchema, UserProfileSchema
 from app.memory.distiller import OpenAICompatibleJSONClient, StructuredJSONClient
 from app.memory.store import TenantMemoryStore
 from app.services.channel_identity import ChannelIdentityStore
-from app.services.gmail_sender import GmailCredentialsMissingError
+from app.services.gmail_sender import GmailAuthRevokedError, GmailCredentialsMissingError
 from app.services.send_queue import JitteredSendQueueService
 
 logger = get_logger(__name__)
@@ -534,6 +534,9 @@ class FollowUpEngineService:
                 ):
                     summary.skipped_pending_hitl += 1
                     continue
+                if await self._send_queue.has_active_job(f"followup:{tid_str}:{next_step}"):
+                    summary.skipped_already_queued += 1
+                    continue
 
                 profile = await self._memory.get_profile(
                     user_id=str(thread.user_id),
@@ -558,6 +561,8 @@ class FollowUpEngineService:
                         continue
                     if outcome.status == "QUEUED":
                         summary.followups_auto_queued += 1
+                    elif outcome.status == "ALREADY_QUEUED":
+                        summary.skipped_already_queued += 1
                     elif outcome.status == "QUOTA_EXCEEDED":
                         summary.skipped_quota += 1
                 else:
@@ -709,28 +714,26 @@ class FollowUpApprovalHandler:
                 workspace_id=ws_uuid,
                 now=now,
             )
-        except GmailCredentialsMissingError:
-            return OutboundCard(
-                card_id=f"fup_no_gmail_{thread_uuid}_{step}",
+        except (GmailCredentialsMissingError, GmailAuthRevokedError):
+            return build_followup_preview_card(
+                followup,
                 channel=event.channel,
                 chat_id=event.chat_id,
                 thread_id=event.thread_id,
-                target_message_id=event.message_id,
                 external_team_id=event.external_team_id,
-                title=f"Gmail Not Connected: {company_name}",
-                body="Connect your Gmail account via OAuth before queuing this follow-up.",
+                target_message_id=event.message_id,
+                notice="Connect your Gmail account via OAuth before queuing this follow-up.",
             )
 
         if outcome.status == "QUOTA_EXCEEDED":
-            return OutboundCard(
-                card_id=f"fup_quota_{thread_uuid}_{step}",
+            return build_followup_preview_card(
+                followup,
                 channel=event.channel,
                 chat_id=event.chat_id,
                 thread_id=event.thread_id,
-                target_message_id=event.message_id,
                 external_team_id=event.external_team_id,
-                title=f"Daily Warm-Up Limit Reached: {company_name}",
-                body=outcome.reason or "Daily warm-up limit reached. Try again tomorrow.",
+                target_message_id=event.message_id,
+                notice=outcome.reason or "Daily warm-up limit reached. Try again tomorrow.",
             )
 
         await self._redis.delete(pending_key)

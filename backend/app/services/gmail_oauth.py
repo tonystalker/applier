@@ -211,27 +211,55 @@ class GoogleOAuthService:
         return f"{self._auth_url}?{urlencode(params)}"
 
     async def _post_form(self, url: str, data: dict[str, str]) -> httpx.Response:
-        if self._http_client is not None:
-            return await self._http_client.post(url, data=data)
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            return await client.post(url, data=data)
+        try:
+            if self._http_client is not None:
+                return await self._http_client.post(url, data=data)
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                return await client.post(url, data=data)
+        except httpx.HTTPError as exc:
+            raise GoogleOAuthError(
+                f"Google OAuth HTTP request failed ({type(exc).__name__}).",
+                error_code="http_transport_error",
+            ) from exc
 
     async def _get_json(self, url: str, *, access_token: str) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {access_token}"}
-        if self._http_client is not None:
-            resp = await self._http_client.get(url, headers=headers)
-        else:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.get(url, headers=headers)
+        try:
+            if self._http_client is not None:
+                resp = await self._http_client.get(url, headers=headers)
+            else:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.get(url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise GoogleOAuthError(
+                f"Failed to fetch Gmail profile ({type(exc).__name__}).",
+                error_code="profile_fetch_failed",
+            ) from exc
         if resp.status_code >= 400:
             raise GoogleOAuthError(
                 f"Failed to fetch Gmail profile (HTTP {resp.status_code}).",
                 error_code="profile_fetch_failed",
             )
-        parsed = resp.json()
+        try:
+            parsed = resp.json()
+        except ValueError as exc:
+            raise GoogleOAuthError(
+                "Unexpected non-JSON Gmail profile payload.",
+                error_code="profile_fetch_failed",
+            ) from exc
         if not isinstance(parsed, dict):
             raise GoogleOAuthError("Unexpected Gmail profile payload.")
         return parsed
+
+    @staticmethod
+    def _safe_json_dict(resp: httpx.Response) -> dict[str, Any]:
+        if not resp.content:
+            return {}
+        try:
+            parsed = resp.json()
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
 
     @staticmethod
     def _parse_expires_at(expires_in_raw: Any) -> datetime | None:
@@ -256,8 +284,8 @@ class GoogleOAuthService:
                 "grant_type": "authorization_code",
             },
         )
-        payload = resp.json() if resp.content else {}
-        if resp.status_code >= 400 or not isinstance(payload, dict) or payload.get("error"):
+        payload = self._safe_json_dict(resp)
+        if resp.status_code >= 400 or not payload or payload.get("error"):
             err_code = str(payload.get("error") or f"http_{resp.status_code}")
             raise GoogleOAuthError(
                 f"Google OAuth token exchange failed ({err_code}).",
@@ -302,8 +330,8 @@ class GoogleOAuthService:
                 "grant_type": "refresh_token",
             },
         )
-        payload = resp.json() if resp.content else {}
-        if resp.status_code >= 400 or not isinstance(payload, dict) or payload.get("error"):
+        payload = self._safe_json_dict(resp)
+        if resp.status_code >= 400 or not payload or payload.get("error"):
             err_code = str(payload.get("error") or f"http_{resp.status_code}")
             raise GoogleOAuthError(
                 f"Google OAuth token refresh failed ({err_code}).",

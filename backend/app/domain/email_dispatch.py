@@ -186,6 +186,7 @@ class FollowUpRunSummary(BaseModel):
     skipped_quota: int = 0
     skipped_locked: int = 0
     skipped_pending_hitl: int = 0
+    skipped_already_queued: int = 0
     errors: int = 0
 
 
@@ -488,6 +489,7 @@ def build_followup_preview_card(
     thread_id: str | None = None,
     external_team_id: str | None = None,
     target_message_id: str | None = None,
+    notice: str | None = None,
 ) -> OutboundCard:
     """Build a channel-agnostic HITL approval card for a due follow-up bump."""
     action_value = f"{followup.thread_id}:{followup.sequence_step}"
@@ -498,6 +500,8 @@ def build_followup_preview_card(
     ]
     if followup.proof_source_url:
         footer_parts.append(f"New Proof: {followup.proof_source_url}")
+    if notice:
+        footer_parts.append(notice)
 
     return OutboundCard(
         card_id=f"fup_{followup.thread_id}_{followup.sequence_step}",

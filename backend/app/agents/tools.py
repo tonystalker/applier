@@ -178,6 +178,12 @@ class UpdateProfileInput(BaseModel):
     daily_cap: int | None = Field(default=None, ge=1, le=30)
     timezone: str | None = None
     active_email_type_slug: str | None = None
+    followup_auto_send: bool | None = Field(
+        default=None,
+        description=(
+            "Whether due Day +3/+7/+12 follow-ups auto-queue (true) or request HITL (false)."
+        ),
+    )
     writing_rules: dict[RuleCategory, str] = Field(
         default_factory=dict,
         description=(
@@ -369,6 +375,7 @@ def build_agent_tools(
         daily_cap: int | None = None,
         timezone: str | None = None,
         active_email_type_slug: str | None = None,
+        followup_auto_send: bool | None = None,
         writing_rules: dict[RuleCategory, str] | None = None,
         delete_rule_categories: list[RuleCategory] | None = None,
         delete_active_links: list[str] | None = None,
@@ -393,6 +400,7 @@ def build_agent_tools(
                 daily_cap=daily_cap,
                 timezone=timezone,
                 active_email_type_slug=active_email_type_slug,
+                followup_auto_send=followup_auto_send,
                 writing_rules=writing_rules or {},
                 delete_rule_categories=delete_rule_categories or [],
                 delete_active_links=delete_active_links or [],
@@ -417,6 +425,7 @@ def build_agent_tools(
                     "target_roles": updated_profile.target_roles,
                     "sign_off": updated_profile.sign_off,
                     "daily_cap": updated_profile.daily_cap,
+                    "followup_auto_send": updated_profile.followup_auto_send,
                     "writing_rules": {k.value: v for k, v in updated_profile.writing_rules.items()},
                 },
             }

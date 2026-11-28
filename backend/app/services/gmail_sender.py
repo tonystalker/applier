@@ -113,12 +113,17 @@ class GmailAPIClient:
     ) -> httpx.Response:
         url = f"{self._api_base}{path}"
         headers = {"Authorization": f"Bearer {access_token}"}
-        if self._http_client is not None:
-            return await self._http_client.request(
-                method, url, headers=headers, json=json_body, params=params
-            )
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            return await client.request(method, url, headers=headers, json=json_body, params=params)
+        try:
+            if self._http_client is not None:
+                return await self._http_client.request(
+                    method, url, headers=headers, json=json_body, params=params
+                )
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                return await client.request(
+                    method, url, headers=headers, json=json_body, params=params
+                )
+        except httpx.HTTPError as exc:
+            raise GmailSenderError(f"Gmail API HTTP transport error: {type(exc).__name__}") from exc
 
     async def _load_and_ensure_access_token(
         self,
@@ -191,13 +196,16 @@ class GmailAPIClient:
                 access_token=access_token,
                 params=[("format", "metadata"), ("metadataHeaders", "Message-ID")],
             )
-        except httpx.HTTPError:
+        except GmailSenderError:
             return fallback_message_id
 
         if resp.status_code >= 400:
             return fallback_message_id
 
-        data = resp.json() if resp.content else {}
+        try:
+            data = resp.json() if resp.content else {}
+        except ValueError:
+            return fallback_message_id
         if not isinstance(data, dict):
             return fallback_message_id
         payload = data.get("payload")
@@ -273,7 +281,10 @@ class GmailAPIClient:
         if resp.status_code >= 400:
             raise GmailSenderError(f"Gmail messages.send failed (HTTP {resp.status_code}).")
 
-        sent_data = resp.json() if resp.content else {}
+        try:
+            sent_data = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise GmailSenderError("Gmail messages.send returned non-JSON payload.") from exc
         if not isinstance(sent_data, dict):
             raise GmailSenderError("Unexpected Gmail messages.send response payload.")
 
@@ -336,7 +347,10 @@ class GmailAPIClient:
             )
         if resp.status_code >= 400:
             raise GmailSenderError(f"Gmail threads.get failed (HTTP {resp.status_code}).")
-        data = resp.json()
+        try:
+            data = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise GmailSenderError("Gmail threads.get returned non-JSON payload.") from exc
         if not isinstance(data, dict):
             raise GmailSenderError("Unexpected Gmail threads.get response payload.")
         return data
