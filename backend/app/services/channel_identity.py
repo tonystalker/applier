@@ -41,6 +41,18 @@ class SlackWorkspaceInstall(BaseModel):
     scopes: list[str] = Field(default_factory=list)
 
 
+class PreferredChat(BaseModel):
+    """Most recently active outbound chat target for a tenant/workspace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str = Field(min_length=1)
+    workspace_id: str | None = None
+    channel: ChannelType
+    chat_id: str = Field(min_length=1)
+    external_team_id: str | None = None
+
+
 class ChannelIdentityStore(ABC):
     """Abstract store resolving external channel IDs to authenticated internal tenants."""
 
@@ -103,6 +115,19 @@ class ChannelIdentityStore(ABC):
     async def consume_oauth_state(self, state: str) -> tuple[str, str | None] | None:
         """Consume a single-use OAuth state token, returning (tenant_id, workspace_id)."""
 
+    async def set_preferred_chat(self, preferred: PreferredChat) -> None:
+        """Record the active outbound chat destination for proactive alerts/follow-ups."""
+        return None
+
+    async def get_preferred_chat(
+        self,
+        tenant_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> PreferredChat | None:
+        """Return the user's preferred outbound chat destination, if linked."""
+        return None
+
 
 def _binding_key(
     channel: ChannelType,
@@ -157,6 +182,15 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
         )
         await self._redis.set(exact_key, payload)
         await self._redis.set(chat_key, payload)
+        await self.set_preferred_chat(
+            PreferredChat(
+                tenant_id=binding.tenant_id,
+                workspace_id=binding.workspace_id,
+                channel=binding.channel,
+                chat_id=binding.external_chat_id,
+                external_team_id=binding.external_team_id,
+            )
+        )
 
     async def bind_team_user(
         self,
@@ -210,7 +244,17 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
                 raw = await self._redis.get(team_user_key)
                 if raw:
                     binding = TenantBinding.model_validate_json(raw)
-                    return binding.model_copy(update={"external_chat_id": external_chat_id})
+                    resolved = binding.model_copy(update={"external_chat_id": external_chat_id})
+                    await self.set_preferred_chat(
+                        PreferredChat(
+                            tenant_id=resolved.tenant_id,
+                            workspace_id=resolved.workspace_id,
+                            channel=resolved.channel,
+                            chat_id=external_chat_id,
+                            external_team_id=resolved.external_team_id,
+                        )
+                    )
+                    return resolved
 
             # Never fall back to user-agnostic chat bindings when external_user_id is known.
             return None
@@ -278,6 +322,30 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
         workspace_id = data.get("workspace_id")
         return tenant_id, (str(workspace_id) if workspace_id is not None else None)
 
+    async def set_preferred_chat(self, preferred: PreferredChat) -> None:
+        payload = preferred.model_dump_json()
+        await self._redis.set(f"channel:preferred:{preferred.tenant_id}", payload)
+        if preferred.workspace_id:
+            await self._redis.set(
+                f"channel:preferred:{preferred.tenant_id}:{preferred.workspace_id}",
+                payload,
+            )
+
+    async def get_preferred_chat(
+        self,
+        tenant_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> PreferredChat | None:
+        if workspace_id:
+            raw_ws = await self._redis.get(f"channel:preferred:{tenant_id}:{workspace_id}")
+            if raw_ws:
+                return PreferredChat.model_validate_json(raw_ws)
+        raw = await self._redis.get(f"channel:preferred:{tenant_id}")
+        if not raw:
+            return None
+        return PreferredChat.model_validate_json(raw)
+
 
 class InMemoryChannelIdentityStore(ChannelIdentityStore):
     """In-memory identity store for isolated unit tests (still encrypts Slack tokens)."""
@@ -287,6 +355,7 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
         self._bindings: dict[str, TenantBinding] = {}
         self._slack_installs: dict[str, SlackWorkspaceInstall] = {}
         self._oauth_states: dict[str, tuple[str, str | None]] = {}
+        self._preferred_chats: dict[tuple[str, str | None], PreferredChat] = {}
 
     async def bind_channel_user(self, binding: TenantBinding) -> None:
         self._bindings[
@@ -304,6 +373,15 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
                 external_chat_id=binding.external_chat_id,
             )
         ] = binding
+        await self.set_preferred_chat(
+            PreferredChat(
+                tenant_id=binding.tenant_id,
+                workspace_id=binding.workspace_id,
+                channel=binding.channel,
+                chat_id=binding.external_chat_id,
+                external_team_id=binding.external_team_id,
+            )
+        )
 
     async def bind_team_user(
         self,
@@ -409,3 +487,20 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
 
     async def consume_oauth_state(self, state: str) -> tuple[str, str | None] | None:
         return self._oauth_states.pop(state, None)
+
+    async def set_preferred_chat(self, preferred: PreferredChat) -> None:
+        self._preferred_chats[(preferred.tenant_id, None)] = preferred
+        if preferred.workspace_id:
+            self._preferred_chats[(preferred.tenant_id, preferred.workspace_id)] = preferred
+
+    async def get_preferred_chat(
+        self,
+        tenant_id: str,
+        *,
+        workspace_id: str | None = None,
+    ) -> PreferredChat | None:
+        if workspace_id:
+            ws_pref = self._preferred_chats.get((tenant_id, workspace_id))
+            if ws_pref is not None:
+                return ws_pref
+        return self._preferred_chats.get((tenant_id, None))

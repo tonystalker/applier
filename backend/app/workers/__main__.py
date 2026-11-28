@@ -28,11 +28,15 @@ from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import RedisDebounceBuffer, TurnHandler
 from app.services.discovery_connectors import SharedDiscoveryService
+from app.services.followup_engine import FollowUpApprovalHandler, FollowUpEngineService
 from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
 from app.services.matching import StartupMatchingService
+from app.services.send_queue import JitteredSendQueueService
 from app.workers.debounce_worker import DebounceWorker
+from app.workers.followup_worker import FollowUpWorker
 from app.workers.morning_drop_worker import MorningDropWorker
 from app.workers.recrawl_worker import WeeklyRecrawlWorker
+from app.workers.send_queue_worker import SendQueueWorker
 
 logger = get_logger(__name__)
 
@@ -112,6 +116,31 @@ async def _run_debounce_worker() -> None:
             http_client=http_client,
         )
         session_provider = AsyncSessionProvider(session_factory=db.session_factory)
+        send_queue = JitteredSendQueueService.from_settings(
+            settings,
+            session_provider=session_provider,
+            redis_client=redis_client,
+            memory_store=memory_store,
+        )
+        followup_engine = FollowUpEngineService.from_settings(
+            settings,
+            session_provider=session_provider,
+            memory_store=memory_store,
+            send_queue=send_queue,
+            redis_client=redis_client,
+            adapters=adapters,
+            identity_store=identity_store,
+            http_client=http_client,
+        )
+        followup_handler = FollowUpApprovalHandler(
+            followup_engine=followup_engine,
+            send_queue=send_queue,
+            session_provider=session_provider,
+            redis_client=redis_client,
+            step_1_days=settings.followup_step_1_days,
+            step_2_days=settings.followup_step_2_days,
+            step_3_days=settings.followup_step_3_days,
+        )
         agent = ConversationalMemoryAgent.from_settings(
             settings,
             raw_store=persistence.store,
@@ -125,6 +154,7 @@ async def _run_debounce_worker() -> None:
             raw_store=persistence.store,
             session_provider=session_provider,
             checkpointer=persistence.checkpointer,
+            send_dispatcher=send_queue.enqueue_from_hitl,
             http_client=http_client,
         )
         bridge = OutreachHITLChannelBridge(
@@ -134,6 +164,7 @@ async def _run_debounce_worker() -> None:
             adapters=adapters,
             identity_store=identity_store,
             conversational_agent=agent,
+            followup_handler=followup_handler,
         )
         turn_handler = bridge.handle_turn
     else:
@@ -278,12 +309,113 @@ async def _run_morning_drop_worker() -> None:
         await db.dispose()
 
 
+async def _run_send_queue_worker() -> None:
+    settings = get_settings()
+    configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
+
+    db = DatabaseManager.from_settings(settings)
+    redis_client = Redis.from_url(
+        settings.redis_url,
+        encoding="utf-8",
+        decode_responses=True,
+    )
+    http_client = httpx.AsyncClient(timeout=30.0)
+    persistence = LangGraphPersistenceManager.from_settings(
+        settings,
+        index_config=_build_proof_index_config(settings, http_client=http_client),
+    )
+
+    try:
+        await persistence.open(setup_tables=True)
+        if persistence.store is None:
+            raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
+
+        session_provider = AsyncSessionProvider(session_factory=db.session_factory)
+        memory_store = TenantMemoryStore(persistence.store)
+        send_queue = JitteredSendQueueService.from_settings(
+            settings,
+            session_provider=session_provider,
+            redis_client=redis_client,
+            memory_store=memory_store,
+        )
+        worker = SendQueueWorker(
+            send_queue=send_queue,
+            poll_interval_seconds=settings.send_queue_poll_interval_seconds,
+        )
+        stop_event = asyncio.Event()
+        _install_signal_handlers(stop_event)
+        await worker.run_forever(stop_event)
+    finally:
+        await http_client.aclose()
+        await redis_client.aclose()
+        await persistence.close()
+        await db.dispose()
+
+
+async def _run_followup_worker() -> None:
+    settings = get_settings()
+    configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
+
+    db = DatabaseManager.from_settings(settings)
+    redis_client = Redis.from_url(
+        settings.redis_url,
+        encoding="utf-8",
+        decode_responses=True,
+    )
+    http_client = httpx.AsyncClient(timeout=30.0)
+    cipher = TokenCipher.from_settings(settings)
+    identity_store = RedisChannelIdentityStore(redis_client, cipher)
+    adapters = AdapterRegistry()
+    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+    persistence = LangGraphPersistenceManager.from_settings(
+        settings,
+        index_config=_build_proof_index_config(settings, http_client=http_client),
+    )
+
+    try:
+        await persistence.open(setup_tables=True)
+        if persistence.store is None:
+            raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
+
+        session_provider = AsyncSessionProvider(session_factory=db.session_factory)
+        memory_store = TenantMemoryStore(persistence.store)
+        send_queue = JitteredSendQueueService.from_settings(
+            settings,
+            session_provider=session_provider,
+            redis_client=redis_client,
+            memory_store=memory_store,
+        )
+        followup_engine = FollowUpEngineService.from_settings(
+            settings,
+            session_provider=session_provider,
+            memory_store=memory_store,
+            send_queue=send_queue,
+            redis_client=redis_client,
+            adapters=adapters,
+            identity_store=identity_store,
+            http_client=http_client,
+        )
+        worker = FollowUpWorker(
+            followup_engine=followup_engine,
+            poll_interval_seconds=settings.followup_poll_interval_seconds,
+        )
+        stop_event = asyncio.Event()
+        _install_signal_handlers(stop_event)
+        await worker.run_forever(stop_event)
+    finally:
+        await http_client.aclose()
+        await redis_client.aclose()
+        await persistence.close()
+        await db.dispose()
+
+
 def main() -> None:
     """CLI entrypoint for `python -m app.workers`."""
     parser = argparse.ArgumentParser(description="Outreach Agent background worker runner")
     parser.add_argument(
         "--mode",
-        choices=("debounce", "recrawl", "morning-drop"),
+        choices=("debounce", "recrawl", "morning-drop", "send-queue", "followup"),
         default="debounce",
         help="Worker loop to execute (default: debounce)",
     )
@@ -292,6 +424,10 @@ def main() -> None:
         asyncio.run(_run_recrawl_worker())
     elif args.mode == "morning-drop":
         asyncio.run(_run_morning_drop_worker())
+    elif args.mode == "send-queue":
+        asyncio.run(_run_send_queue_worker())
+    elif args.mode == "followup":
+        asyncio.run(_run_followup_worker())
     else:
         asyncio.run(_run_debounce_worker())
 

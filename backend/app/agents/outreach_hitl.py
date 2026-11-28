@@ -48,6 +48,8 @@ from app.domain.enums import LeadStatus, RuleCategory
 from app.memory.distiller import OpenAICompatibleJSONClient, StructuredJSONClient
 from app.memory.store import TenantMemoryStore
 from app.services.drafter import ZeroSlopDrafterService
+from app.services.gmail_sender import GmailCredentialsMissingError
+from app.services.send_queue import WarmupQuotaExceededError
 
 logger = get_logger(__name__)
 
@@ -720,7 +722,24 @@ def build_outreach_hitl_graph(
             email_type_slug=draft.email_type_slug,
         )
         if send_dispatcher is not None:
-            await send_dispatcher(payload)
+            try:
+                await send_dispatcher(payload)
+            except (WarmupQuotaExceededError, GmailCredentialsMissingError) as exc:
+                notice = str(exc)
+                updated_card = build_draft_preview_card(
+                    draft,
+                    channel=ChannelType(state["channel"]),
+                    chat_id=state["chat_id"],
+                    thread_id=state.get("channel_thread_id"),
+                    external_team_id=state.get("external_team_id"),
+                    target_message_id=state.get("target_message_id"),
+                    notice=notice,
+                )
+                return {
+                    "preview_card": updated_card.model_dump(mode="json"),
+                    "notice": notice,
+                    "status": "AWAITING_REVIEW",
+                }
 
         return {
             "approved_send": payload.model_dump(mode="json"),

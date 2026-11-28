@@ -21,11 +21,14 @@ from app.domain.channels import (
     OutboundCard,
 )
 from app.domain.drafting import HITLActionId, HITLReviewOutcome
+from app.domain.email_dispatch import FollowUpActionId
 from app.services.channel_identity import ChannelIdentityStore
+from app.services.followup_engine import FollowUpApprovalHandler
 
 logger = get_logger(__name__)
 
 _HITL_ACTION_IDS = frozenset(item.value for item in HITLActionId)
+_FOLLOWUP_ACTION_IDS = frozenset(item.value for item in FollowUpActionId)
 _ACTIVE_REVIEW_TTL_SECONDS = 7 * 24 * 3600
 
 _GENERAL_CHAT_PREFIXES = (
@@ -167,6 +170,7 @@ class OutreachHITLChannelBridge:
         adapters: AdapterRegistry | None = None,
         identity_store: ChannelIdentityStore | None = None,
         conversational_agent: ConversationalMemoryAgent | None = None,
+        followup_handler: FollowUpApprovalHandler | None = None,
     ) -> None:
         self._hitl = hitl_service
         self._registry = session_registry
@@ -174,6 +178,7 @@ class OutreachHITLChannelBridge:
         self._adapters = adapters
         self._identity_store = identity_store
         self._conversational = conversational_agent
+        self._followup_handler = followup_handler
 
     async def _resolve_workspace_id(
         self,
@@ -296,6 +301,8 @@ class OutreachHITLChannelBridge:
     async def handle_button_action(self, event: NormalizedInboundEvent) -> OutboundCard | None:
         """Handle immediate HITL button taps (Send, Switch Playbook, Toggle Resume, Skip)."""
         action_id = (event.action_id or "").strip().lower()
+        if action_id in _FOLLOWUP_ACTION_IDS and self._followup_handler is not None:
+            return await self._followup_handler.handle_button_action(event)
         if action_id not in _HITL_ACTION_IDS:
             return None
 

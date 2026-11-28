@@ -28,9 +28,34 @@ from app.services.drafter import (
     MissingContactError,
     ZeroSlopDrafterService,
 )
+from app.services.followup_engine import (
+    FollowUpApprovalHandler,
+    FollowUpEngineService,
+)
+from app.services.gmail_oauth import (
+    GoogleOAuthError,
+    GoogleOAuthService,
+    GoogleOAuthStateStore,
+    GoogleOAuthTokens,
+    InMemoryGoogleOAuthStateStore,
+    RedisGoogleOAuthStateStore,
+    RefreshedAccessToken,
+)
+from app.services.gmail_sender import (
+    GmailAPIClient,
+    GmailAuthRevokedError,
+    GmailCredentialsMissingError,
+    GmailSenderError,
+    MissingResumeAssetError,
+)
 from app.services.matching import StartupMatchingService
 from app.services.micro_audit import MicroAuditService
 from app.services.query_generator import SynthesizedQueryGenerator
+from app.services.send_queue import (
+    JitteredSendQueueService,
+    WarmupQuotaExceededError,
+    WarmupRateLimiter,
+)
 
 __all__ = [
     "ApolloProvider",
@@ -42,18 +67,35 @@ __all__ = [
     "DuplicateOutreachError",
     "EmailVerifier",
     "ExaSearchConnector",
+    "FollowUpApprovalHandler",
+    "FollowUpEngineService",
     "FundingFeedIngestor",
+    "GmailAPIClient",
+    "GmailAuthRevokedError",
+    "GmailCredentialsMissingError",
+    "GmailSenderError",
+    "GoogleOAuthError",
+    "GoogleOAuthService",
+    "GoogleOAuthStateStore",
+    "GoogleOAuthTokens",
     "HTTPEmailVerifier",
     "HunterProvider",
+    "InMemoryGoogleOAuthStateStore",
+    "JitteredSendQueueService",
     "MicroAuditService",
     "MissingContactError",
+    "MissingResumeAssetError",
     "ProductHuntIngestor",
     "ProspeoProvider",
+    "RedisGoogleOAuthStateStore",
+    "RefreshedAccessToken",
     "SharedDiscoveryService",
     "StartupDiscoveryConnector",
     "StartupFeedIngestor",
     "StartupMatchingService",
     "SynthesizedQueryGenerator",
+    "WarmupQuotaExceededError",
+    "WarmupRateLimiter",
     "YCDirectoryIngestor",
     "ZeroSlopDrafterService",
     "parse_exa_monitor_payload",

@@ -28,6 +28,7 @@ from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
 from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
+from app.api import google_oauth_router
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
 from app.api.webhooks import webhooks_router
@@ -39,12 +40,17 @@ from app.core.logging import (
     configure_logging,
     get_logger,
 )
-from app.memory.store import LangGraphPersistenceManager
+from app.db.repositories import WorkspaceRepository
+from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import ActionHandler, MessageIntakeService, RedisDebounceBuffer
 from app.services.discovery_connectors import SharedDiscoveryService
+from app.services.followup_engine import FollowUpApprovalHandler, FollowUpEngineService
+from app.services.gmail_oauth import GoogleOAuthService, RedisGoogleOAuthStateStore
+from app.services.gmail_sender import GmailAPIClient
 from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
 from app.services.pdf_parser import PDFParserService
+from app.services.send_queue import JitteredSendQueueService
 from app.services.stt import GroqWhisperSTTService
 
 logger = get_logger(__name__)
@@ -130,6 +136,126 @@ def wire_discovery_services(
         )
 
 
+def wire_gmail_oauth_services(
+    app: FastAPI,
+    *,
+    db_engine: AsyncEngine,
+    redis_client: Redis,
+    settings: Settings,
+    http_client: httpx.AsyncClient | None = None,
+) -> None:
+    """Attach Part 8 Google OAuth2, TokenCipher, and AsyncSessionProvider to app.state."""
+    if getattr(app.state, "session_provider", None) is None:
+        session_factory = async_sessionmaker(
+            db_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        app.state.session_provider = AsyncSessionProvider(session_factory=session_factory)
+    if getattr(app.state, "token_cipher", None) is None:
+        app.state.token_cipher = TokenCipher.from_settings(settings)
+    if getattr(app.state, "google_oauth_state_store", None) is None:
+        app.state.google_oauth_state_store = RedisGoogleOAuthStateStore(redis_client)
+    if getattr(app.state, "google_oauth_service", None) is None:
+        app.state.google_oauth_service = GoogleOAuthService.from_settings(
+            settings, http_client=http_client
+        )
+
+
+def wire_gmail_dispatch_services(
+    app: FastAPI,
+    *,
+    db_engine: AsyncEngine,
+    redis_client: Redis,
+    settings: Settings,
+    raw_store: BaseStore,
+    http_client: httpx.AsyncClient | None = None,
+) -> JitteredSendQueueService:
+    """Attach Part 8 GmailAPIClient, JitteredSendQueueService, and FollowUpEngine to app.state."""
+    wire_gmail_oauth_services(
+        app,
+        db_engine=db_engine,
+        redis_client=redis_client,
+        settings=settings,
+        http_client=http_client,
+    )
+    session_provider: AsyncSessionProvider = app.state.session_provider
+    oauth_service: GoogleOAuthService = app.state.google_oauth_service
+    cipher: TokenCipher = app.state.token_cipher
+    memory_store = TenantMemoryStore(raw_store)
+
+    gmail_client = GmailAPIClient(
+        session_provider=session_provider,
+        cipher=cipher,
+        oauth_service=oauth_service,
+        gmail_api_base_url=settings.gmail_api_base_url,
+        http_client=http_client,
+    )
+    send_queue = JitteredSendQueueService(
+        session_provider=session_provider,
+        redis_client=redis_client,
+        gmail_client=gmail_client,
+        memory_store=memory_store,
+        cipher=cipher,
+        min_jitter_seconds=settings.send_jitter_min_seconds,
+        max_jitter_seconds=settings.send_jitter_max_seconds,
+        followup_step_1_days=settings.followup_step_1_days,
+        followup_step_2_days=settings.followup_step_2_days,
+        followup_step_3_days=settings.followup_step_3_days,
+    )
+    followup_engine = FollowUpEngineService.from_settings(
+        settings,
+        session_provider=session_provider,
+        memory_store=memory_store,
+        send_queue=send_queue,
+        redis_client=redis_client,
+        adapters=getattr(app.state, "adapter_registry", None),
+        identity_store=getattr(app.state, "identity_store", None),
+        http_client=http_client,
+    )
+    followup_handler = FollowUpApprovalHandler(
+        followup_engine=followup_engine,
+        send_queue=send_queue,
+        session_provider=session_provider,
+        redis_client=redis_client,
+        step_1_days=settings.followup_step_1_days,
+        step_2_days=settings.followup_step_2_days,
+        step_3_days=settings.followup_step_3_days,
+    )
+
+    app.state.gmail_client = gmail_client
+    app.state.send_queue_service = send_queue
+    app.state.followup_engine = followup_engine
+    app.state.followup_approval_handler = followup_handler
+
+    intake: MessageIntakeService | None = getattr(app.state, "intake_service", None)
+    if intake is not None:
+
+        async def _save_resume(
+            tenant_id: str,
+            workspace_id: str | None,
+            filename: str,
+            pdf_bytes: bytes,
+        ) -> None:
+            user_uuid = uuid.UUID(tenant_id)
+            if workspace_id:
+                ws_id = workspace_id
+            else:
+                async with session_provider.acquire() as session:
+                    ws = await WorkspaceRepository(session).get_default_workspace(user_uuid)
+                    ws_id = str(ws.id)
+            await memory_store.save_resume_pdf(
+                user_id=tenant_id,
+                workspace_id=ws_id,
+                filename=filename,
+                pdf_bytes=pdf_bytes,
+            )
+
+        intake.set_resume_handler(_save_resume)
+
+    return send_queue
+
+
 def wire_hitl_services(
     app: FastAPI,
     *,
@@ -141,17 +267,21 @@ def wire_hitl_services(
     http_client: httpx.AsyncClient | None = None,
 ) -> OutreachHITLChannelBridge:
     """Attach Part 7 OutreachHITLService & channel bridge to app.state and intake_service."""
-    session_factory = async_sessionmaker(
-        db_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
+    send_queue = wire_gmail_dispatch_services(
+        app,
+        db_engine=db_engine,
+        redis_client=redis_client,
+        settings=settings,
+        raw_store=raw_store,
+        http_client=http_client,
     )
-    session_provider = AsyncSessionProvider(session_factory=session_factory)
+    session_provider: AsyncSessionProvider = app.state.session_provider
     hitl_service = OutreachHITLService.from_settings(
         settings,
         raw_store=raw_store,
         session_provider=session_provider,
         checkpointer=checkpointer,
+        send_dispatcher=send_queue.enqueue_from_hitl,
         http_client=http_client,
     )
     bridge = OutreachHITLChannelBridge(
@@ -160,6 +290,7 @@ def wire_hitl_services(
         session_provider=session_provider,
         adapters=getattr(app.state, "adapter_registry", None),
         identity_store=getattr(app.state, "identity_store", None),
+        followup_handler=getattr(app.state, "followup_approval_handler", None),
     )
     app.state.hitl_service = hitl_service
     app.state.hitl_bridge = bridge
@@ -233,6 +364,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     wire_discovery_services(
         app,
         db_engine=engine,
+        settings=settings,
+        http_client=shared_http,
+    )
+    wire_gmail_oauth_services(
+        app,
+        db_engine=engine,
+        redis_client=redis_client,
         settings=settings,
         http_client=shared_http,
     )
@@ -316,6 +454,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     application.include_router(health_router)
+    application.include_router(google_oauth_router)
     application.include_router(webhooks_router)
     return application
 

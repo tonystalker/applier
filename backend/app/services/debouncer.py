@@ -36,6 +36,7 @@ _FIRST_ACK_TTL_SECONDS = 60
 
 TurnHandler = Callable[[MergedTurn], Awaitable[OutboundCard | None]]
 ActionHandler = Callable[[NormalizedInboundEvent], Awaitable[OutboundCard | None]]
+ResumeHandler = Callable[[str, str | None, str, bytes], Awaitable[None]]
 
 
 class EnqueueResult(BaseModel):
@@ -278,6 +279,7 @@ class MessageIntakeService:
         pdf_parser: PDFParserService,
         identity_store: ChannelIdentityStore | None = None,
         action_handler: ActionHandler | None = None,
+        resume_handler: ResumeHandler | None = None,
         first_look_text: str = "reading it now 👀",
     ) -> None:
         self._debouncer = debouncer
@@ -286,11 +288,16 @@ class MessageIntakeService:
         self._pdf = pdf_parser
         self._identity_store = identity_store
         self._action_handler = action_handler
+        self._resume_handler = resume_handler
         self._first_look_text = first_look_text
 
     def set_action_handler(self, handler: ActionHandler | None) -> None:
         """Register or replace the synchronous BUTTON_ACTION callback handler."""
         self._action_handler = handler
+
+    def set_resume_handler(self, handler: ResumeHandler | None) -> None:
+        """Register or replace the async PDF resume persistence callback."""
+        self._resume_handler = handler
 
     async def ingest(self, event: NormalizedInboundEvent) -> IntakeOutcome:
         """Process an inbound event through dedup, first-look ack, attachment intake, and buffer."""
@@ -421,9 +428,22 @@ class MessageIntakeService:
             elif attachment.type == AttachmentType.PDF:
                 try:
                     extracted = await self._pdf.extract_text(raw_bytes)
+                    if self._resume_handler is not None:
+                        await self._resume_handler(
+                            event.tenant_id,
+                            event.workspace_id,
+                            attachment.filename or "resume.pdf",
+                            raw_bytes,
+                        )
                 except PDFExtractionError as exc:
                     logger.warning(
                         "pdf_parse_failed",
+                        channel=event.channel.value,
+                        error_type=type(exc).__name__,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "resume_persist_failed",
                         channel=event.channel.value,
                         error_type=type(exc).__name__,
                     )

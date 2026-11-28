@@ -1,4 +1,4 @@
-.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl run-morning-drop gen-key
+.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl run-morning-drop run-send-queue run-followup gen-key
 
 help:
 	@echo "Available commands:"
@@ -15,6 +15,8 @@ help:
 	@echo "  make run-worker       Start 4s debounce worker"
 	@echo "  make run-recrawl      Start weekly link re-crawl worker"
 	@echo "  make run-morning-drop Start timezone-aware Morning Drop worker"
+	@echo "  make run-send-queue   Start jittered Gmail send queue worker"
+	@echo "  make run-followup     Start 3/4/5-day follow-up scheduler worker"
 	@echo "  make gen-key          Generate a new Fernet encryption key"
 
 install:
@@ -59,6 +61,12 @@ run-recrawl:
 
 run-morning-drop:
 	PYTHONPATH=backend uv run python -m app.workers --mode morning-drop
+
+run-send-queue:
+	PYTHONPATH=backend uv run python -m app.workers --mode send-queue
+
+run-followup:
+	PYTHONPATH=backend uv run python -m app.workers --mode followup
 
 gen-key:
 	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
