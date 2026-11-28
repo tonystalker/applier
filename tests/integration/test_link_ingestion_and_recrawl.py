@@ -353,3 +353,165 @@ async def test_weekly_recrawl_worker_refreshes_stale_links_and_isolates_errors(
             assert summary_2.errors == 0
     finally:
         await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_partial_distillation_failure_preserves_cards_and_pagination_beyond_1000() -> None:
+    """Partial doc distillation failure never prunes failed doc cards; store paginates >1000."""
+    memory = TenantMemoryStore(InMemoryStore())
+
+    # Seed 1050 cards across 2 sources (1049 on other.dev + 1 stale card on github.com/alice/r2)
+    for i in range(1049):
+        await memory.upsert_proof_card(
+            user_id="user_p",
+            card=ProofCardSchema(
+                proof_id=f"proof_bulk_{i:04d}",
+                source_url="https://other.dev",
+                category=ProofCategory.PROJECT,
+                headline=f"Bulk project {i}",
+                concrete_details="Bulk details",
+                tags=["bulk"],
+            ),
+        )
+    stale_r1 = ProofCardSchema(
+        proof_id=deterministic_proof_id("https://github.com/alice/r1", "Old R1"),
+        source_url="https://github.com/alice/r1",
+        category=ProofCategory.PROJECT,
+        headline="Old R1",
+        concrete_details="Old R1 details",
+        tags=["go"],
+    )
+    stale_r2 = ProofCardSchema(
+        proof_id=deterministic_proof_id("https://github.com/alice/r2", "Old R2"),
+        source_url="https://github.com/alice/r2",
+        category=ProofCategory.PROJECT,
+        headline="Old R2",
+        concrete_details="Should NOT be pruned when r2 distillation fails",
+        tags=["rust"],
+    )
+    await memory.upsert_proof_card(user_id="user_p", card=stale_r1)
+    await memory.upsert_proof_card(user_id="user_p", card=stale_r2)
+    assert len(await memory.list_all_proof_cards(user_id="user_p")) == 1051
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/users/alice/repos":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "r1",
+                        "full_name": "alice/r1",
+                        "html_url": "https://github.com/alice/r1",
+                        "stargazers_count": 50,
+                        "pushed_at": "2026-11-26T10:00:00Z",
+                        "fork": False,
+                    },
+                    {
+                        "name": "r2",
+                        "full_name": "alice/r2",
+                        "html_url": "https://github.com/alice/r2",
+                        "stargazers_count": 40,
+                        "pushed_at": "2026-11-25T10:00:00Z",
+                        "fork": False,
+                    },
+                ],
+            )
+        if path.endswith("/languages"):
+            return httpx.Response(200, json={"Go": 1000})
+        if path.endswith("/readme"):
+            return httpx.Response(200, text="# Repo README\nDetails here.")
+        if path.endswith("/releases"):
+            return httpx.Response(404)
+        return httpx.Response(404)
+
+    class _PartialFailDistiller:
+        async def distill(
+            self,
+            document: ExtractedDocument,
+            *,
+            user_note: str | None = None,
+            max_cards: int = 5,
+        ) -> list[ProofCardSchema]:
+            del user_note, max_cards
+            if document.source_url.endswith("/r2"):
+                raise RuntimeError("Transient LLM 429 on r2")
+            headline = "New R1"
+            return [
+                ProofCardSchema(
+                    proof_id=deterministic_proof_id(document.source_url, headline),
+                    source_url=document.source_url,
+                    category=ProofCategory.PROJECT,
+                    headline=headline,
+                    concrete_details="Updated R1 details",
+                    tags=["go"],
+                )
+            ]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        pipeline = LinkIngestionPipeline(
+            crawler=CrawlerRouter(
+                github=GitHubAPIExtractor(http_client=client),
+                jina=JinaReaderExtractor(http_client=client),
+                exa=ExaContentsExtractor(api_key=None, http_client=client),
+            ),
+            distiller=_PartialFailDistiller(),
+            memory_store=memory,
+        )
+        res = await pipeline.ingest_url(user_id="user_p", url="https://github.com/alice")
+        assert len(res.cards_upserted) == 1
+        assert res.cards_pruned == 1  # Old R1 pruned
+
+        all_cards = await memory.list_all_proof_cards(user_id="user_p")
+        assert len(all_cards) == 1051
+        headlines = {c.headline for c in all_cards}
+        assert "New R1" in headlines
+        assert "Old R1" not in headlines
+        assert "Old R2" in headlines  # Preserved despite r2 distillation failure!
+
+
+@pytest.mark.asyncio
+async def test_weekly_recrawl_dedups_same_user_across_multiple_workspaces() -> None:
+    """A user with two workspaces does not double-crawl or double-count errors without Redis."""
+    memory = TenantMemoryStore(InMemoryStore())
+    await memory.save_profile(
+        user_id="multi_ws_user",
+        workspace_id="ws_1",
+        profile=UserProfileSchema(active_links={"site": "https://broken.example.com"}),
+    )
+    await memory.save_profile(
+        user_id="multi_ws_user",
+        workspace_id="ws_2",
+        profile=UserProfileSchema(active_links={"site": "https://broken.example.com"}),
+    )
+
+    attempts = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(503, text="Service Unavailable")
+
+    async def _list_workspaces() -> list[tuple[str, str]]:
+        return [("multi_ws_user", "ws_1"), ("multi_ws_user", "ws_2")]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        pipeline = LinkIngestionPipeline(
+            crawler=CrawlerRouter(
+                github=GitHubAPIExtractor(http_client=client),
+                jina=JinaReaderExtractor(http_client=client),
+                exa=ExaContentsExtractor(api_key=None, http_client=client),
+            ),
+            distiller=_DeterministicDistiller(),
+            memory_store=memory,
+        )
+        worker = WeeklyRecrawlWorker(
+            workspace_lister=_list_workspaces,
+            memory_store=memory,
+            pipeline=pipeline,
+            redis_client=None,
+        )
+        summary = await worker.run_once()
+        assert summary.tenants_checked == 2
+        assert summary.errors == 1
+        assert attempts == 1

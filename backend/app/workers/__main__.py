@@ -84,36 +84,43 @@ async def _run_recrawl_worker() -> None:
     )
     http_client = httpx.AsyncClient(timeout=30.0)
 
-    await persistence.open(setup_tables=True)
-    if persistence.store is None:
-        raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
-
-    memory_store = TenantMemoryStore(persistence.store)
-    pipeline = LinkIngestionPipeline.from_settings(
-        settings,
-        memory_store=memory_store,
-        http_client=http_client,
-    )
-
-    async def _list_workspaces() -> list[tuple[str, str]]:
-        async with db.session() as session:
-            repo = WorkspaceRepository(session)
-            pairs = await repo.list_active_workspaces()
-            return [(str(user_id), str(ws_id)) for user_id, ws_id in pairs]
-
-    worker = WeeklyRecrawlWorker(
-        workspace_lister=_list_workspaces,
-        memory_store=memory_store,
-        pipeline=pipeline,
-        redis_client=redis_client,
-        recrawl_interval_days=settings.recrawl_interval_days,
-        poll_interval_seconds=settings.recrawl_poll_interval_seconds,
-    )
-
-    stop_event = asyncio.Event()
-    _install_signal_handlers(stop_event)
-
     try:
+        await persistence.open(setup_tables=True)
+        if persistence.store is None:
+            raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
+
+        memory_store = TenantMemoryStore(persistence.store)
+        pipeline = LinkIngestionPipeline.from_settings(
+            settings,
+            memory_store=memory_store,
+            http_client=http_client,
+        )
+
+        async def _list_workspaces() -> list[tuple[str, str]]:
+            page_size = 500
+            offset = 0
+            all_pairs: list[tuple[str, str]] = []
+            async with db.session() as session:
+                repo = WorkspaceRepository(session)
+                while True:
+                    batch = await repo.list_active_workspaces(limit=page_size, offset=offset)
+                    all_pairs.extend((str(user_id), str(ws_id)) for user_id, ws_id in batch)
+                    if len(batch) < page_size:
+                        break
+                    offset += len(batch)
+            return all_pairs
+
+        worker = WeeklyRecrawlWorker(
+            workspace_lister=_list_workspaces,
+            memory_store=memory_store,
+            pipeline=pipeline,
+            redis_client=redis_client,
+            recrawl_interval_days=settings.recrawl_interval_days,
+            poll_interval_seconds=settings.recrawl_poll_interval_seconds,
+        )
+
+        stop_event = asyncio.Event()
+        _install_signal_handlers(stop_event)
         await worker.run_forever(stop_event)
     finally:
         await http_client.aclose()

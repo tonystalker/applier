@@ -98,7 +98,7 @@ class WeeklyRecrawlWorker:
         workspace_id: str,
     ) -> tuple[list[str], list[ProofCardSchema]]:
         profile = await self._memory.get_profile(user_id=user_id, workspace_id=workspace_id)
-        cards = await self._memory.list_proof_cards(user_id=user_id, limit=1000)
+        cards = await self._memory.list_all_proof_cards(user_id=user_id)
 
         ordered_urls: list[str] = []
         seen: set[str] = set()
@@ -141,7 +141,7 @@ class WeeklyRecrawlWorker:
         current_time = _ensure_utc(now or datetime.now(UTC))
         summary = RecrawlSummary()
         workspaces = await self._workspace_lister()
-        checked_users: set[str] = set()
+        attempted_urls_by_user: dict[str, set[str]] = {}
 
         for user_id, workspace_id in workspaces:
             summary.tenants_checked += 1
@@ -151,16 +151,14 @@ class WeeklyRecrawlWorker:
                     user_id=user_id,
                     workspace_id=workspace_id,
                 )
-                # Refresh active_links for each workspace, but avoid re-crawling Layer 2
-                # cards twice in the same pass if a user owns multiple workspaces.
-                user_already_checked = user_id in checked_users
-                checked_users.add(user_id)
+                attempted_for_user = attempted_urls_by_user.setdefault(user_id, set())
 
                 for url in candidates:
-                    if user_already_checked and not self._is_stale(url, cards, now=current_time):
+                    if url in attempted_for_user:
                         continue
                     if not self._is_stale(url, cards, now=current_time):
                         continue
+                    attempted_for_user.add(url)
                     if not await self._try_acquire_lock(user_id=user_id, normalized_url=url):
                         continue
 
@@ -170,7 +168,7 @@ class WeeklyRecrawlWorker:
                         summary.cards_upserted += len(result.cards_upserted)
                         summary.cards_pruned += result.cards_pruned
                         # Refresh card snapshot so child repo URLs aren't re-crawled redundantly.
-                        cards = await self._memory.list_proof_cards(user_id=user_id, limit=1000)
+                        cards = await self._memory.list_all_proof_cards(user_id=user_id)
                     except Exception as exc:
                         summary.errors += 1
                         logger.warning(

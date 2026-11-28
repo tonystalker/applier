@@ -17,6 +17,7 @@ from app.domain.crawler import (
     ExtractedDocument,
     InvalidSourceURLError,
     normalize_source_url,
+    parse_github_url,
 )
 from app.domain.memory import ProofCardSchema, deterministic_proof_id
 
@@ -157,8 +158,13 @@ class OpenAICompatibleJSONClient:
         try:
             payload = response.json()
             choices = payload.get("choices") or []
-            content = str(choices[0]["message"]["content"]).strip()
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raw_content = choices[0]["message"].get("content")
+            if not isinstance(raw_content, str):
+                raise ProofDistillationError(
+                    "LLM distiller returned non-string completion content."
+                )
+            content = raw_content.strip()
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ProofDistillationError(
                 "LLM distiller returned malformed completion payload."
             ) from exc
@@ -210,10 +216,20 @@ class LLMProofCardDistiller:
         except InvalidSourceURLError:
             return canonical_fallback
 
-        fallback_host = (urlparse(canonical_fallback).hostname or "").lower()
-        candidate_host = (urlparse(candidate).hostname or "").lower()
+        fallback_host = (urlparse(canonical_fallback).hostname or "").lower().removeprefix("www.")
+        candidate_host = (urlparse(candidate).hostname or "").lower().removeprefix("www.")
         if candidate_host != fallback_host:
             return canonical_fallback
+
+        fallback_gh = parse_github_url(canonical_fallback)
+        if fallback_gh is not None and not fallback_gh.is_profile:
+            candidate_gh = parse_github_url(candidate)
+            if (
+                candidate_gh is None
+                or candidate_gh.owner.lower() != fallback_gh.owner.lower()
+                or (candidate_gh.repo or "").lower() != (fallback_gh.repo or "").lower()
+            ):
+                return canonical_fallback
         return candidate
 
     async def distill(

@@ -80,14 +80,15 @@ class LinkIngestionPipeline:
         semaphore = asyncio.Semaphore(self._distill_concurrency)
         distillation_errors: list[Exception] = []
 
-        async def _distill_doc(doc: ExtractedDocument) -> list[ProofCardSchema]:
+        async def _distill_doc(doc: ExtractedDocument) -> tuple[str, list[ProofCardSchema], bool]:
             async with semaphore:
                 try:
-                    return await self._distiller.distill(
+                    distilled = await self._distiller.distill(
                         doc,
                         user_note=user_note,
                         max_cards=self._max_cards_per_document,
                     )
+                    return doc.source_url, distilled, True
                 except Exception as exc:
                     distillation_errors.append(exc)
                     logger.warning(
@@ -96,10 +97,11 @@ class LinkIngestionPipeline:
                         source_url=doc.source_url,
                         error_type=type(exc).__name__,
                     )
-                    return []
+                    return doc.source_url, [], False
 
-        nested_cards = await asyncio.gather(*(_distill_doc(doc) for doc in documents))
-        all_cards = [card for batch in nested_cards for card in batch]
+        outcomes = await asyncio.gather(*(_distill_doc(doc) for doc in documents))
+        all_cards = [card for _, batch, ok in outcomes if ok for card in batch]
+        succeeded_sources = {source_url for source_url, _, ok in outcomes if ok}
 
         if not all_cards and distillation_errors:
             first_err = distillation_errors[0]
@@ -107,7 +109,9 @@ class LinkIngestionPipeline:
                 f"Failed to distill Proof Cards from {normalized_url}: {first_err}"
             ) from first_err
 
-        crawled_sources = {normalized_url} | {doc.source_url for doc in documents}
+        crawled_sources = (
+            ({normalized_url} | succeeded_sources) if not distillation_errors else succeeded_sources
+        )
         upserted, pruned = await self._memory.replace_proof_cards_for_source(
             user_id=user_id,
             source_urls=crawled_sources,

@@ -38,12 +38,16 @@ def test_url_normalization_and_ssrf_guards() -> None:
     for unsafe in [
         "",
         "   ",
+        "https://example.com/path\nHeader: evil",
         "ftp://example.com/file",
         "file:///etc/passwd",
         "javascript:alert(1)",
         "https://user:pass@example.com",
         "http://localhost:8000/admin",
         "http://127.0.0.1/secret",
+        "http://[::1]/secret",
+        "http://[::ffff:127.0.0.1]/secret",
+        "http://100.64.0.1/cgnat",
         "http://169.254.169.254/latest/meta-data",
         "http://10.0.0.5/internal",
         "https://db.internal/status",
@@ -312,3 +316,107 @@ async def test_linkedin_uses_exa_exclusively_without_raw_scraping_fallback() -> 
         with pytest.raises(CrawlerError):
             await router.extract("https://www.linkedin.com/in/fail-profile")
         assert called_hosts == ["api.exa.ai"]
+
+
+@pytest.mark.asyncio
+async def test_github_pinned_org_repo_and_partial_repo_failure_resilience() -> None:
+    """Pinned org repos use owner.login and one missing pinned repo does not abort the profile."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/graphql":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "user": {
+                            "pinnedItems": {
+                                "nodes": [
+                                    {"name": "org-engine", "owner": {"login": "acme-org"}},
+                                    {"name": "deleted-repo", "owner": {"login": "alice"}},
+                                ]
+                            }
+                        }
+                    }
+                },
+            )
+        if path == "/users/alice/repos":
+            return httpx.Response(200, json=[])
+        if path == "/repos/acme-org/org-engine":
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "acme-org/org-engine",
+                    "html_url": "https://github.com/acme-org/org-engine",
+                    "description": "Org-owned pinned repo",
+                    "stargazers_count": 310,
+                },
+            )
+        if path == "/repos/acme-org/org-engine/languages":
+            return httpx.Response(200, json={"Python": 4000})
+        if path == "/repos/acme-org/org-engine/readme":
+            return httpx.Response(200, text="# Org Engine\nPinned from org.")
+        if path == "/repos/acme-org/org-engine/releases":
+            return httpx.Response(404)
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        extractor = GitHubAPIExtractor(token="ghp_test", http_client=client)
+        docs = await extractor.extract("https://github.com/alice")
+        assert len(docs) == 1
+        assert docs[0].source_url == "https://github.com/acme-org/org-engine"
+        assert docs[0].metadata["is_pinned"] is True
+        assert "Pinned from org." in docs[0].markdown_content
+
+
+@pytest.mark.asyncio
+async def test_jina_target_error_wrapper_and_non_dict_json_cascade_to_fallback() -> None:
+    """Jina 200 error banners and non-dict JSON trigger fallback instead of returning garbage."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if url_str.startswith("https://r.jina.ai/https://blocked.example.com"):
+            return httpx.Response(
+                200,
+                text=(
+                    "Warning: Target URL returned error 403: Forbidden\n\n"
+                    "URL Source: https://blocked.example.com/about"
+                ),
+            )
+        if url_str.startswith("https://r.jina.ai/https://weirdjson.example.com"):
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json=["unexpected", "list"],
+            )
+        if url_str == "https://crawl4ai.local.test/crawl":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "markdown": "# Clean Fallback\nExtracted via Playwright Crawl4AI.",
+                            "metadata": {"title": "Clean Fallback"},
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        router = CrawlerRouter(
+            github=GitHubAPIExtractor(http_client=client),
+            jina=JinaReaderExtractor(http_client=client),
+            exa=ExaContentsExtractor(api_key=None, http_client=client),
+            fallbacks=[
+                Crawl4AIExtractor(base_url="https://crawl4ai.local.test", http_client=client)
+            ],
+        )
+
+        ext1, docs1 = await router.extract("https://blocked.example.com")
+        assert ext1 == "crawl4ai"
+        assert "Playwright Crawl4AI" in docs1[0].markdown_content
+
+        ext2, docs2 = await router.extract("https://weirdjson.example.com")
+        assert ext2 == "crawl4ai"
+        assert "Playwright Crawl4AI" in docs2[0].markdown_content

@@ -107,7 +107,8 @@ def _is_disallowed_host(hostname: str) -> bool:
         return "." not in lowered
 
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -121,6 +122,8 @@ def normalize_source_url(raw_url: str) -> str:
     candidate = raw_url.strip()
     if not candidate:
         raise InvalidSourceURLError("Source URL must not be empty.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+        raise InvalidSourceURLError("Source URL must not contain control characters.")
 
     parsed = urlparse(candidate)
     scheme = parsed.scheme.lower()
@@ -135,11 +138,12 @@ def normalize_source_url(raw_url: str) -> str:
         raise InvalidSourceURLError(f"Host is not crawlable: {hostname or '<empty>'}")
 
     port = parsed.port
-    netloc = hostname
+    formatted_host = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = formatted_host
     if port is not None and not (
         (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
     ):
-        netloc = f"{hostname}:{port}"
+        netloc = f"{formatted_host}:{port}"
 
     path = parsed.path.rstrip("/")
     filtered_params = [

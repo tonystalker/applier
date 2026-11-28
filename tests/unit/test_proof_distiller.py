@@ -149,3 +149,72 @@ async def test_distiller_raises_on_invalid_schema_and_openai_http_errors() -> No
         cards = await ok_distiller.distill(doc)
         assert len(cards) == 1
         assert cards[0].category == ProofCategory.PRODUCT_CAPABILITY
+
+    # Non-string completion content raises ProofDistillationError
+    def null_content_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": None}}]})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(null_content_handler)
+    ) as http_client:
+        client = OpenAICompatibleJSONClient(api_key="sk-test", http_client=http_client)
+        with pytest.raises(ProofDistillationError, match="non-string"):
+            await client.complete_json(system_prompt="sys", user_prompt="usr")
+
+
+@pytest.mark.asyncio
+async def test_distiller_blocks_cross_repo_github_hallucination_and_allows_www_variant() -> None:
+    """GitHub cards cannot hijack another owner/repo; www vs apex web URLs remain valid."""
+    gh_doc = ExtractedDocument(
+        source_url="https://github.com/alice/bitcask-go",
+        requested_url="https://github.com/alice/bitcask-go",
+        extractor_name="github_api",
+        source_kind=LinkSourceKind.GITHUB_REPO,
+        markdown_content="Bitcask Go storage engine.",
+    )
+    gh_json = json.dumps(
+        {
+            "cards": [
+                {
+                    "source_url": "https://github.com/other-user/fake-repo",
+                    "category": "project",
+                    "headline": "Built Bitcask engine",
+                    "concrete_details": "Append-only log in Go",
+                    "tags": ["go"],
+                },
+                {
+                    "source_url": "https://github.com/alice/bitcask-go/releases/tag/v1.0.0",
+                    "category": "metric",
+                    "headline": "Shipped v1.0.0 release",
+                    "concrete_details": "80k ops/sec benchmarked",
+                    "tags": ["go", "benchmarks"],
+                },
+            ]
+        }
+    )
+    gh_cards = await LLMProofCardDistiller(_StubJSONClient(gh_json)).distill(gh_doc)
+    assert gh_cards[0].source_url == "https://github.com/alice/bitcask-go"
+    assert gh_cards[1].source_url == "https://github.com/alice/bitcask-go/releases/tag/v1.0.0"
+
+    www_doc = ExtractedDocument(
+        source_url="https://www.alice.dev",
+        requested_url="https://www.alice.dev",
+        extractor_name="jina_reader",
+        source_kind=LinkSourceKind.WEB_PAGE,
+        markdown_content="Portfolio content.",
+    )
+    www_json = json.dumps(
+        {
+            "cards": [
+                {
+                    "source_url": "https://alice.dev/projects/kv",
+                    "category": "project",
+                    "headline": "Built KV store",
+                    "concrete_details": "Go + Raft",
+                    "tags": ["go"],
+                }
+            ]
+        }
+    )
+    www_cards = await LLMProofCardDistiller(_StubJSONClient(www_json)).distill(www_doc)
+    assert www_cards[0].source_url == "https://alice.dev/projects/kv"

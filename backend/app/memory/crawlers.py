@@ -32,7 +32,9 @@ _JS_WALL_MARKERS = (
     "just a moment...",
     "checking your browser",
     "attention required! | cloudflare",
+    "cloudflare ray id",
     "verify you are human",
+    "enable cookies",
 )
 
 
@@ -140,15 +142,15 @@ class GitHubAPIExtractor:
         except httpx.HTTPError as exc:
             raise CrawlerError(f"GitHub API request failed: {type(exc).__name__}") from exc
 
-    async def _fetch_pinned_repo_names(self, owner: str) -> list[str]:
-        """Fetch pinned repository names via GitHub GraphQL when a token is configured."""
+    async def _fetch_pinned_repo_names(self, owner: str) -> list[tuple[str, str]]:
+        """Fetch pinned `(owner, repo)` pairs via GitHub GraphQL when a token is configured."""
         if not self._token:
             return []
         query = (
             "query($login: String!) { "
             "user(login: $login) { "
             "pinnedItems(first: 6, types: REPOSITORY) { "
-            "nodes { ... on Repository { name } } "
+            "nodes { ... on Repository { name owner { login } } } "
             "} } }"
         )
         try:
@@ -160,10 +162,20 @@ class GitHubAPIExtractor:
             if resp.status_code != 200:
                 return []
             payload = resp.json()
-            nodes = payload.get("data", {}).get("user", {}).get("pinnedItems", {}).get("nodes", [])
-            return [
-                str(node["name"]) for node in nodes if isinstance(node, dict) and node.get("name")
-            ]
+            if not isinstance(payload, dict):
+                return []
+            user_data = (payload.get("data") or {}).get("user") or {}
+            nodes = (user_data.get("pinnedItems") or {}).get("nodes") or []
+            pinned: list[tuple[str, str]] = []
+            for node in nodes:
+                if not isinstance(node, dict) or not node.get("name"):
+                    continue
+                owner_obj = node.get("owner")
+                repo_owner = (
+                    str(owner_obj.get("login") or "").strip() if isinstance(owner_obj, dict) else ""
+                ) or owner
+                pinned.append((repo_owner, str(node["name"])))
+            return pinned
         except Exception:
             return []
 
@@ -308,7 +320,7 @@ class GitHubAPIExtractor:
             )
             return [doc]
 
-        pinned_names, repos_resp = await asyncio.gather(
+        pinned_repos, repos_resp = await asyncio.gather(
             self._fetch_pinned_repo_names(target.owner),
             self._request("GET", f"/users/{target.owner}/repos?sort=pushed&per_page=20&type=owner"),
         )
@@ -320,19 +332,25 @@ class GitHubAPIExtractor:
             raise CrawlerError(f"GitHub profile fetch failed with HTTP {repos_resp.status_code}.")
 
         raw_repos = repos_resp.json()
-        if not isinstance(raw_repos, list) or not raw_repos:
+        if not isinstance(raw_repos, list) or (not raw_repos and not pinned_repos):
             raise CrawlerError(f"No public repositories found for GitHub user: {target.owner}")
 
         non_fork_repos = [r for r in raw_repos if isinstance(r, dict) and not r.get("fork", False)]
         candidate_repos = non_fork_repos or [r for r in raw_repos if isinstance(r, dict)]
         by_name = {str(r.get("name")): r for r in candidate_repos if r.get("name")}
 
-        selected: list[tuple[str, dict[str, Any] | None, bool]] = []
-        seen_names: set[str] = set()
-        for pinned_name in pinned_names:
-            if pinned_name not in seen_names:
-                seen_names.add(pinned_name)
-                selected.append((pinned_name, by_name.get(pinned_name), True))
+        selected: list[tuple[str, str, dict[str, Any] | None, bool]] = []
+        seen_full_names: set[str] = set()
+        for pinned_owner, pinned_name in pinned_repos:
+            key = f"{pinned_owner.lower()}/{pinned_name.lower()}"
+            if key not in seen_full_names:
+                seen_full_names.add(key)
+                meta = (
+                    by_name.get(pinned_name)
+                    if pinned_owner.lower() == target.owner.lower()
+                    else None
+                )
+                selected.append((pinned_owner, pinned_name, meta, True))
 
         ranked_rest = sorted(
             candidate_repos,
@@ -343,33 +361,54 @@ class GitHubAPIExtractor:
             if len(selected) >= self._max_profile_repos:
                 break
             name = str(repo_item.get("name") or "")
-            if name and name not in seen_names:
-                seen_names.add(name)
-                selected.append((name, repo_item, False))
+            key = f"{target.owner.lower()}/{name.lower()}"
+            if name and key not in seen_full_names:
+                seen_full_names.add(key)
+                selected.append((target.owner, name, repo_item, False))
 
         semaphore = asyncio.Semaphore(4)
 
         async def _guarded_fetch(
+            repo_owner: str,
             repo_name: str,
             meta: dict[str, Any] | None,
             is_pinned: bool,
         ) -> ExtractedDocument:
             async with semaphore:
                 return await self._fetch_repo_document(
-                    target.owner,
+                    repo_owner,
                     repo_name,
                     requested_url=normalized,
                     repo_meta=meta,
                     is_pinned=is_pinned,
                 )
 
-        docs = await asyncio.gather(
+        outcomes = await asyncio.gather(
             *(
-                _guarded_fetch(repo_name, meta, is_pinned)
-                for repo_name, meta, is_pinned in selected[: self._max_profile_repos]
-            )
+                _guarded_fetch(repo_owner, repo_name, meta, is_pinned)
+                for repo_owner, repo_name, meta, is_pinned in selected[: self._max_profile_repos]
+            ),
+            return_exceptions=True,
         )
-        return list(docs)
+        docs: list[ExtractedDocument] = []
+        first_error: BaseException | None = None
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                if first_error is None:
+                    first_error = outcome
+                logger.warning(
+                    "github_profile_repo_fetch_failed",
+                    owner=target.owner,
+                    error_type=type(outcome).__name__,
+                )
+                continue
+            docs.append(outcome)
+
+        if not docs and first_error is not None:
+            if isinstance(first_error, CrawlerError):
+                raise first_error
+            raise CrawlerError(f"GitHub profile extraction failed: {first_error}") from first_error
+        return docs
 
 
 class JinaReaderExtractor:
@@ -414,7 +453,15 @@ class JinaReaderExtractor:
         lowered = markdown.lower()
         if len(markdown) < 1500 and any(marker in lowered for marker in _JS_WALL_MARKERS):
             return True
-        return "access denied" in lowered and len(markdown) < 600
+        return len(markdown) < 600 and any(
+            marker in lowered
+            for marker in (
+                "access denied",
+                "target url returned error",
+                "403 forbidden",
+                "401 unauthorized",
+            )
+        )
 
     async def extract(
         self,
@@ -456,11 +503,12 @@ class JinaReaderExtractor:
         if "json" in content_type or response.text.lstrip().startswith("{"):
             try:
                 payload = response.json()
-                data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-                if isinstance(data, dict):
-                    raw_title = data.get("title")
-                    title = str(raw_title).strip() if raw_title else None
-                    content = str(data.get("content") or data.get("markdown") or "").strip()
+                if isinstance(payload, dict):
+                    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+                    if isinstance(data, dict):
+                        raw_title = data.get("title")
+                        title = str(raw_title).strip() if raw_title else None
+                        content = str(data.get("content") or data.get("markdown") or "").strip()
             except ValueError:
                 content = response.text.strip()
         else:

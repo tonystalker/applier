@@ -97,13 +97,15 @@ class WorkspaceRepository:
         self,
         *,
         limit: int = 500,
+        offset: int = 0,
     ) -> list[tuple[uuid.UUID, uuid.UUID]]:
         """List (user_id, workspace_id) pairs for active tenants for background workers."""
         stmt = (
             select(Workspace.user_id, Workspace.id)
             .join(User, Workspace.user_id == User.id)
             .where(User.is_active.is_(True))
-            .order_by(Workspace.created_at.asc())
+            .order_by(Workspace.created_at.asc(), Workspace.id.asc())
+            .offset(offset)
             .limit(limit)
         )
         rows = (await self._session.execute(stmt)).all()

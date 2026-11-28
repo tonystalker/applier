@@ -84,10 +84,37 @@ class TenantMemoryStore:
         *,
         user_id: str,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[ProofCardSchema]:
         """List Proof Cards strictly within the user's namespace."""
-        items = await self._store.asearch(proof_points_namespace(user_id), limit=limit)
+        items = await self._store.asearch(
+            proof_points_namespace(user_id),
+            limit=limit,
+            offset=offset,
+        )
         return [ProofCardSchema.model_validate(item.value) for item in items]
+
+    async def list_all_proof_cards(
+        self,
+        *,
+        user_id: str,
+        page_size: int = 200,
+    ) -> list[ProofCardSchema]:
+        """Paginate through every Layer 2 Proof Card within the user's namespace."""
+        resolved_page_size = max(1, page_size)
+        cards: list[ProofCardSchema] = []
+        offset = 0
+        while True:
+            batch = await self.list_proof_cards(
+                user_id=user_id,
+                limit=resolved_page_size,
+                offset=offset,
+            )
+            cards.extend(batch)
+            if len(batch) < resolved_page_size:
+                break
+            offset += len(batch)
+        return cards
 
     async def search_proof_cards(
         self,
@@ -137,7 +164,7 @@ class TenantMemoryStore:
             seen_ids.add(card.proof_id)
             deduped_cards.append(card)
 
-        existing_cards = await self.list_proof_cards(user_id=user_id, limit=1000)
+        existing_cards = await self.list_all_proof_cards(user_id=user_id)
 
         for card in deduped_cards:
             await self.upsert_proof_card(user_id=user_id, card=card)
