@@ -321,3 +321,67 @@ uv run mypy backend/app
 # 2. Run all unit + integration tests (including Part 5 rule replacement, recall, & tenant isolation)
 uv run pytest -v
 ```
+
+---
+
+## [Part 6] — Shared Startup Discovery Pipeline, Contact Waterfall & Anti-Saturation Engine (2026-11-28)
+
+### 1. What Was Built
+- Extended application settings and environment documentation (`backend/app/core/config.py`, `.env.example`) with Part 6 discovery, contact enrichment, verifier, saturation, and morning-drop parameters (`EXA_WEBHOOK_SECRET`, `DISCOVERY_QUERY_MODEL`, `YC_FEED_URL`, `PRODUCT_HUNT_API_TOKEN`, `FUNDING_FEED_URLS`, `BYTEMINE_*`, `PROSPEO_*`, `APOLLO_*`, `HUNTER_*`, `EMAIL_VERIFIER_*`, `FOUNDER_SATURATION_CAP`, `FOUNDER_SATURATION_WINDOW_DAYS`, `CONTACT_RETRY_DAYS`, `MORNING_DROP_*`).
+- Created pure discovery & matching domain contracts (`backend/app/domain/discovery.py`, exported in `backend/app/domain/__init__.py`):
+  - `DiscoverySignalSource`, `normalize_startup_domain()`, `normalize_startup_website()`, `is_valid_email_syntax()`, `is_generic_company_email()`
+  - `infer_employee_band()`, `route_target_roles()`, and `score_role_fit()` implementing company-size role routing (`1-30` → Founder/CTO; `31-200` → Hiring Manager/Head of Growth; `200+` → Team Lead/Champion)
+  - `SynthesizedQuery`, `SynthesizedQueryBatch`, `DiscoveredStartupCandidate`, `ContactCandidate`, `EmailVerificationResult`, `ContactResolutionOutcome`, `RankedStartupMatch`, `MorningDropUserSummary`, `MorningDropRunSummary`
+  - `cosine_similarity()`, `lexical_similarity()`, `matches_hard_exclusions()`, `is_within_morning_drop_window()`, and `local_day_start_utc()`
+- Extended async repositories (`backend/app/db/repositories.py`):
+  - `WorkspaceRepository.list_active_workspace_models()`
+  - `SharedStartupRepository` — `summary_embedding` persistence in `upsert_startup()`, bounce-preservation in `upsert_contact()`, `get_startup_by_domain()`, `get_startup_by_id()`, `list_startups_for_matching()` (with `pgvector` cosine ordering on PostgreSQL), `get_valid_contacts_for_startup()`, `is_email_bounced()`, and atomic `try_reserve_founder_match()`
+  - `ApplicationLedgerRepository` — `list_workspace_startup_ids()`, `count_leads_created_since()`, `list_retrying_leads()`, `promote_retrying_lead()`, and `expire_retrying_lead()`
+- Built discovery, contact waterfall, and anti-saturation matching services (`backend/app/services/`):
+  - `backend/app/services/query_generator.py` — `SynthesizedQueryGenerator` generating 3–5 narrow search queries from Layer 1 Profile + Layer 2 Proof Cards tailored to `JOB_HUNT` or `PRODUCT_MARKETING` (with deterministic fallback)
+  - `backend/app/services/discovery_connectors.py` — `ExaSearchConnector`, `YCDirectoryIngestor`, `ProductHuntIngestor`, `FundingFeedIngestor` (JSON + RSS/Atom), `parse_exa_monitor_payload()`, `verify_exa_webhook_signature()`, and `SharedDiscoveryService`
+  - `backend/app/services/contact_waterfall.py` — `BytemineProvider`, `ProspeoProvider`, `ApolloProvider`, `HunterProvider`, `CareerPageContactScraper` (`company_email` fallback), `HTTPEmailVerifier`, and `ContactWaterfallService`
+  - `backend/app/services/matching.py` & `backend/app/services/__init__.py` — `StartupMatchingService` (cosine ranker, hard-exclusion filter, 14-day per-founder saturation cap with secondary co-founder routing, and 7-day `RETRYING_CONTACT` promotion/expiry)
+- Wired Exa Monitors webhook & Morning Drop cron worker:
+  - `backend/app/api/webhooks/exa.py`, `backend/app/api/webhooks/deps.py`, `backend/app/api/webhooks/__init__.py`, `backend/app/main.py` — `POST /api/v1/webhooks/exa/monitors` with HMAC-SHA256 verification and `wire_discovery_services()` lifespan wiring
+  - `backend/app/workers/morning_drop_worker.py`, `backend/app/workers/__init__.py`, `backend/app/workers/__main__.py`, `Makefile` — `MorningDropWorker` (`python -m app.workers --mode morning-drop` / `make run-morning-drop`)
+- Added unit and integration tests:
+  - `tests/unit/test_discovery_domain.py`
+  - `tests/unit/test_query_generator_and_connectors.py`
+  - `tests/unit/test_contact_waterfall.py`
+  - `tests/integration/test_discovery_matching_and_morning_drop.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** High-signal startups enter the central `shared_startups` cache from two paths: (1) push-based Exa Monitors webhooks (`POST /api/v1/webhooks/exa/monitors`) and periodic YC/Product Hunt/Funding feed ingestors, and (2) pull-based link-driven queries synthesized per user by `SynthesizedQueryGenerator` (`ExaSearchConnector`). During each workspace's local morning window, `MorningDropWorker` invokes `StartupMatchingService`, which promotes/expires 7-day `RETRYING_CONTACT` leads, ranks unseen startups against the user's Layer 2 Proof-Card embeddings, filters hard exclusions, resolves verified contacts via `ContactWaterfallService` (checking `shared_contacts` cache first), and enforces the 14-day `FounderSaturationLog` cap before creating `DRAFT_READY` leads up to `daily_cap`.
+- **LLD:**
+  - `route_target_roles()` prioritizes Founder/CTO (`1-30`), Hiring Manager/Head of Growth (`31-200`), or Team Lead/Champion (`200+`) depending on `EmployeeBand` and `WorkspaceMode`.
+  - `ContactWaterfallService` enforces non-bounced `VerificationStatus.VERIFIED` status and a valid `email_source` URL on every contact, cascading through Bytemine → Prospeo → Apollo → Hunter → `CareerPageContactScraper` (`company_email` fallback) and returning a 7-day `retry_until` when unresolved.
+  - `StartupMatchingService` checks `count_recent_founder_matches(..., window_days=14)` before lead creation and calls `try_reserve_founder_match()` atomically; if the primary founder is saturated (`>= 3`), it retries contact resolution excluding the saturated email so an unsaturated co-founder can still be matched.
+- **Behind the Scenes:** `MorningDropWorker` combines per-workspace local-timezone window checks (`is_within_morning_drop_window()`), Redis distributed locks (`morning_drop:lock:{workspace_id}:{local_date}`), daily completion keys (`morning_drop:done:{workspace_id}:{local_date}`), and SQL `count_leads_created_since(..., since=local_day_start_utc)` so concurrent worker instances never double-drop or exceed `daily_cap` even across DST transitions.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: Link-Driven Synthesized Queries (`SynthesizedQueryGenerator`) vs. Generic Keyword Job-Title Search**
+  - **Rationale:** Searching generic titles (*"software engineer"*) surfaces noisy job boards and crowded ATS listings. Synthesizing 3–5 narrow queries directly from Layer 1 roles/ICP and Layer 2 Proof Cards discovers early-stage startups whose technical stack, product launches, or funding triggers match concrete proof points—even when no formal job posting exists.
+- **Decision B: Verified-Only Contacts + `email_source` Transparency + 7-Day `RETRYING_CONTACT` Queue vs. Guessing `first@domain.com`**
+  - **Rationale:** Guessing unverified patterns like `first@domain.com` causes hard bounces that poison the user's real Gmail sender reputation and erodes trust. Requiring `VerificationStatus.VERIFIED`, rejecting catch-all/invalid/bounced addresses, storing the exact `email_source` URL, falling back to verified career-page `company_email`s, and queuing unresolved startups into a 7-day retry loop maximizes deliverability and transparency.
+- **Decision C: Per-Founder 14-Day Saturation Cap (`FounderSaturationLog`) as a Core Deliverability Moat**
+  - **Rationale:** Without cross-tenant throttling, dozens of users matching the same freshly funded YC startup would flood one founder's inbox with identical cold-outreach timing, triggering spam reports that degrade Gmail deliverability for every user on the platform. Capping matches at 2–3 highest-fit users per founder per 14 days protects inbox placement and turns exclusivity into a product differentiator.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Generic Job-Board Scraping & Broad Title Keywords**
+  - **Why Rejected:** Competes directly in saturated ATS queues where hundreds of applicants apply, missing the core value proposition of reaching founders on fresh funding/launch signals before roles are listed.
+- **Alternative B: Pattern-Guessed `first@domain.com` Emails or Sending to Unverified / Catch-All Addresses**
+  - **Why Rejected:** High bounce rates trigger Gmail spam throttling/suspension for paying customers and leave users unable to verify where a contact came from.
+- **Alternative C: Uncapped Multi-Tenant Matching to Every Hot Startup**
+  - **Why Rejected:** Creates "thundering herd" spam on trending YC/Product Hunt founders, driving reply rates toward zero and risking platform-wide Gmail domain reputation penalties.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Lint, format check, and strict mypy
+uv run ruff check backend tests
+uv run ruff format --check backend tests
+uv run mypy backend/app
+
+# 2. Run all unit + integration tests (including Part 6 discovery, waterfall, saturation & morning drop)
+uv run pytest -v
+```

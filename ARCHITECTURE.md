@@ -58,15 +58,17 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–5)
+## 3. High-Level System Topology (Parts 1–6)
 
 ```mermaid
 flowchart LR
     Slack["Slack (Events / Block Kit / OAuth2)"] -->|"HMAC-SHA256"| API["FastAPI App (app.main)"]
     Telegram["Telegram (Updates / Inline Keyboards)"] -->|"Secret Token"| API
+    ExaMon["Exa Monitors Webhook"] -->|"X-Exa-Signature HMAC"| API
     API -->|"Verify & Resolve Tenant"| Identity["ChannelIdentityStore (Encrypted Bot Tokens)"]
     API -->|"BUTTON_ACTION (Immediate)"| Intake["MessageIntakeService"]
     API -->|"MESSAGE Burst"| Intake
+    API -->|"Ingest Startups"| Discovery["SharedDiscoveryService"]
     Intake -->|"First message ack"| Adapters["AdapterRegistry (Slack / Telegram)"]
     Intake -->|"Audio (.ogg)"| STT["Groq Whisper Turbo"]
     Intake -->|"PDF"| PDF["pypdf Extractor"]
@@ -81,6 +83,14 @@ flowchart LR
     Pipeline -->|"GitHub / Jina / Firecrawl / Crawl4AI / Exa"| Crawler["CrawlerRouter"]
     Crawler -->|"ExtractedDocument"| Distiller["LLMProofCardDistiller"]
     Distiller -->|"Atomic ProofCardSchema"| Memory
+    MorningDrop["MorningDropWorker (--mode morning-drop)"] -->|"TZ Window + Redis Idempotency"| Matcher["StartupMatchingService"]
+    Matcher -->|"Layer 1 + Layer 2"| QueryGen["SynthesizedQueryGenerator"]
+    QueryGen -->|"3-5 Narrow Queries"| Discovery
+    Feeds["YC / Product Hunt / Funding Feeds"] --> Discovery
+    Discovery -->|"summary_embedding + upsert"| Repos
+    Matcher -->|"1-30 / 31-200 / 200+ Role Router"| Waterfall["ContactWaterfallService"]
+    Waterfall -->|"Bytemine/Prospeo/Apollo/Hunter + Career Page + Verifier"| Repos
+    Matcher -->|"14-Day Saturation Cap + 7-Day Retry + Cosine Rank"| Repos
     API --> Memory
     API --> Repos
     Memory -->|"AsyncPostgresSaver + AsyncPostgresStore"| PG[("PostgreSQL 16 + pgvector")]
@@ -108,6 +118,13 @@ flowchart LR
 - **Strict Tenant Runtime Context (`agents/context.py`):** `extract_tenant_context(config)` extracts and validates UUID `(user_id, workspace_id)` strictly from `RunnableConfig["configurable"]`, rejecting missing or spoofed contexts with `TenantAccessError`.
 - **4 Secure Tools (`agents/tools.py`):** `query_applications` (Layer 3 SQL + optional `pgvector`/lexical topic search), `ingest_user_link` (Part 4 crawler/distiller + `active_links` sync), `update_profile_tool` (Layer 1 overwrite-in-place + `user_rules` slot upserts with 1-line confirmation echoes), and `search_memory_tool` (LangMem `create_search_memory_tool` over Layer 2 Proof Cards + `prune_proof_id` deletion).
 - **LangMem Profile Sync & Graph (`agents/profile_manager.py`, `agents/conversational.py`):** `LangMemProfileSync` configures `langmem.create_memory_manager(..., schemas=[UserProfileSchema], enable_inserts=False, enable_updates=True)` while `ConversationalMemoryAgent` (`agent -> tools -> finalize` LangGraph `StateGraph`) guarantees 1-line confirmation echoes, compact canonical system prompts with zero stale-rule bloat, and seamless `DebounceWorker` wiring (`workers/__main__.py`).
+
+### 3.5 Shared Startup Discovery, Contact Waterfall & Anti-Saturation Engine (Part 6)
+- **Domain Contracts (`domain/discovery.py`):** SSRF-guarded `normalize_startup_domain()` & `normalize_startup_website()`, `infer_employee_band()`, `route_target_roles()` (`1-30` → Founder/CTO; `31-200` → Hiring Manager/Head of Growth; `200+` → Team Lead/Champion), `score_role_fit()`, `matches_hard_exclusions()`, `cosine_similarity()`, and timezone window helpers (`is_within_morning_drop_window()`, `local_day_start_utc()`).
+- **Dual-Mode Synthesized Query Generator (`services/query_generator.py`):** `SynthesizedQueryGenerator` reads Layer 1 `UserProfileSchema` + Layer 2 `ProofCardSchema`s to synthesize 3–5 narrow startup discovery queries tailored to `JOB_HUNT` or `PRODUCT_MARKETING` (with deterministic fallback when LLM is unconfigured).
+- **Shared Discovery Connectors & Exa Webhook (`services/discovery_connectors.py`, `api/webhooks/exa.py`):** `ExaSearchConnector`, `YCDirectoryIngestor`, `ProductHuntIngestor`, `FundingFeedIngestor`, and `POST /api/v1/webhooks/exa/monitors` (HMAC-SHA256 verified) populate `shared_startups` centrally via `SharedDiscoveryService` with `summary_embedding`.
+- **Verified-Only Contact Waterfall (`services/contact_waterfall.py`):** `ContactWaterfallService` checks `shared_contacts` cache first, runs `BytemineProvider` → `ProspeoProvider` → `ApolloProvider` → `HunterProvider` → `CareerPageContactScraper` (`company_email` fallback), enforces non-bounced `VERIFIED` status + mandatory `email_source` URL via `EmailVerifier`, and assigns 7-day `retry_until` for unresolved startups.
+- **Anti-Saturation Matcher & Morning Drop Worker (`services/matching.py`, `workers/morning_drop_worker.py`):** `StartupMatchingService` ranks shared startups against user Layer 2 Proof-Card embeddings via cosine similarity, enforces the 14-day `founder_saturation_cap` (`FounderSaturationLog`, default max 3 users) with secondary co-founder routing, promotes/expires 7-day `RETRYING_CONTACT` leads, and runs via `MorningDropWorker` (`python -m app.workers --mode morning-drop` / `make run-morning-drop`) respecting user timezone and `daily_cap`.
 
 ---
 
