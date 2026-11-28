@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
     proof_distiller_model: str = "gpt-4o-mini"
+    agent_model: str = "gpt-4o-mini"
+    embedding_model: str = "text-embedding-3-small"
+    agent_max_history_messages: int = Field(default=30, ge=4, le=200)
     anthropic_api_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
 

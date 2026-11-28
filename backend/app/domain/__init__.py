@@ -1,5 +1,15 @@
 """Pure domain models, invariants, and state machine contracts."""
 
+from app.domain.agent import (
+    AgentTurnResult,
+    ApplicationRecordSummary,
+    OnboardingAssessment,
+    OnboardingField,
+    ProfilePatch,
+    RuleUpdateEcho,
+    assess_onboarding_completeness,
+    format_overwrite_confirmation,
+)
 from app.domain.channels import (
     AttachmentType,
     CardActionButton,
@@ -46,6 +56,8 @@ from app.domain.memory import (
 )
 
 __all__ = [
+    "AgentTurnResult",
+    "ApplicationRecordSummary",
     "AttachmentType",
     "CardActionButton",
     "ChannelType",
@@ -65,19 +77,25 @@ __all__ = [
     "MergedTurn",
     "NormalizedInboundEvent",
     "OAuthProvider",
+    "OnboardingAssessment",
+    "OnboardingField",
     "OutboundCard",
     "OutboundReceipt",
     "PlanTier",
+    "ProfilePatch",
     "ProofCardSchema",
     "ProofCategory",
     "RecrawlSummary",
     "RuleCategory",
+    "RuleUpdateEcho",
     "UserProfileSchema",
     "VerificationStatus",
     "WorkspaceMode",
+    "assess_onboarding_completeness",
     "classify_source_url",
     "deterministic_proof_id",
     "extract_urls",
+    "format_overwrite_confirmation",
     "highlight_text_spans",
     "is_linkedin_url",
     "normalize_source_url",

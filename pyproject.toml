@@ -13,6 +13,8 @@ dependencies = [
     "cryptography>=44.0.0",
     "fastapi>=0.115.0",
     "httpx>=0.28.0",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.3.0",
     "langgraph>=0.2.60",
     "langgraph-checkpoint-postgres>=2.0.0",
     "langmem>=0.0.12",
@@ -79,6 +81,10 @@ disallow_untyped_defs = true
 init_forbid_extra = true
 init_typed = true
 warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+module = ["langmem", "langmem.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

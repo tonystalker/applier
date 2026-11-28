@@ -13,17 +13,21 @@ from redis.asyncio import Redis
 from app.adapters.registry import AdapterRegistry
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
+from app.agents.conversational import ConversationalMemoryAgent
+from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import get_settings
 from app.core.crypto import TokenCipher
-from app.core.logging import configure_logging
+from app.core.logging import configure_logging, get_logger
 from app.db.repositories import WorkspaceRepository
 from app.db.session import DatabaseManager
 from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.channel_identity import RedisChannelIdentityStore
-from app.services.debouncer import RedisDebounceBuffer
+from app.services.debouncer import RedisDebounceBuffer, TurnHandler
 from app.workers.debounce_worker import DebounceWorker
 from app.workers.recrawl_worker import WeeklyRecrawlWorker
+
+logger = get_logger(__name__)
 
 
 def _install_signal_handlers(stop_event: asyncio.Event) -> None:
@@ -55,9 +59,45 @@ async def _run_debounce_worker() -> None:
         redis_client,
         window_seconds=settings.debounce_window_seconds,
     )
+
+    db: DatabaseManager | None = None
+    persistence: LangGraphPersistenceManager | None = None
+    turn_handler: TurnHandler | None = None
+
+    has_openai_key = bool(
+        settings.openai_api_key and settings.openai_api_key.get_secret_value().strip()
+    )
+    if has_openai_key:
+        db = DatabaseManager.from_settings(settings)
+        persistence = LangGraphPersistenceManager.from_settings(settings)
+        await persistence.open(setup_tables=True)
+        if persistence.store is None or persistence.checkpointer is None:
+            raise RuntimeError("LangGraph Postgres persistence failed to initialize.")
+        memory_store = TenantMemoryStore(persistence.store)
+        pipeline = LinkIngestionPipeline.from_settings(
+            settings,
+            memory_store=memory_store,
+            http_client=http_client,
+        )
+        agent = ConversationalMemoryAgent.from_settings(
+            settings,
+            raw_store=persistence.store,
+            session_provider=AsyncSessionProvider(session_factory=db.session_factory),
+            checkpointer=persistence.checkpointer,
+            link_pipeline=pipeline,
+            http_client=http_client,
+        )
+        turn_handler = agent.handle_turn
+    else:
+        logger.warning(
+            "debounce_worker_using_default_handler",
+            reason="OPENAI_API_KEY is not configured",
+        )
+
     worker = DebounceWorker(
         debouncer=debouncer,
         adapters=adapters,
+        turn_handler=turn_handler,
         identity_store=identity_store,
     )
 
@@ -69,6 +109,10 @@ async def _run_debounce_worker() -> None:
     finally:
         await http_client.aclose()
         await redis_client.aclose()
+        if persistence is not None:
+            await persistence.close()
+        if db is not None:
+            await db.dispose()
 
 
 async def _run_recrawl_worker() -> None:

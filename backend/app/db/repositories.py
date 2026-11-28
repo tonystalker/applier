@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,6 +11,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.crypto import TokenCipher
 from app.db.models import (
@@ -23,6 +26,7 @@ from app.db.models import (
     UserRule,
     Workspace,
 )
+from app.domain.agent import ApplicationRecordSummary
 from app.domain.enums import (
     EmailThreadStatus,
     EmployeeBand,
@@ -111,6 +115,19 @@ class WorkspaceRepository:
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1]) for row in rows]
 
+    async def get_default_workspace(self, user_id: uuid.UUID) -> Workspace:
+        """Return the user's default workspace (or earliest workspace), enforcing ownership."""
+        stmt = (
+            select(Workspace)
+            .where(Workspace.user_id == user_id)
+            .order_by(Workspace.is_default.desc(), Workspace.created_at.asc())
+            .limit(1)
+        )
+        workspace = await self._session.scalar(stmt)
+        if workspace is None:
+            raise TenantAccessError("No workspace found for authenticated user.")
+        return workspace
+
     async def update_workspace_mode(
         self,
         user_id: uuid.UUID,
@@ -120,6 +137,26 @@ class WorkspaceRepository:
         """Switch workspace between JOB_HUNT and PRODUCT_MARKETING safely."""
         workspace = await self.get_workspace(user_id, workspace_id)
         workspace.mode = mode.value
+        await self._session.flush()
+        return workspace
+
+    async def update_workspace_settings(
+        self,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        mode: WorkspaceMode | None = None,
+        daily_cap: int | None = None,
+        timezone: str | None = None,
+    ) -> Workspace:
+        """Update workspace mode, daily_cap, or timezone strictly for the owning user."""
+        workspace = await self.get_workspace(user_id, workspace_id)
+        if mode is not None:
+            workspace.mode = mode.value
+        if daily_cap is not None:
+            workspace.daily_cap = daily_cap
+        if timezone is not None:
+            workspace.timezone = timezone
         await self._session.flush()
         return workspace
 
@@ -592,3 +629,156 @@ class ApplicationLedgerRepository:
         stmt = stmt.order_by(EmailThread.created_at.desc()).limit(limit)
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1]) for row in rows]
+
+    @staticmethod
+    def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+        if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+            return 0.0
+        dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
+        norm_a = math.sqrt(sum(a * a for a in vec_a))
+        norm_b = math.sqrt(sum(b * b for b in vec_b))
+        if norm_a == 0.0 or norm_b == 0.0:
+            return 0.0
+        return dot / (norm_a * norm_b)
+
+    @staticmethod
+    def _lexical_topic_score(
+        query: str,
+        *,
+        thread: EmailThread,
+        startup: SharedStartup,
+        latest_body: str | None,
+    ) -> float:
+        cleaned = query.strip().lower()
+        if not cleaned:
+            return 0.0
+        haystack = " ".join(
+            part
+            for part in (
+                startup.company_name,
+                startup.domain,
+                startup.description or "",
+                startup.funding_summary or "",
+                startup.funding_stage or "",
+                thread.subject,
+                latest_body or "",
+                " ".join(thread.proof_points_used),
+            )
+            if part
+        ).lower()
+        if cleaned in haystack:
+            return 1.0
+        tokens = [tok for tok in re.findall(r"[a-z0-9]{2,}", cleaned)]
+        if not tokens:
+            return 0.0
+        hits = sum(1 for tok in tokens if tok in haystack)
+        return hits / len(tokens)
+
+    async def query_applications_detailed(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        company: str | None = None,
+        status: EmailThreadStatus | None = None,
+        days_back: int | None = None,
+        topic_query: str | None = None,
+        topic_embedding: list[float] | None = None,
+        limit: int = 20,
+    ) -> list[ApplicationRecordSummary]:
+        """Query Layer 3 applications with SQL filters plus optional pgvector/lexical ranking."""
+        bounded_limit = max(1, min(limit, 100))
+        stmt = (
+            select(EmailThread, SharedStartup)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .options(selectinload(EmailThread.sent_emails))
+            .where(
+                EmailThread.user_id == user_id,
+                EmailThread.workspace_id == workspace_id,
+            )
+        )
+        if company:
+            pattern = f"%{company.strip().lower()}%"
+            stmt = stmt.where(func.lower(SharedStartup.company_name).like(pattern))
+        if status is not None:
+            stmt = stmt.where(EmailThread.status == status.value)
+        if days_back is not None:
+            cutoff = datetime.now(UTC) - timedelta(days=days_back)
+            stmt = stmt.where(EmailThread.created_at >= cutoff)
+
+        bind = self._session.get_bind()
+        is_postgres = bind is not None and bind.dialect.name == "postgresql"
+        if topic_embedding is not None and is_postgres:
+            stmt = stmt.order_by(
+                EmailThread.pitch_summary_embedding.is_(None).asc(),
+                EmailThread.pitch_summary_embedding.cosine_distance(topic_embedding).asc(),
+                EmailThread.created_at.desc(),
+            ).limit(bounded_limit)
+        else:
+            candidate_limit = (
+                max(bounded_limit * 5, 100)
+                if (topic_query and topic_query.strip()) or topic_embedding is not None
+                else bounded_limit
+            )
+            stmt = stmt.order_by(EmailThread.created_at.desc()).limit(candidate_limit)
+
+        rows = (await self._session.execute(stmt)).all()
+        has_topic_filter = bool(
+            (topic_query and topic_query.strip()) or topic_embedding is not None
+        )
+
+        scored: list[tuple[float, ApplicationRecordSummary]] = []
+        for thread, startup in rows:
+            ordered_sent = sorted(
+                thread.sent_emails,
+                key=lambda item: (item.sequence_step, item.sent_at),
+            )
+            latest_sent = ordered_sent[-1] if ordered_sent else None
+            latest_body = latest_sent.plain_body if latest_sent is not None else None
+            preview = (
+                latest_body[:240].strip() + ("..." if len(latest_body) > 240 else "")
+                if latest_body
+                else None
+            )
+
+            score: float | None = None
+            if has_topic_filter:
+                vec_score = (
+                    self._cosine_similarity(topic_embedding, list(thread.pitch_summary_embedding))
+                    if topic_embedding is not None and thread.pitch_summary_embedding is not None
+                    else 0.0
+                )
+                lex_score = (
+                    self._lexical_topic_score(
+                        topic_query,
+                        thread=thread,
+                        startup=startup,
+                        latest_body=latest_body,
+                    )
+                    if topic_query and topic_query.strip()
+                    else 0.0
+                )
+                score = round(max(vec_score, lex_score), 4)
+                if score <= 0.0:
+                    continue
+
+            summary = ApplicationRecordSummary(
+                thread_id=str(thread.id),
+                lead_id=str(thread.lead_id),
+                company_name=startup.company_name,
+                domain=startup.domain,
+                contact_email=thread.contact_email,
+                status=EmailThreadStatus(thread.status),
+                subject=thread.subject,
+                followup_step=thread.followup_step,
+                proof_points_used=list(thread.proof_points_used),
+                last_sent_at=latest_sent.sent_at if latest_sent is not None else None,
+                latest_body_preview=preview,
+                relevance_score=score,
+            )
+            scored.append((score if score is not None else 0.0, summary))
+
+        if has_topic_filter:
+            scored.sort(key=lambda item: item[0], reverse=True)
+
+        return [item[1] for item in scored[:bounded_limit]]
