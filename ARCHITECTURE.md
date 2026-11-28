@@ -58,12 +58,13 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–7)
+## 3. High-Level System Topology (Parts 1–8)
 
 ```mermaid
 flowchart LR
     Slack["Slack (Events / Block Kit / OAuth2)"] -->|"HMAC-SHA256"| API["FastAPI App (app.main)"]
     Telegram["Telegram (Updates / Inline Keyboards)"] -->|"Secret Token"| API
+    GoogleOAuth["Google OAuth2 (/api/v1/oauth/google/*)"] -->|"Encrypted Tokens"| API
     ExaMon["Exa Monitors Webhook"] -->|"X-Exa-Signature HMAC"| API
     API -->|"Verify & Resolve Tenant"| Identity["ChannelIdentityStore (Encrypted Bot Tokens)"]
     API -->|"BUTTON_ACTION (Immediate)"| Intake["MessageIntakeService"]
@@ -72,13 +73,21 @@ flowchart LR
     Intake -->|"First message ack"| Adapters["AdapterRegistry (Slack / Telegram)"]
     Intake -->|"HITL Button Resume"| Bridge["OutreachHITLChannelBridge"]
     Intake -->|"Audio (.ogg)"| STT["Groq Whisper Turbo"]
-    Intake -->|"PDF"| PDF["pypdf Extractor"]
+    Intake -->|"PDF + Resume Bytes"| PDF["pypdf Extractor + TenantMemoryStore"]
     Intake -->|"RPUSH + 4s Sliding ZSET"| Redis[("Redis 7 Alpine")]
     Worker["DebounceWorker (--mode debounce)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
     Worker -->|"MergedTurn"| Bridge
     Bridge -->|"General Chat"| Agent["ConversationalMemoryAgent (LangGraph)"]
     Bridge -->|"Command(resume=decision)"| HITL["OutreachHITLService (thread_id=lead_{id})"]
     HITL -->|"Micro-Audit + Top-2 Proofs + Playbook"| Drafter["ZeroSlopDrafterService"]
+    HITL -->|"ApprovedSendPayload"| SendQueue["JitteredSendQueueService (4-12m ZSET + Warmup)"]
+    SendQueue -->|"ZSET + Quota Reservations"| Redis
+    SendWorker["SendQueueWorker (--mode send-queue)"] -->|"Claim Due Jobs"| SendQueue
+    SendWorker -->|"RFC 2822 MIME + PDF"| Gmail["Gmail API v1 (messages.send)"]
+    SendWorker -->|"EmailThread + SentEmail"| Repos
+    FollowUpWorker["FollowUpWorker (--mode followup)"] -->|"Day +3/+7/+12 ACTIVE Threads"| FollowUp["FollowUpEngineService (Unused Proofs)"]
+    FollowUp -->|"followup_auto_send=True"| SendQueue
+    FollowUp -->|"followup_auto_send=False (HITL)"| Adapters
     Drafter -->|"Homepage / Changelog / Repo"| Crawler
     Drafter -->|"Layer 1/2/3"| Repos
     HITL -->|"OutboundCard (Plain Body + Highlights)"| Adapters
@@ -137,6 +146,12 @@ flowchart LR
 - **Domain Contracts (`domain/drafting.py`):** `HITLDecisionKind`, `HITLActionId` (compact <=64-byte Telegram callback IDs), `DEFAULT_EMAIL_PLAYBOOKS`, `MicroAuditHook`, `DraftLLMOutput`, `GeneratedDraft`, `ClassifiedFeedback`, `ApprovedSendPayload`, `HITLReviewOutcome`, `sanitize_plain_body()`, `strip_trailing_signoff()`, `apply_programmatic_signoff()`, `filter_highlighted_phrases()`, `contains_slop_phrase()`, and `build_draft_preview_card()`.
 - **Problem-First Micro-Audit & Typed Drafter (`services/micro_audit.py`, `services/drafter.py`, `db/repositories.py`):** `MicroAuditService` inspects startup homepages/changelogs/GitHub via `CrawlerRouter` using the budget `router_model`; `ZeroSlopDrafterService` checks Layer 3 Ledger (`has_existing_outreach()`) to block duplicates, retrieves top 2 Layer 2 Proof Cards + exact `source_url`, applies Layer 1 `writing_rules` + `EmailTypeRepository` playbooks using the strong `drafter_model`, strips accidental HTML/closing tags, and appends saved `sign_off` deterministically in Python.
 - **Durable LangGraph HITL Graph & Channel Bridge (`agents/outreach_hitl.py`, `services/hitl_router.py`):** `build_outreach_hitl_graph()` models `draft_node → review_interrupt_node → classify_feedback_node` with explicit conditional edges to `apply_one_off_edit_node`, `update_global_rule_node`, `switch_email_type_node`, `toggle_resume_node`, `dispatch_send_node`, and `skip_lead_node` (zero `while True` around `interrupt()`), keyed by `thread_id = f"lead_{lead_id}"`. `OutreachHITLChannelBridge` connects `SlackAdapter`/`TelegramAdapter` button taps (`MessageIntakeService.set_action_handler`) and voice/text replies (`DebounceWorker`), editing draft cards in-place while keeping `plain_body` free of HTML tags.
+
+### 3.7 Gmail OAuth2, Warm-Up Dispatcher & 3 / 4 / 5-Day Follow-Up Engine (Part 8)
+- **Domain Contracts (`domain/email_dispatch.py`):** `PLAN_DAILY_SEND_CAPS`, `WarmupStatus`, `QueuedEmailJob`, `EnqueueSendOutcome`, `GmailSendResult`, `FollowUpLLMOutput`, `GeneratedFollowUp`, `FollowUpActionId` (`fup_send`, `fup_skip`), `compute_warmup_day()`, `compute_warmup_status()`, `compute_jittered_send_time()`, `compute_next_followup_at()`, `format_reply_subject()`, `build_references_header()`, `build_rfc2822_message()`, and `build_followup_preview_card()`.
+- **Minimal-Scope Google OAuth2 & RFC 2822 Sender (`services/gmail_oauth.py`, `api/oauth_google.py`, `services/gmail_sender.py`):** `GET /api/v1/oauth/google/authorize`, `/callback`, and `POST /revoke` issue single-use Redis CSRF states (`GETDEL`), request minimal scopes (`gmail.send`, `gmail.readonly`) ready for CASA Tier 2 review, and store `TokenCipher`-encrypted tokens in `oauth_credentials`. `GmailAPIClient` auto-refreshes expired tokens, attaches optional workspace resume PDFs from `TenantMemoryStore` (`assets_namespace`), sends strict plain-text RFC 2822 MIME payloads, and reads back authoritative `Message-ID` headers.
+- **Warm-Up Rate Limiter & Jittered Queue (`services/send_queue.py`, `workers/send_queue_worker.py`):** `WarmupRateLimiter` enforces Day 1–3 (`3/day`), Day 4–7 (`7/day`), and Week 2+ (`min(plan_cap, workspace.daily_cap)`, blocking `FREE` tier at `0/day`) across both sent and queued-today reservations in workspace local timezone. `JitteredSendQueueService` randomizes send timestamps by 4–12 minutes in Redis (`send_queue:due` ZSET + atomic `WATCH`/`MULTI`/`EXEC` claiming) and `SendQueueWorker` (`--mode send-queue` / `make run-send-queue`) dispatches due jobs while recording `EmailThread` + `SentEmail` and scheduling Day +3 / +7 / +12 follow-ups.
+- **Just-in-Time 3 / 4 / 5-Day Follow-Up Engine (`services/followup_engine.py`, `workers/followup_worker.py`):** `FollowUpWorker` (`--mode followup` / `make run-followup`) scans `ACTIVE` threads due at Day +3, +7 (+4d), and +12 (+5d), pulls chronological `SentEmail` history and filters Layer 2 Proof Cards to unused proofs (`proof_id NOT IN proof_points_used[]`), generates a concise 2–3 line reply (`Subject: Re:`, `In-Reply-To`, `References`, programmatic `sign_off`), and routes through either `JitteredSendQueueService` (`followup_auto_send=True`) or Slack/Telegram HITL approval cards (`FollowUpApprovalHandler`).
 
 ---
 

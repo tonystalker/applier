@@ -444,3 +444,64 @@ uv run mypy backend/app
 # 2. Run all unit + integration tests (including Part 7 drafter, micro-audit & durable HITL loop)
 uv run pytest -v
 ```
+
+---
+
+## [Part 8] — Gmail OAuth2, Warm-Up Dispatcher & 3 / 4 / 5-Day Follow-Up Engine (2026-11-28)
+
+### 1. What Was Built
+- Extended application settings and environment documentation (`backend/app/core/config.py`, `.env.example`):
+  - Added `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GOOGLE_OAUTH_REVOKE_URL`, `GMAIL_API_BASE_URL`, `GMAIL_OAUTH_SCOPES` (`gmail.send`, `gmail.readonly`), `SEND_JITTER_MIN_SECONDS` (`240`), `SEND_JITTER_MAX_SECONDS` (`720`), `FOLLOWUP_STEP_1_DAYS` (`3`), `FOLLOWUP_STEP_2_DAYS` (`4`), `FOLLOWUP_STEP_3_DAYS` (`5`), `SEND_QUEUE_POLL_INTERVAL_SECONDS`, and `FOLLOWUP_POLL_INTERVAL_SECONDS`.
+- Created pure email dispatch, warm-up, MIME, and follow-up domain contracts (`backend/app/domain/email_dispatch.py`, exported in `backend/app/domain/__init__.py`):
+  - `PLAN_DAILY_SEND_CAPS`, `WarmupStatus`, `QueuedEmailJob`, `EnqueueSendOutcome`, `GmailSendResult`, `FollowUpLLMOutput`, `GeneratedFollowUp`, `FollowUpActionId` (`fup_send`, `fup_skip`), `SendQueueRunSummary`, `FollowUpRunSummary`, `ResumeAssetMetadata`.
+  - `compute_warmup_day()`, `compute_warmup_status()` (Day 1–3 `3/day`, Day 4–7 `7/day`, Week 2+ `min(plan_cap, workspace.daily_cap)`, `FREE` `0/day`), `compute_jittered_send_time()` (4–12 min), `compute_next_followup_at()` (+3d / +4d / +5d), `format_reply_subject()`, `build_references_header()`, `normalize_rfc_message_id()`, `build_rfc2822_message()`, and `build_followup_preview_card()`.
+- Extended Layer 1 profile & persistence (`backend/app/domain/memory.py`, `backend/app/domain/agent.py`, `backend/app/agents/profile_manager.py`, `backend/app/memory/store.py`, `backend/app/db/repositories.py`):
+  - Added `followup_auto_send: bool = False` to `UserProfileSchema` and `ProfilePatch`.
+  - Added tenant-scoped resume PDF storage (`save_resume_pdf()`, `get_resume_pdf()`, `get_resume_metadata()`, `delete_resume_pdf()`) in `TenantMemoryStore` and `MessageIntakeService.set_resume_handler()` (`backend/app/services/debouncer.py`).
+  - Added `OAuthCredentialRepository.get_active_credential()`, `update_access_token()`, `revoke_credential()`, `WorkspaceRepository.get_workspace_with_user()`, `ensure_warmup_started()`, and `ApplicationLedgerRepository.count_sent_emails_between()`, `list_due_followup_threads()`, `get_thread_with_history()`, `advance_thread_without_send()`, `mark_thread_completed()`.
+- Built Google OAuth2, RFC 2822 Gmail sender, warm-up jitter queue, and 3/4/5-day follow-up engine (`backend/app/services/`, `backend/app/api/`):
+  - `backend/app/services/gmail_oauth.py` & `backend/app/api/oauth_google.py` — `GoogleOAuthService`, `RedisGoogleOAuthStateStore`, `GET /api/v1/oauth/google/authorize`, `GET /api/v1/oauth/google/callback`, and `POST /api/v1/oauth/google/revoke`.
+  - `backend/app/services/gmail_sender.py` — `GmailAPIClient` with automatic encrypted token refresh, `invalid_grant` revocation, RFC 2822 MIME + optional PDF attachment dispatch, and authoritative `Message-ID` lookup.
+  - `backend/app/services/send_queue.py` — `WarmupRateLimiter` and `JitteredSendQueueService` wired into `OutreachHITLService` (`dispatch_send_node` pausing cleanly on `WarmupQuotaExceededError` / `GmailCredentialsMissingError`).
+  - `backend/app/services/followup_engine.py`, `backend/app/services/channel_identity.py`, `backend/app/services/hitl_router.py` — `FollowUpEngineService`, `FollowUpApprovalHandler`, and `PreferredChat` tracking.
+- Built background workers and wired FastAPI / CLI (`backend/app/workers/send_queue_worker.py`, `backend/app/workers/followup_worker.py`, `backend/app/workers/__main__.py`, `backend/app/main.py`, `Makefile`):
+  - `SendQueueWorker` (`--mode send-queue` / `make run-send-queue`) and `FollowUpWorker` (`--mode followup` / `make run-followup`).
+- Added unit and integration tests:
+  - `tests/unit/test_email_dispatch_domain.py`
+  - `tests/integration/test_gmail_oauth_and_sender.py`
+  - `tests/integration/test_warmup_queue_and_followup_engine.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** Users connect Gmail via `/api/v1/oauth/google/authorize` → `/callback`, storing `TokenCipher`-encrypted refresh/access tokens in `oauth_credentials`. When a user approves a draft in LangGraph HITL (`dispatch_send_node`), `JitteredSendQueueService` verifies Layer 3 non-duplication and `WarmupRateLimiter` daily quota, then pushes a `QueuedEmailJob` into Redis (`send_queue:due` ZSET) delayed by 4–12 minutes. `SendQueueWorker` atomically claims due jobs via `WATCH`/`MULTI`/`EXEC`, loads any attached resume PDF from `TenantMemoryStore`, dispatches via `GmailAPIClient`, initializes `workspace.warmup_started_at`, and records `EmailThread` + `SentEmail` with `next_followup_at = sent_at + 3 days`. `FollowUpWorker` scans `ACTIVE` threads due at Day +3, +7 (+4d), and +12 (+5d), drafts a 2–3 line follow-up grounded in an unused Layer 2 Proof Card, and either queues it directly (`followup_auto_send=True`) or pushes a Slack/Telegram HITL card (`fup_send`/`fup_skip`).
+- **LLD:**
+  - `build_rfc2822_message()` uses `email.message.EmailMessage(policy=email.policy.SMTP)` with CR/LF header sanitization, `sanitize_plain_body()` HTML/Markdown stripping, `In-Reply-To`, `References`, and `application/pdf` attachments.
+  - `WarmupRateLimiter` reserves daily quota under `send_queue:quota_lock:{workspace_id}` by summing SQL `SentEmail` rows for the workspace's local day plus active `send_queue:reserved:{workspace_id}:{local_date}` jobs so burst approvals cannot exceed Day 1–3 (`3/day`) or Day 4–7 (`7/day`) limits.
+  - `JitteredSendQueueService.dispatch_job()` re-checks `EmailThread.status == ACTIVE` before calling Gmail API so a founder reply or manual takeover during the 4–12 minute jitter window cancels the queued follow-up before send.
+- **Behind the Scenes:** Google OAuth omits `refresh_token` on re-consent unless revoked, so `/callback` falls back to preserving any existing encrypted `refresh_token` for `(user_id, GOOGLE_GMAIL, account_email)` before upserting. Follow-up step 3 sets `next_followup_at = None` while leaving `EmailThread.status = ACTIVE` so no Step 4 ever fires while Part 9's inbox watcher can still catch late replies.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: Just-in-Time Follow-Up Generation with Unused Layer 2 Proof Rotation vs. Pre-Generating Day 0 Sequences**
+  - **Rationale:** Pre-generating 3 follow-ups on Day 0 locks stale context, misses new Proof Cards ingested via weekly re-crawls, and wastes LLM tokens on threads where the founder replies before Day +3. Generating just-in-time at Day +3, +7, and +12 pulls full thread history plus `proof_id NOT IN proof_points_used[]`, ensuring every bump adds fresh, non-repetitive value.
+- **Decision B: Strict RFC 2822 `In-Reply-To` & `References` Headers + Gmail `threadId` + Authoritative `Message-ID` Lookup**
+  - **Rationale:** Passing only `threadId` without `Subject: Re:`, `In-Reply-To`, and ordered `References` causes some receiving mail servers and mobile clients to break conversation threading. Fetching Gmail's authoritative `Message-ID` header right after `messages.send` guarantees accurate reply chaining across Steps 1–3.
+- **Decision C: Warm-Up Ramps (`3/day` → `7/day` → Plan Cap), Minimal OAuth Scopes (`gmail.send`, `gmail.readonly`), & 4–12 Min Send Jitter**
+  - **Rationale:** Burst-sending 10+ cold emails within seconds from a fresh consumer Gmail inbox triggers Google's automated spam rate-limiters. Enforcing multi-day warm-up ramps, randomized 4–12 minute dispatch jitter, and minimal CASA Tier 2-ready scopes protects customer domain/inbox reputation while minimizing OAuth audit scope.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Pre-Generating All 3 Follow-Up Emails on Day 0 and Storing Static Templates**
+  - **Why Rejected:** Wastes frontier LLM spend on threads that receive replies early, cannot incorporate newly added Layer 2 Proof Cards, and often repeats Day 0 phrasing.
+- **Alternative B: Synchronous Immediate Gmail Dispatch Inside the HITL Approval Webhook**
+  - **Why Rejected:** Exposes user approvals to upstream Gmail HTTP timeouts inside Slack/Telegram webhook handlers, eliminates 4–12 minute jitter anti-spam protection, and causes identical-second batch blasts during morning reviews.
+- **Alternative C: Requesting Broad `mail.google.com` or `gmail.modify` Scopes in Part 8**
+  - **Why Rejected:** Over-privileged scopes increase Google CASA Tier 2 audit friction and user trust drop-off; `gmail.send` + `gmail.readonly` satisfies sending, `Message-ID` reading, and Part 9 `history.list`/`threads.get` with minimal privilege.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Lint, format check, and strict mypy
+uv run ruff format --check backend tests
+uv run ruff check backend tests
+uv run mypy backend/app
+
+# 2. Run all unit + integration tests (including Part 8 OAuth2, MIME, warm-up jitter & follow-ups)
+uv run pytest -v
+```
