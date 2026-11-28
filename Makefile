@@ -1,4 +1,4 @@
-.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker gen-key
+.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl gen-key
 
 help:
 	@echo "Available commands:"
@@ -12,6 +12,8 @@ help:
 	@echo "  make down        Stop local infrastructure containers"
 	@echo "  make logs        Tail infrastructure container logs"
 	@echo "  make run-api     Start FastAPI dev server with reload"
+	@echo "  make run-worker  Start 4s debounce worker"
+	@echo "  make run-recrawl Start weekly link re-crawl worker"
 	@echo "  make gen-key     Generate a new Fernet encryption key"
 
 install:
@@ -49,7 +51,10 @@ run-api:
 	uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
 
 run-worker:
-	PYTHONPATH=backend uv run python -m app.workers
+	PYTHONPATH=backend uv run python -m app.workers --mode debounce
+
+run-recrawl:
+	PYTHONPATH=backend uv run python -m app.workers --mode recrawl
 
 gen-key:
 	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

@@ -58,6 +58,8 @@ class Settings(BaseSettings):
 
     # --- LLM Providers ---
     openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    proof_distiller_model: str = "gpt-4o-mini"
     anthropic_api_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
 
@@ -71,9 +73,16 @@ class Settings(BaseSettings):
 
     # --- Discovery & Link Enrichment ---
     exa_api_key: SecretStr | None = None
+    exa_base_url: str = "https://api.exa.ai"
     jina_api_key: SecretStr | None = None
+    jina_reader_base_url: str = "https://r.jina.ai"
     firecrawl_api_key: SecretStr | None = None
+    firecrawl_base_url: str = "https://api.firecrawl.dev"
+    crawl4ai_base_url: str | None = None
     github_token: SecretStr | None = None
+    github_api_base_url: str = "https://api.github.com"
+    recrawl_interval_days: int = Field(default=7, ge=1, le=90)
+    recrawl_poll_interval_seconds: float = Field(default=3600.0, ge=1.0, le=86400.0)
 
     # --- Google OAuth2 / Gmail / Calendar ---
     google_client_id: str | None = None

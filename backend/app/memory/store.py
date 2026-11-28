@@ -13,6 +13,7 @@ from langgraph.store.postgres.aio import AsyncPostgresStore
 from langgraph.store.postgres.base import PostgresIndexConfig
 
 from app.core.config import Settings
+from app.domain.crawler import InvalidSourceURLError, normalize_source_url
 from app.domain.memory import ProofCardSchema, UserProfileSchema
 
 _PROFILE_KEY = "canonical"
@@ -111,6 +112,53 @@ class TenantMemoryStore:
             return False
         await self._store.adelete(ns, proof_id)
         return True
+
+    @staticmethod
+    def _safe_normalize_url(url: str) -> str:
+        try:
+            return normalize_source_url(url)
+        except InvalidSourceURLError:
+            return url.strip().lower().rstrip("/")
+
+    async def replace_proof_cards_for_source(
+        self,
+        *,
+        user_id: str,
+        source_urls: set[str],
+        cards: list[ProofCardSchema],
+        prune_if_empty: bool = False,
+    ) -> tuple[list[ProofCardSchema], int]:
+        """Upsert new Proof Cards and prune stale cards for the same crawled source_urls."""
+        deduped_cards: list[ProofCardSchema] = []
+        seen_ids: set[str] = set()
+        for card in cards:
+            if card.proof_id in seen_ids:
+                continue
+            seen_ids.add(card.proof_id)
+            deduped_cards.append(card)
+
+        existing_cards = await self.list_proof_cards(user_id=user_id, limit=1000)
+
+        for card in deduped_cards:
+            await self.upsert_proof_card(user_id=user_id, card=card)
+
+        if not deduped_cards and not prune_if_empty:
+            return [], 0
+
+        normalized_targets = {self._safe_normalize_url(u) for u in source_urls if u and u.strip()}
+        for card in deduped_cards:
+            normalized_targets.add(self._safe_normalize_url(card.source_url))
+
+        pruned = 0
+        ns = proof_points_namespace(user_id)
+        for existing in existing_cards:
+            if existing.proof_id in seen_ids:
+                continue
+            if self._safe_normalize_url(existing.source_url) in normalized_targets:
+                await self._store.adelete(ns, existing.proof_id)
+                pruned += 1
+
+        return deduped_cards, pruned
 
 
 class LangGraphPersistenceManager:
