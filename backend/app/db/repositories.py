@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.core.crypto import TokenCipher
 from app.db.models import (
     EmailThread,
+    EmailType,
     FounderSaturationLog,
     Lead,
     OAuthCredential,
@@ -27,6 +28,8 @@ from app.db.models import (
     Workspace,
 )
 from app.domain.agent import ApplicationRecordSummary
+from app.domain.discovery import is_generic_company_email
+from app.domain.drafting import DEFAULT_EMAIL_PLAYBOOKS, resolve_default_playbook
 from app.domain.enums import (
     EmailThreadStatus,
     EmployeeBand,
@@ -37,6 +40,7 @@ from app.domain.enums import (
     VerificationStatus,
     WorkspaceMode,
 )
+from app.domain.memory import EmailTypeConfig
 
 
 class TenantAccessError(PermissionError):
@@ -333,6 +337,143 @@ class UserRuleRepository:
         if isinstance(result, CursorResult):
             return (result.rowcount or 0) > 0
         return False
+
+
+class EmailTypeRepository:
+    """Manages reusable custom outreach playbooks scoped by workspace plus system defaults."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def _assert_workspace_owner(
+        self, user_id: uuid.UUID, workspace_id: uuid.UUID
+    ) -> Workspace:
+        stmt = select(Workspace).where(
+            Workspace.id == workspace_id,
+            Workspace.user_id == user_id,
+        )
+        workspace = await self._session.scalar(stmt)
+        if workspace is None:
+            raise TenantAccessError("Workspace not found for authenticated user.")
+        return workspace
+
+    async def ensure_system_playbooks(self) -> list[EmailType]:
+        """Idempotently seed built-in system playbooks into email_types (workspace_id=NULL)."""
+        rows: list[EmailType] = []
+        for slug, cfg in DEFAULT_EMAIL_PLAYBOOKS.items():
+            stmt = select(EmailType).where(
+                EmailType.workspace_id.is_(None),
+                EmailType.slug == slug,
+            )
+            existing = await self._session.scalar(stmt)
+            payload = cfg.model_dump(mode="json")
+            if existing is not None:
+                rows.append(existing)
+                continue
+            row = EmailType(
+                workspace_id=None,
+                slug=cfg.slug,
+                name=cfg.name,
+                config_json=payload,
+                is_system=True,
+                is_active=True,
+            )
+            self._session.add(row)
+            rows.append(row)
+        await self._session.flush()
+        return rows
+
+    async def upsert_workspace_playbook(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        config: EmailTypeConfig,
+        is_active: bool = True,
+    ) -> EmailType:
+        """Create or update a workspace-specific custom playbook."""
+        await self._assert_workspace_owner(user_id, workspace_id)
+        stmt = select(EmailType).where(
+            EmailType.workspace_id == workspace_id,
+            EmailType.slug == config.slug,
+        )
+        existing = await self._session.scalar(stmt)
+        payload = config.model_dump(mode="json")
+        if existing is not None:
+            existing.name = config.name
+            existing.config_json = payload
+            existing.is_active = is_active
+            await self._session.flush()
+            return existing
+
+        row = EmailType(
+            workspace_id=workspace_id,
+            slug=config.slug,
+            name=config.name,
+            config_json=payload,
+            is_system=False,
+            is_active=is_active,
+        )
+        self._session.add(row)
+        await self._session.flush()
+        return row
+
+    async def get_playbook(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        slug: str,
+    ) -> EmailTypeConfig:
+        """Load workspace playbook by slug, falling back to system DB or built-in defaults."""
+        await self._assert_workspace_owner(user_id, workspace_id)
+        cleaned_slug = slug.strip().lower()
+        ws_stmt = select(EmailType).where(
+            EmailType.workspace_id == workspace_id,
+            EmailType.slug == cleaned_slug,
+            EmailType.is_active.is_(True),
+        )
+        row = await self._session.scalar(ws_stmt)
+        if row is None:
+            sys_stmt = select(EmailType).where(
+                EmailType.workspace_id.is_(None),
+                EmailType.slug == cleaned_slug,
+                EmailType.is_active.is_(True),
+            )
+            row = await self._session.scalar(sys_stmt)
+        if row is not None and isinstance(row.config_json, dict) and row.config_json:
+            return EmailTypeConfig.model_validate(row.config_json)
+        return resolve_default_playbook(cleaned_slug)
+
+    async def list_playbooks(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> list[EmailTypeConfig]:
+        """List all active playbooks available to a workspace (workspace overrides system)."""
+        await self._assert_workspace_owner(user_id, workspace_id)
+        merged: dict[str, EmailTypeConfig] = dict(DEFAULT_EMAIL_PLAYBOOKS)
+
+        sys_stmt = select(EmailType).where(
+            EmailType.workspace_id.is_(None),
+            EmailType.is_active.is_(True),
+        )
+        for row in (await self._session.scalars(sys_stmt)).all():
+            if isinstance(row.config_json, dict) and row.config_json:
+                cfg = EmailTypeConfig.model_validate(row.config_json)
+                merged[cfg.slug] = cfg
+
+        ws_stmt = select(EmailType).where(
+            EmailType.workspace_id == workspace_id,
+            EmailType.is_active.is_(True),
+        )
+        for row in (await self._session.scalars(ws_stmt)).all():
+            if isinstance(row.config_json, dict) and row.config_json:
+                cfg = EmailTypeConfig.model_validate(row.config_json)
+                merged[cfg.slug] = cfg
+
+        return list(merged.values())
 
 
 class SharedStartupRepository:
@@ -666,6 +807,116 @@ class ApplicationLedgerRepository:
             Lead.workspace_id == workspace_id,
         )
         return await self._session.scalar(stmt)
+
+    async def get_lead_with_context(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+    ) -> tuple[Lead, SharedStartup, SharedContact | None, SharedContact | None]:
+        """Load lead, startup, primary contact, and optional verified company fallback contact."""
+        stmt = (
+            select(Lead, SharedStartup)
+            .join(SharedStartup, Lead.startup_id == SharedStartup.id)
+            .options(selectinload(SharedStartup.contacts))
+            .where(
+                Lead.id == lead_id,
+                Lead.user_id == user_id,
+                Lead.workspace_id == workspace_id,
+            )
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            raise TenantAccessError("Lead not found for authenticated user/workspace.")
+
+        lead: Lead = row[0]
+        startup: SharedStartup = row[1]
+
+        primary_contact: SharedContact | None = None
+        company_contact: SharedContact | None = None
+
+        valid_contacts = [
+            c
+            for c in startup.contacts
+            if not c.is_bounced and c.verification_status == VerificationStatus.VERIFIED.value
+        ]
+        if lead.contact_id is not None:
+            for c in startup.contacts:
+                if c.id == lead.contact_id:
+                    primary_contact = c
+                    break
+        if primary_contact is None and valid_contacts:
+            non_generic = [
+                c for c in valid_contacts if not is_generic_company_email(c.contact_email)
+            ]
+            primary_contact = non_generic[0] if non_generic else valid_contacts[0]
+
+        for c in valid_contacts:
+            if primary_contact is not None and c.id == primary_contact.id:
+                continue
+            if is_generic_company_email(c.contact_email):
+                company_contact = c
+                break
+
+        return lead, startup, primary_contact, company_contact
+
+    async def has_existing_outreach(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        startup_id: uuid.UUID,
+        contact_email: str | None = None,
+    ) -> bool:
+        """Check Layer 3 Ledger to guarantee zero duplicate outreach to the same startup."""
+        thread_stmt = select(EmailThread.id).where(
+            EmailThread.user_id == user_id,
+            EmailThread.workspace_id == workspace_id,
+            EmailThread.startup_id == startup_id,
+        )
+        if await self._session.scalar(thread_stmt) is not None:
+            return True
+
+        sent_lead_stmt = select(Lead.id).where(
+            Lead.user_id == user_id,
+            Lead.workspace_id == workspace_id,
+            Lead.startup_id == startup_id,
+            Lead.status == LeadStatus.SENT.value,
+        )
+        if await self._session.scalar(sent_lead_stmt) is not None:
+            return True
+
+        if contact_email and contact_email.strip():
+            normalized_email = contact_email.strip().lower()
+            sent_email_stmt = select(SentEmail.id).where(
+                SentEmail.user_id == user_id,
+                SentEmail.workspace_id == workspace_id,
+                SentEmail.recipient_email == normalized_email,
+            )
+            if await self._session.scalar(sent_email_stmt) is not None:
+                return True
+
+        return False
+
+    async def update_lead_status(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        status: LeadStatus,
+        langgraph_thread_id: str | None = None,
+    ) -> Lead:
+        """Update Lead status (and optional thread ID) scoped strictly to tenant workspace."""
+        lead = await self.get_lead(user_id=user_id, workspace_id=workspace_id, lead_id=lead_id)
+        if lead is None:
+            raise TenantAccessError("Lead not found for authenticated user/workspace.")
+        lead.status = status.value
+        if langgraph_thread_id is not None:
+            lead.langgraph_thread_id = langgraph_thread_id
+        await self._session.flush()
+        return lead
 
     async def list_workspace_startup_ids(
         self,

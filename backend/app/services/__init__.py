@@ -23,7 +23,13 @@ from app.services.discovery_connectors import (
     parse_exa_monitor_payload,
     verify_exa_webhook_signature,
 )
+from app.services.drafter import (
+    DuplicateOutreachError,
+    MissingContactError,
+    ZeroSlopDrafterService,
+)
 from app.services.matching import StartupMatchingService
+from app.services.micro_audit import MicroAuditService
 from app.services.query_generator import SynthesizedQueryGenerator
 
 __all__ = [
@@ -33,11 +39,14 @@ __all__ = [
     "ContactEnrichmentProvider",
     "ContactWaterfallService",
     "DiscoveryConnectorError",
+    "DuplicateOutreachError",
     "EmailVerifier",
     "ExaSearchConnector",
     "FundingFeedIngestor",
     "HTTPEmailVerifier",
     "HunterProvider",
+    "MicroAuditService",
+    "MissingContactError",
     "ProductHuntIngestor",
     "ProspeoProvider",
     "SharedDiscoveryService",
@@ -46,6 +55,7 @@ __all__ = [
     "StartupMatchingService",
     "SynthesizedQueryGenerator",
     "YCDirectoryIngestor",
+    "ZeroSlopDrafterService",
     "parse_exa_monitor_payload",
     "verify_exa_webhook_signature",
 ]

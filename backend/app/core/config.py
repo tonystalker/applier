@@ -61,8 +61,12 @@ class Settings(BaseSettings):
     openai_base_url: str = "https://api.openai.com/v1"
     proof_distiller_model: str = "gpt-4o-mini"
     agent_model: str = "gpt-4o-mini"
+    drafter_model: str = "gpt-4o"
+    router_model: str = "gpt-4o-mini"
     embedding_model: str = "text-embedding-3-small"
     agent_max_history_messages: int = Field(default=30, ge=4, le=200)
+    micro_audit_max_pages: int = Field(default=3, ge=1, le=5)
+    micro_audit_timeout_seconds: float = Field(default=12.0, gt=0.5, le=60.0)
     anthropic_api_key: SecretStr | None = None
     google_api_key: SecretStr | None = None
 
