@@ -118,13 +118,13 @@ class MicroAuditService:
                 seen.add(norm)
                 candidates.append(norm)
 
+        _add(website_url)
         meta = raw_metadata if isinstance(raw_metadata, dict) else {}
-        for key in ("github_url", "changelog_url", "docs_url"):
+        for key in ("changelog_url", "docs_url", "github_url"):
             val = meta.get(key)
             if isinstance(val, str):
                 _add(val)
 
-        _add(website_url)
         if signal_url and "github.com" in signal_url.lower():
             _add(signal_url)
 
@@ -265,9 +265,11 @@ class MicroAuditService:
                     and not contains_slop_phrase(clean_hook)
                     and not contains_slop_phrase(clean_obs)
                 ):
-                    resolved_source = parsed.source_url.strip() or (
-                        docs[0].source_url if docs else website_url
-                    )
+                    fallback_source = docs[0].source_url if docs else website_url
+                    try:
+                        resolved_source = normalize_source_url(parsed.source_url.strip())
+                    except InvalidSourceURLError:
+                        resolved_source = fallback_source
                     return MicroAuditHook(
                         company_name=company_name,
                         source_url=resolved_source,

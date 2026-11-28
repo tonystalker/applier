@@ -165,7 +165,7 @@ class ZeroSlopDrafterService:
         semantic_order = {c.proof_id: idx for idx, c in enumerate(semantic_hits)}
         for card in by_id.values():
             lex = lexical_similarity(
-                [card.headline, *card.tags, card.concrete_details[:200]],
+                [card.headline, *card.tags, card.concrete_details[:500]],
                 query_text,
             )
             sem_bonus = 0.05 if card.proof_id in semantic_order else 0.0
@@ -459,14 +459,27 @@ class ZeroSlopDrafterService:
                     user_prompt=user_prompt,
                 )
                 candidate = DraftLLMOutput.model_validate(json.loads(_strip_code_fences(raw_json)))
-                if not contains_slop_phrase(candidate.plain_body):
-                    llm_output = candidate
-                else:
+                cand_subject = sanitize_plain_body(candidate.subject).replace("\n", " ").strip()
+                cand_body_only, _ = apply_programmatic_signoff(
+                    candidate.plain_body,
+                    resolved_sign_off,
+                )
+                slop_hits = contains_slop_phrase(cand_body_only) + contains_slop_phrase(
+                    cand_subject
+                )
+                if slop_hits:
                     logger.warning(
                         "drafter_slop_detected_falling_back",
                         lead_id=lead_id_str,
-                        slop=contains_slop_phrase(candidate.plain_body),
+                        slop=slop_hits,
                     )
+                elif len(cand_body_only) < 5 or len(cand_subject) < 3:
+                    logger.warning(
+                        "drafter_empty_after_sanitize_falling_back",
+                        lead_id=lead_id_str,
+                    )
+                else:
+                    llm_output = candidate
             except (ValueError, ValidationError, Exception) as exc:
                 logger.warning(
                     "drafter_llm_fallback",

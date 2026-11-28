@@ -455,18 +455,26 @@ class EmailTypeRepository:
         await self._assert_workspace_owner(user_id, workspace_id)
         merged: dict[str, EmailTypeConfig] = dict(DEFAULT_EMAIL_PLAYBOOKS)
 
-        sys_stmt = select(EmailType).where(
-            EmailType.workspace_id.is_(None),
-            EmailType.is_active.is_(True),
+        sys_stmt = (
+            select(EmailType)
+            .where(
+                EmailType.workspace_id.is_(None),
+                EmailType.is_active.is_(True),
+            )
+            .order_by(EmailType.created_at.asc(), EmailType.slug.asc())
         )
         for row in (await self._session.scalars(sys_stmt)).all():
             if isinstance(row.config_json, dict) and row.config_json:
                 cfg = EmailTypeConfig.model_validate(row.config_json)
                 merged[cfg.slug] = cfg
 
-        ws_stmt = select(EmailType).where(
-            EmailType.workspace_id == workspace_id,
-            EmailType.is_active.is_(True),
+        ws_stmt = (
+            select(EmailType)
+            .where(
+                EmailType.workspace_id == workspace_id,
+                EmailType.is_active.is_(True),
+            )
+            .order_by(EmailType.created_at.asc(), EmailType.slug.asc())
         )
         for row in (await self._session.scalars(ws_stmt)).all():
             if isinstance(row.config_json, dict) and row.config_json:
@@ -842,7 +850,7 @@ class ApplicationLedgerRepository:
             if not c.is_bounced and c.verification_status == VerificationStatus.VERIFIED.value
         ]
         if lead.contact_id is not None:
-            for c in startup.contacts:
+            for c in valid_contacts:
                 if c.id == lead.contact_id:
                     primary_contact = c
                     break

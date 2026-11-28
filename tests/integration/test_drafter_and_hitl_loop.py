@@ -26,7 +26,11 @@ from app.adapters.registry import AdapterRegistry
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
 from app.agents.conversational import ConversationalMemoryAgent
-from app.agents.outreach_hitl import HITLFeedbackClassifier, OutreachHITLService
+from app.agents.outreach_hitl import (
+    HITLFeedbackClassifier,
+    OutreachHITLService,
+    ReviewSessionNotFoundError,
+)
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.crypto import TokenCipher, generate_fernet_key
 from app.db.base import Base
@@ -757,7 +761,12 @@ async def test_cross_tenant_isolation_and_channel_bridge_with_slack_telegram_and
         adapters.register(slack_adapter)
 
         conv_agent = ConversationalMemoryAgent(
-            model=_SimpleChatModel(responses=[AIMessage(content="You have emailed 0 startups.")]),
+            model=_SimpleChatModel(
+                responses=[
+                    AIMessage(content="You have emailed 0 startups."),
+                    AIMessage(content="No, you have not emailed AcmeDB yet."),
+                ]
+            ),
             raw_store=raw_store,
             session_provider=provider,
             checkpointer=checkpointer,
@@ -833,7 +842,40 @@ async def test_cross_tenant_isolation_and_channel_bridge_with_slack_telegram_and
         assert await worker.run_once() == 1
         assert "0 startups" in sent_tg_payloads[-1][1]["text"]
 
-        # 4. Voice/text approval ("send to company") routes to active HITL review
+        # 4. General conversational query ("did I email ...") also falls through to agent
+        await debouncer.push_event(
+            NormalizedInboundEvent(
+                event_id="msg_q2",
+                channel=ChannelType.TELEGRAM,
+                tenant_id=str(user_a.id),
+                workspace_id=str(ws_a.id),
+                external_user_id="999",
+                chat_id="999",
+                text="did I email AcmeDB yet?",
+            )
+        )
+        now_ms += 5000
+        assert await worker.run_once() == 1
+        assert "not emailed AcmeDB" in sent_tg_payloads[-1][1]["text"]
+
+        # 5. Malformed button action_value safely no-ops instead of crashing
+        bad_btn_outcome = await intake.ingest(
+            NormalizedInboundEvent(
+                event_id=f"act_{uuid.uuid4()}",
+                channel=ChannelType.TELEGRAM,
+                tenant_id=str(user_a.id),
+                workspace_id=str(ws_a.id),
+                external_user_id="999",
+                chat_id="999",
+                message_id="701",
+                kind=InboundEventKind.BUTTON_ACTION,
+                action_id=HITLActionId.SEND_FOUNDER.value,
+                action_value="not-a-uuid",
+            )
+        )
+        assert bad_btn_outcome.status == "action_handled"
+
+        # 6. Voice/text approval ("send to company") routes to active HITL review
         await debouncer.push_event(
             NormalizedInboundEvent(
                 event_id="msg_send_co",
@@ -851,3 +893,134 @@ async def test_cross_tenant_isolation_and_channel_bridge_with_slack_telegram_and
         assert dispatched[0].recipient_email == "careers@acmedb.dev"
         assert dispatched[0].target_kind == "company"
         assert await registry.get_active(str(user_a.id), "999") is None
+
+        # 7. Duplicate button click after terminal approval does not re-dispatch or re-edit
+        dup_btn = await intake.ingest(
+            NormalizedInboundEvent(
+                event_id=f"act_{uuid.uuid4()}",
+                channel=ChannelType.TELEGRAM,
+                tenant_id=str(user_a.id),
+                workspace_id=str(ws_a.id),
+                external_user_id="999",
+                chat_id="999",
+                message_id="701",
+                kind=InboundEventKind.BUTTON_ACTION,
+                action_id=HITLActionId.SEND_FOUNDER.value,
+                action_value=str(lead_a.id),
+            )
+        )
+        assert dup_btn.status == "action_handled"
+        assert len(dispatched) == 1
+
+
+@pytest.mark.asyncio
+async def test_hitl_resume_tenant_isolation_never_started_and_bounced_contact_fallback(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    raw_store = InMemoryStore()
+    checkpointer = MemorySaver()
+    seeded = await _seed_tenant_and_lead(session_factory, raw_store, with_company_email=True)
+    provider: AsyncSessionProvider = seeded["provider"]
+    memory: TenantMemoryStore = seeded["memory"]
+    user_a = seeded["user"]
+    ws_a = seeded["workspace"]
+    founder = seeded["founder"]
+    lead_a = seeded["lead"]
+
+    async with provider.acquire() as session:
+        user_b, ws_b = await WorkspaceRepository(session).create_user_with_default_workspace(
+            email="eve@example.com",
+            full_name="Eve",
+        )
+
+    # LLM returns empty-after-sanitization HTML body -> must fall back instead of ValidationError
+    bad_llm = _RecordingJSONClient(
+        lambda _s, _u, _i: json.dumps(
+            {
+                "subject": "Congrats on your launch!",
+                "plain_body": "<p>Hi</p>\n\nBest,\nAlice",
+                "highlighted_phrases": [],
+                "proof_ids_used": [],
+            }
+        )
+    )
+    drafter = ZeroSlopDrafterService(
+        session_provider=provider,
+        memory_store=memory,
+        micro_audit=MicroAuditService(crawler=_FakeCrawler({}), llm_client=None),  # type: ignore[arg-type]
+        llm_client=bad_llm,
+    )
+    dispatched: list[ApprovedSendPayload] = []
+
+    async def _on_send(payload: ApprovedSendPayload) -> None:
+        dispatched.append(payload)
+
+    hitl = OutreachHITLService(
+        drafter=drafter,
+        raw_store=raw_store,
+        session_provider=provider,
+        checkpointer=checkpointer,
+        send_dispatcher=_on_send,
+    )
+
+    # 1. Resuming a never-started lead raises ReviewSessionNotFoundError (not KeyError)
+    with pytest.raises(ReviewSessionNotFoundError):
+        await hitl.resume_review(
+            user_id=user_a.id,
+            workspace_id=ws_a.id,
+            lead_id=uuid.uuid4(),
+            decision="send it",
+        )
+
+    # 2. If lead.contact_id becomes bounced, get_lead_with_context falls back to valid contact
+    async with provider.acquire() as session:
+        await SharedStartupRepository(session).mark_contact_bounced(founder.contact_email)
+
+    outcome = await hitl.start_review(
+        user_id=user_a.id,
+        workspace_id=ws_a.id,
+        lead_id=lead_a.id,
+        channel=ChannelType.SLACK,
+        chat_id="C_ALICE",
+    )
+    assert outcome.draft is not None
+    assert outcome.draft.recipient_email == "careers@acmedb.dev"
+    assert "Congrats on your launch" not in outcome.draft.subject
+
+    # 3. Cross-tenant resume_review & set_preview_message_id MUST raise TenantAccessError
+    with pytest.raises(TenantAccessError):
+        await hitl.set_preview_message_id(
+            user_id=user_b.id,
+            workspace_id=ws_b.id,
+            lead_id=lead_a.id,
+            message_id="999",
+        )
+    with pytest.raises(TenantAccessError):
+        await hitl.resume_review(
+            user_id=user_b.id,
+            workspace_id=ws_b.id,
+            lead_id=lead_a.id,
+            decision="send it",
+        )
+    assert len(dispatched) == 0
+
+    # 4. Legitimate tenant sends once; subsequent resume_review is idempotent & does not re-dispatch
+    approved = await hitl.resume_review(
+        user_id=user_a.id,
+        workspace_id=ws_a.id,
+        lead_id=lead_a.id,
+        decision="send it",
+    )
+    assert approved.status == "APPROVED_FOR_SEND"
+    assert approved.already_terminal is False
+    assert len(dispatched) == 1
+
+    re_resumed = await hitl.resume_review(
+        user_id=user_a.id,
+        workspace_id=ws_a.id,
+        lead_id=lead_a.id,
+        decision="skip",
+    )
+    assert re_resumed.status == "APPROVED_FOR_SEND"
+    assert re_resumed.already_terminal is True
+    assert len(dispatched) == 1

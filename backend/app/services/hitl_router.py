@@ -10,10 +10,10 @@ from redis.asyncio import Redis
 
 from app.adapters.registry import AdapterRegistry
 from app.agents.conversational import ConversationalMemoryAgent
-from app.agents.outreach_hitl import OutreachHITLService
+from app.agents.outreach_hitl import OutreachHITLService, ReviewSessionNotFoundError
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.logging import get_logger
-from app.db.repositories import WorkspaceRepository
+from app.db.repositories import TenantAccessError, WorkspaceRepository
 from app.domain.channels import (
     ChannelType,
     MergedTurn,
@@ -35,9 +35,18 @@ _GENERAL_CHAT_PREFIXES = (
     "when ",
     "where ",
     "how many",
+    "how about",
+    "how's my",
+    "hows my",
+    "did i ",
+    "have i ",
     "show my",
     "list my",
     "check my",
+    "search my",
+    "find my",
+    "tell me",
+    "status of",
 )
 
 
@@ -299,29 +308,54 @@ class OutreachHITLChannelBridge:
             lead_id = pointer.lead_id
             ws_id = pointer.workspace_id
         else:
+            try:
+                uuid.UUID(lead_id)
+            except ValueError:
+                logger.warning(
+                    "hitl_button_invalid_lead_id",
+                    tenant_id=event.tenant_id,
+                    action_id=action_id,
+                )
+                return None
             ws_id = await self._resolve_workspace_id(
                 user_id=event.tenant_id,
                 workspace_id=event.workspace_id,
             )
 
-        if event.message_id:
-            await self._hitl.set_preview_message_id(
+        try:
+            if event.message_id:
+                await self._hitl.set_preview_message_id(
+                    user_id=event.tenant_id,
+                    workspace_id=ws_id,
+                    lead_id=lead_id,
+                    message_id=event.message_id,
+                )
+
+            outcome = await self._hitl.resume_review(
                 user_id=event.tenant_id,
                 workspace_id=ws_id,
                 lead_id=lead_id,
-                message_id=event.message_id,
+                decision={
+                    "kind": "button",
+                    "action_id": action_id,
+                    "action_value": raw_value,
+                },
             )
+        except (ReviewSessionNotFoundError, TenantAccessError) as exc:
+            logger.warning(
+                "hitl_button_session_rejected",
+                tenant_id=event.tenant_id,
+                lead_id=lead_id,
+                error_type=type(exc).__name__,
+            )
+            return None
 
-        outcome = await self._hitl.resume_review(
-            user_id=event.tenant_id,
-            workspace_id=ws_id,
-            lead_id=lead_id,
-            decision={
-                "kind": "button",
-                "action_id": action_id,
-                "action_value": raw_value,
-            },
-        )
+        if outcome.already_terminal:
+            await self._registry.clear_active(
+                event.tenant_id, event.chat_id, lead_id=outcome.lead_id
+            )
+            return None
+
         return await self._finalize_outcome_card(
             outcome=outcome,
             tenant_id=event.tenant_id,
@@ -337,29 +371,48 @@ class OutreachHITLChannelBridge:
         """Route debounced voice/text turns either to active HITL review or conversational brain."""
         pointer = await self._registry.get_active(turn.tenant_id, turn.chat_id)
         if _should_route_turn_to_hitl(turn, pointer) and pointer is not None:
-            if pointer.message_id:
-                await self._hitl.set_preview_message_id(
+            try:
+                if pointer.message_id:
+                    await self._hitl.set_preview_message_id(
+                        user_id=turn.tenant_id,
+                        workspace_id=pointer.workspace_id,
+                        lead_id=pointer.lead_id,
+                        message_id=pointer.message_id,
+                    )
+                outcome = await self._hitl.resume_review(
                     user_id=turn.tenant_id,
                     workspace_id=pointer.workspace_id,
                     lead_id=pointer.lead_id,
-                    message_id=pointer.message_id,
+                    decision=turn.combined_text,
                 )
-            outcome = await self._hitl.resume_review(
-                user_id=turn.tenant_id,
-                workspace_id=pointer.workspace_id,
-                lead_id=pointer.lead_id,
-                decision=turn.combined_text,
-            )
-            return await self._finalize_outcome_card(
-                outcome=outcome,
-                tenant_id=turn.tenant_id,
-                workspace_id=pointer.workspace_id,
-                channel=turn.channel,
-                chat_id=turn.chat_id,
-                thread_id=turn.thread_id,
-                external_team_id=turn.external_team_id,
-                target_message_id=pointer.message_id,
-            )
+            except (ReviewSessionNotFoundError, TenantAccessError) as exc:
+                logger.warning(
+                    "hitl_turn_stale_pointer_cleared",
+                    tenant_id=turn.tenant_id,
+                    lead_id=pointer.lead_id,
+                    error_type=type(exc).__name__,
+                )
+                await self._registry.clear_active(
+                    turn.tenant_id, turn.chat_id, lead_id=pointer.lead_id
+                )
+                outcome = None
+
+            if outcome is not None:
+                if outcome.already_terminal:
+                    await self._registry.clear_active(
+                        turn.tenant_id, turn.chat_id, lead_id=outcome.lead_id
+                    )
+                else:
+                    return await self._finalize_outcome_card(
+                        outcome=outcome,
+                        tenant_id=turn.tenant_id,
+                        workspace_id=pointer.workspace_id,
+                        channel=turn.channel,
+                        chat_id=turn.chat_id,
+                        thread_id=turn.thread_id,
+                        external_team_id=turn.external_team_id,
+                        target_message_id=pointer.message_id,
+                    )
 
         if self._conversational is not None:
             return await self._conversational.handle_turn(turn)

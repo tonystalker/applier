@@ -19,6 +19,9 @@ from app.domain.memory import EmailTypeConfig
 
 _HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _HTML_P_CLOSE_RE = re.compile(r"</p\s*>", re.IGNORECASE)
+_AUTOLINK_RE = re.compile(r"<(https?://[^>\s|]+)(?:\|([^>]*))?>")
+_MD_LINK_RE = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>()]+")
 _HTML_TAG_RE = re.compile(r"<[a-zA-Z!/][^>]*>")
 _MD_DOUBLE_STAR_RE = re.compile(r"\*\*(?!\s)([^\n*]+?)(?<!\s)\*\*")
 _MD_DOUBLE_UNDER_RE = re.compile(r"(?<!\w)__(?!\s)([^\n_]+?)(?<!\s)__(?!\w)")
@@ -29,6 +32,12 @@ _CLOSING_SALUTATION_RE = re.compile(
     r"^(?:best(?:\s+regards)?|warm(?:\s+regards|ly)?|kind\s+regards|"
     r"regards|thanks|thank\s+you|cheers|sincerely|talk\s+soon|"
     r"yours(?:\s+truly)?)[,!.]?\s*$",
+    re.IGNORECASE,
+)
+_INLINE_CLOSING_RE = re.compile(
+    r"^(?:best(?:\s+regards)?|warm(?:\s+regards|ly)?|kind\s+regards|"
+    r"regards|thanks|thank\s+you|cheers|sincerely|talk\s+soon|"
+    r"yours(?:\s+truly)?)\s*[,—-]\s*([A-Z][A-Za-z0-9._+\-\s]{1,40})$",
     re.IGNORECASE,
 )
 _DASH_SIGNOFF_RE = re.compile(r"^(?:--|—)\s*[A-Za-z0-9@._+\-\s]{1,50}$")
@@ -268,18 +277,60 @@ class HITLReviewOutcome(BaseModel):
     approved_send: ApprovedSendPayload | None = None
     confirmation_echoes: list[str] = Field(default_factory=list)
     last_intent: HITLDecisionKind | None = None
+    already_terminal: bool = False
+
+
+def _unwrap_autolinks(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        url = match.group(1)
+        label = (match.group(2) or "").strip()
+        if not label or label.rstrip("/") == url.rstrip("/"):
+            return url
+        return f"{label} ({url})"
+
+    return _AUTOLINK_RE.sub(_replace, text)
+
+
+def _unwrap_markdown_links(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        label = match.group(1).strip()
+        url = match.group(2).strip()
+        if not label or label.rstrip("/") == url.rstrip("/"):
+            return url
+        return f"{label} ({url})"
+
+    return _MD_LINK_RE.sub(_replace, text)
 
 
 def sanitize_plain_body(raw_body: str) -> str:
     """Strip accidental HTML tags and Markdown emphasis while preserving URLs and clean text."""
     text = raw_body.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _unwrap_autolinks(text)
     text = _HTML_BR_RE.sub("\n", text)
     text = _HTML_P_CLOSE_RE.sub("\n\n", text)
     text = _HTML_TAG_RE.sub("", text)
     text = html.unescape(text)
+    text = _unwrap_autolinks(text)
+    text = _HTML_BR_RE.sub("\n", text)
+    text = _HTML_P_CLOSE_RE.sub("\n\n", text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = _unwrap_markdown_links(text)
+
+    # Protect bare URLs so Markdown emphasis stripping never alters URLs like __init__.
+    saved_urls: list[str] = []
+
+    def _stash_url(match: re.Match[str]) -> str:
+        idx = len(saved_urls)
+        saved_urls.append(match.group(0))
+        return f"\x01URL{idx}\x01"
+
+    text = _URL_TOKEN_RE.sub(_stash_url, text)
     text = _MD_DOUBLE_STAR_RE.sub(r"\1", text)
     text = _MD_DOUBLE_UNDER_RE.sub(r"\1", text)
     text = _MD_SINGLE_STAR_RE.sub(r"\1", text)
+    for idx, url in enumerate(saved_urls):
+        text = text.replace(f"\x01URL{idx}\x01", url)
+
     text = _MULTI_NEWLINE_RE.sub("\n\n", text)
     lines = [line.rstrip() for line in text.split("\n")]
     return "\n".join(lines).strip()
@@ -291,16 +342,27 @@ def strip_trailing_signoff(body: str) -> str:
     if not lines:
         return ""
 
+    # Handle single-line trailing closings like "Best, Alice" on the final non-empty line.
+    last_non_empty_idx = len(lines) - 1
+    while last_non_empty_idx >= 0 and not lines[last_non_empty_idx].strip():
+        last_non_empty_idx -= 1
+    if last_non_empty_idx >= 0:
+        last_line = lines[last_non_empty_idx].strip()
+        if _INLINE_CLOSING_RE.match(last_line) and not any(
+            word in last_line.lower() for word in (" for ", " in advance")
+        ):
+            return "\n".join(lines[:last_non_empty_idx]).rstrip()
+
     # Look back across the final few lines for a standalone closing salutation.
-    search_floor = max(0, len(lines) - 4)
+    search_floor = max(0, len(lines) - 5)
     for idx in range(len(lines) - 1, search_floor - 1, -1):
         candidate = lines[idx].strip()
         if not candidate:
             continue
         if _CLOSING_SALUTATION_RE.match(candidate) or _DASH_SIGNOFF_RE.match(candidate):
             trailing = [line.strip() for line in lines[idx + 1 :] if line.strip()]
-            # Only treat as a sign-off if trailing lines are short name/handle lines (<= 2 lines).
-            if len(trailing) <= 2 and all(len(t) <= 60 for t in trailing):
+            # Only treat as a sign-off if trailing lines are short name/handle/URL lines (<= 3).
+            if len(trailing) <= 3 and all(len(t) <= 60 for t in trailing):
                 body_lines = lines[:idx]
                 return "\n".join(body_lines).rstrip()
     return "\n".join(lines).rstrip()
@@ -312,11 +374,15 @@ def apply_programmatic_signoff(raw_body: str, sign_off: str | None) -> tuple[str
     Returns ``(body_without_signoff, final_plain_body)``.
     """
     cleaned = sanitize_plain_body(raw_body)
+    clean_sign_off = sanitize_plain_body(sign_off) if sign_off and sign_off.strip() else ""
     body_only = strip_trailing_signoff(cleaned)
+    if clean_sign_off and body_only.endswith(clean_sign_off):
+        stripped = body_only[: -len(clean_sign_off)].rstrip()
+        if stripped:
+            body_only = stripped
     if not body_only:
         body_only = cleaned
 
-    clean_sign_off = sanitize_plain_body(sign_off) if sign_off and sign_off.strip() else ""
     final_body = f"{body_only}\n\n{clean_sign_off}" if clean_sign_off else body_only
     return body_only, final_body
 

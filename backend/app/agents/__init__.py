@@ -16,6 +16,7 @@ from app.agents.outreach_hitl import (
     HITLFeedbackClassifier,
     OutreachHITLService,
     OutreachHITLState,
+    ReviewSessionNotFoundError,
     SendDispatcher,
     build_outreach_hitl_graph,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "OutreachHITLState",
     "ProfilePersistenceService",
     "QueryApplicationsInput",
+    "ReviewSessionNotFoundError",
     "SearchMemoryInput",
     "SendDispatcher",
     "TenantRuntimeContext",

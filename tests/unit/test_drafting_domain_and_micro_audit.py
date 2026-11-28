@@ -65,6 +65,26 @@ def test_programmatic_signoff_prevents_double_signing_and_preserves_sentences() 
     no_closing = "Hi Maya,\n\nThanks for building open tooling in Go!"
     assert strip_trailing_signoff(no_closing) == no_closing
 
+    # Single-line closing ("Best, Alice") is stripped, and duplicate saved sign-off is avoided.
+    inline_closing = "Hi Maya,\n\nHappy to share benchmarks.\n\nBest, Alice"
+    body_inline, final_inline = apply_programmatic_signoff(inline_closing, "Best,\nAlice Chen")
+    assert body_inline == "Hi Maya,\n\nHappy to share benchmarks."
+    assert final_inline.endswith("Best,\nAlice Chen")
+
+
+def test_sanitize_plain_body_edge_cases_autolinks_md_links_escaped_html_and_dunder_urls() -> None:
+    raw = (
+        "Hi &lt;b&gt;Maya&lt;/b&gt;,\n\n"
+        "See [Bitcask Go](https://github.com/alice/__init__) and "
+        "<https://acmedb.dev/changelog?x=1&amp;y=2>."
+    )
+    cleaned = sanitize_plain_body(raw)
+    assert "<b>" not in cleaned
+    assert "</b>" not in cleaned
+    assert "[Bitcask Go]" not in cleaned
+    assert "https://github.com/alice/__init__" in cleaned
+    assert "https://acmedb.dev/changelog?x=1&y=2" in cleaned
+
 
 def test_filter_highlighted_phrases_matches_verbatim_and_drops_hallucinations() -> None:
     body = "Saw your Go storage engine post. Built Bitcask KV with 40% lower p99 latency."
@@ -251,6 +271,43 @@ async def test_micro_audit_extracts_concrete_hook_and_rejects_slop_fallback() ->
     assert hook3.is_fallback is True
     assert "Arrow Flight" in hook3.hook_sentence
 
+    # 4. Homepage website_url is preserved even when raw_metadata lists 3 extra URLs,
+    #    and invalid LLM source_url falls back to crawled source_url.
+    crawler_multi = _FakeCrawler(
+        {
+            "https://acmedb.dev": [
+                ExtractedDocument(
+                    source_url="https://acmedb.dev",
+                    requested_url="https://acmedb.dev",
+                    extractor_name="jina_reader",
+                    source_kind=LinkSourceKind.WEB_PAGE,
+                    title="AcmeDB",
+                    markdown_content="# AcmeDB\nZero-copy Arrow Flight ingestion over gRPC.",
+                )
+            ]
+        }
+    )
+    llm_bad_url = _StubJSONClient(
+        [
+            '{"source_url": "not-a-valid-url", '
+            '"observation": "Zero-copy Arrow Flight ingestion over gRPC", '
+            '"hook_sentence": "Noticed AcmeDB supports zero-copy Arrow Flight over gRPC.", '
+            '"evidence_excerpt": "Zero-copy Arrow Flight"}'
+        ]
+    )
+    svc_multi = MicroAuditService(crawler=crawler_multi, llm_client=llm_bad_url, max_pages=3)  # type: ignore[arg-type]
+    hook4 = await svc_multi.generate_hook(
+        company_name="AcmeDB",
+        website_url="https://acmedb.dev",
+        raw_metadata={
+            "github_url": "https://github.com/acmedb/core",
+            "changelog_url": "https://acmedb.dev/changelog",
+            "docs_url": "https://docs.acmedb.dev",
+        },
+    )
+    assert "https://acmedb.dev" in crawler_multi.calls
+    assert hook4.source_url == "https://acmedb.dev"
+
 
 @pytest.mark.asyncio
 async def test_hitl_feedback_classifier_handles_buttons_and_voice_text() -> None:
@@ -300,6 +357,20 @@ async def test_hitl_feedback_classifier_handles_buttons_and_voice_text() -> None
     assert rule_sign.intent == HITLDecisionKind.SAVE_GLOBAL_RULE
     assert rule_sign.rule_category == RuleCategory.SIGN_OFF
     assert rule_sign.rule_value == "Cheers, Bob"
+
+    rule_multiline_sign = await classifier.classify(
+        "change my sign-off to:\nBest,\nAlice Chen\nhttps://alice.dev",
+        available_slugs=slugs,
+    )
+    assert rule_multiline_sign.intent == HITLDecisionKind.SAVE_GLOBAL_RULE
+    assert rule_multiline_sign.rule_category == RuleCategory.SIGN_OFF
+    assert rule_multiline_sign.rule_value == "Best,\nAlice Chen\nhttps://alice.dev"
+
+    negated_co = await classifier.classify(
+        "don't send to company, mention my Go benchmark instead",
+        available_slugs=slugs,
+    )
+    assert negated_co.intent == HITLDecisionKind.EDIT_ONE_OFF
 
     pb_switch = await classifier.classify(
         "Switch to Short Audit for this one", available_slugs=slugs

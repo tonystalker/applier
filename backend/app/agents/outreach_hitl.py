@@ -17,13 +17,18 @@ from langgraph.store.base import BaseStore
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
-from app.agents.context import build_tenant_runnable_config, extract_tenant_context
+from app.agents.context import (
+    TenantRuntimeContext,
+    build_tenant_runnable_config,
+    extract_tenant_context,
+)
 from app.agents.profile_manager import AsyncSessionProvider, ProfilePersistenceService
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.db.repositories import (
     ApplicationLedgerRepository,
     EmailTypeRepository,
+    TenantAccessError,
     WorkspaceRepository,
 )
 from app.domain.agent import ProfilePatch
@@ -47,6 +52,18 @@ from app.services.drafter import ZeroSlopDrafterService
 logger = get_logger(__name__)
 
 SendDispatcher = Callable[[ApprovedSendPayload], Awaitable[None]]
+
+
+class ReviewSessionNotFoundError(LookupError):
+    """Raised when attempting to resume or update a lead HITL session that was never started."""
+
+
+def _assert_state_tenant(state: OutreachHITLState, ctx: TenantRuntimeContext) -> None:
+    if state.get("user_id") != str(ctx.user_id) or state.get("workspace_id") != str(
+        ctx.workspace_id
+    ):
+        raise TenantAccessError("RunnableConfig tenant context mismatch on HITL draft thread.")
+
 
 _CLASSIFIER_SYSTEM_PROMPT = """You classify a user's plain-English or voice feedback on a cold \
 email draft into one exact HITL action.
@@ -116,9 +133,9 @@ def _infer_rule_category_and_value(text: str) -> tuple[RuleCategory, str]:
     lowered = text.lower().strip()
 
     signoff_match = re.search(
-        r"(?:sign[\s-]?off|signature)\s*(?:to|as|=|:)\s*(.+)$",
+        r"(?:sign[\s-]?off|signature)\s*(?:to\s*[:=]?|as\s*[:=]?|=|:)\s*(.+)$",
         text,
-        flags=re.IGNORECASE,
+        flags=re.IGNORECASE | re.DOTALL,
     )
     if signoff_match:
         return RuleCategory.SIGN_OFF, signoff_match.group(1).strip().strip("\"'")
@@ -219,8 +236,8 @@ class HITLFeedbackClassifier:
         cleaned = text.strip()
         lowered = re.sub(r"[.!?\s]+$", "", cleaned.lower())
 
-        # 1. Explicit company-email send
-        if any(
+        # 1. Explicit company-email send (guarded against negations like "don't send to company")
+        if not lowered.startswith(("don't ", "do not ", "never ")) and any(
             phrase in lowered for phrase in ("send to company", "use company email", "send company")
         ):
             return ClassifiedFeedback(
@@ -432,8 +449,7 @@ def build_outreach_hitl_graph(
         config: RunnableConfig,
     ) -> dict[str, Any]:
         ctx = extract_tenant_context(config)
-        if str(ctx.user_id) != state["user_id"] or str(ctx.workspace_id) != state["workspace_id"]:
-            raise PermissionError("RunnableConfig tenant context mismatch on HITL draft thread.")
+        _assert_state_tenant(state, ctx)
 
         lead_uuid = uuid.UUID(state["lead_id"])
         cached_hook_raw = state.get("cached_hook")
@@ -491,7 +507,8 @@ def build_outreach_hitl_graph(
         state: OutreachHITLState,
         config: RunnableConfig,
     ) -> dict[str, Any]:
-        del config
+        ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         # Pure side-effect-free node: replays cleanly from the top on Command(resume=...).
         decision = interrupt(
             {
@@ -509,6 +526,7 @@ def build_outreach_hitl_graph(
         config: RunnableConfig,
     ) -> dict[str, Any]:
         ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         async with session_provider.acquire() as session:
             playbooks = await EmailTypeRepository(session).list_playbooks(
                 user_id=ctx.user_id,
@@ -539,7 +557,8 @@ def build_outreach_hitl_graph(
         state: OutreachHITLState,
         config: RunnableConfig,
     ) -> dict[str, Any]:
-        del config
+        ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         classified = ClassifiedFeedback.model_validate(state["classified_feedback"])
         instruction = (classified.edit_instruction or classified.raw_input).strip()
         return {
@@ -553,6 +572,7 @@ def build_outreach_hitl_graph(
         config: RunnableConfig,
     ) -> dict[str, Any]:
         ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         classified = ClassifiedFeedback.model_validate(state["classified_feedback"])
         category = classified.rule_category or RuleCategory.TONE
         value = (classified.rule_value or classified.raw_input).strip()
@@ -590,6 +610,7 @@ def build_outreach_hitl_graph(
         config: RunnableConfig,
     ) -> dict[str, Any]:
         ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         classified = ClassifiedFeedback.model_validate(state["classified_feedback"])
         async with session_provider.acquire() as session:
             playbooks = await EmailTypeRepository(session).list_playbooks(
@@ -613,7 +634,8 @@ def build_outreach_hitl_graph(
         state: OutreachHITLState,
         config: RunnableConfig,
     ) -> dict[str, Any]:
-        del config
+        ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         classified = ClassifiedFeedback.model_validate(state["classified_feedback"])
         lowered = classified.raw_input.lower()
         current_attach = bool(state.get("attach_resume_pdf"))
@@ -652,6 +674,7 @@ def build_outreach_hitl_graph(
         config: RunnableConfig,
     ) -> dict[str, Any]:
         ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         classified = ClassifiedFeedback.model_validate(state["classified_feedback"])
         draft = GeneratedDraft.model_validate(state["current_draft"])
 
@@ -715,6 +738,7 @@ def build_outreach_hitl_graph(
         config: RunnableConfig,
     ) -> dict[str, Any]:
         ctx = extract_tenant_context(config)
+        _assert_state_tenant(state, ctx)
         async with session_provider.acquire() as session:
             await ApplicationLedgerRepository(session).update_lead_status(
                 user_id=ctx.user_id,
@@ -865,13 +889,37 @@ class OutreachHITLService:
                 workspace_id=ws_uuid,
                 lead_id=lead_uuid,
             )
-            if lead is not None and lead.langgraph_thread_id != thread_id:
+            if lead is None:
+                raise TenantAccessError("Lead not found for authenticated user/workspace.")
+            if lead.langgraph_thread_id != thread_id:
                 await ledger.update_lead_status(
                     user_id=user_uuid,
                     workspace_id=ws_uuid,
                     lead_id=lead_uuid,
                     status=LeadStatus(lead.status),
                     langgraph_thread_id=thread_id,
+                )
+
+        config = build_tenant_runnable_config(
+            user_id=user_uuid,
+            workspace_id=ws_uuid,
+            thread_id=thread_id,
+        )
+        existing_snapshot = await self._graph.aget_state(config)
+        if existing_snapshot.values:
+            existing_vals = dict(existing_snapshot.values)
+            if existing_vals.get("user_id") != str(user_uuid) or existing_vals.get(
+                "workspace_id"
+            ) != str(ws_uuid):
+                raise TenantAccessError("Lead review does not belong to authenticated workspace.")
+            if existing_snapshot.next or existing_vals.get("status") in {
+                "APPROVED_FOR_SEND",
+                "SKIPPED",
+            }:
+                return self._outcome_from_state(
+                    thread_id=thread_id,
+                    lead_id=str(lead_uuid),
+                    state=existing_vals,
                 )
 
         profile = await self._memory.get_profile(
@@ -888,11 +936,6 @@ class OutreachHITLService:
             in {"1", "true", "yes", "on"}
         )
 
-        config = build_tenant_runnable_config(
-            user_id=user_uuid,
-            workspace_id=ws_uuid,
-            thread_id=thread_id,
-        )
         initial_state: OutreachHITLState = {
             "user_id": str(user_uuid),
             "workspace_id": str(ws_uuid),
@@ -921,15 +964,13 @@ class OutreachHITLService:
             thread_id=thread_id, lead_id=str(lead_uuid), state=result_state
         )
 
-    async def resume_review(
+    async def _get_verified_snapshot(
         self,
         *,
         user_id: uuid.UUID | str,
         workspace_id: uuid.UUID | str,
         lead_id: uuid.UUID | str,
-        decision: Any,
-    ) -> HITLReviewOutcome:
-        """Resume a paused `lead_{lead_id}` checkpoint via Command(resume=decision)."""
+    ) -> tuple[RunnableConfig, str, str, Any]:
         user_uuid = uuid.UUID(str(user_id))
         ws_uuid = uuid.UUID(str(workspace_id))
         lead_uuid = uuid.UUID(str(lead_id))
@@ -939,10 +980,43 @@ class OutreachHITLService:
             workspace_id=ws_uuid,
             thread_id=thread_id,
         )
-        result_state = await self._graph.ainvoke(Command(resume=decision), config=config)
-        return self._outcome_from_state(
-            thread_id=thread_id, lead_id=str(lead_uuid), state=result_state
+        snapshot = await self._graph.aget_state(config)
+        if not snapshot.values:
+            raise ReviewSessionNotFoundError(
+                f"No active HITL review session found for lead {lead_uuid}."
+            )
+        if snapshot.values.get("user_id") != str(user_uuid) or snapshot.values.get(
+            "workspace_id"
+        ) != str(ws_uuid):
+            raise TenantAccessError(
+                "Lead review thread does not belong to authenticated user/workspace."
+            )
+        return config, thread_id, str(lead_uuid), snapshot
+
+    async def resume_review(
+        self,
+        *,
+        user_id: uuid.UUID | str,
+        workspace_id: uuid.UUID | str,
+        lead_id: uuid.UUID | str,
+        decision: Any,
+    ) -> HITLReviewOutcome:
+        """Resume a paused `lead_{lead_id}` checkpoint via Command(resume=decision)."""
+        config, thread_id, lead_str, snapshot = await self._get_verified_snapshot(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            lead_id=lead_id,
         )
+        if not snapshot.next:
+            return self._outcome_from_state(
+                thread_id=thread_id,
+                lead_id=lead_str,
+                state=dict(snapshot.values),
+                already_terminal=True,
+            )
+
+        result_state = await self._graph.ainvoke(Command(resume=decision), config=config)
+        return self._outcome_from_state(thread_id=thread_id, lead_id=lead_str, state=result_state)
 
     async def set_preview_message_id(
         self,
@@ -953,12 +1027,13 @@ class OutreachHITLService:
         message_id: str,
     ) -> None:
         """Persist outbound channel message_id on checkpoint state for in-place card edits."""
-        thread_id = self.thread_id_for_lead(lead_id)
-        config = build_tenant_runnable_config(
+        config, _thread_id, _lead_str, snapshot = await self._get_verified_snapshot(
             user_id=user_id,
             workspace_id=workspace_id,
-            thread_id=thread_id,
+            lead_id=lead_id,
         )
+        if not snapshot.next:
+            return
         await self._graph.aupdate_state(config, {"target_message_id": message_id})
 
     @staticmethod
@@ -967,6 +1042,7 @@ class OutreachHITLService:
         thread_id: str,
         lead_id: str,
         state: dict[str, Any],
+        already_terminal: bool = False,
     ) -> HITLReviewOutcome:
         raw_draft = state.get("current_draft")
         raw_card = state.get("preview_card")
@@ -999,4 +1075,5 @@ class OutreachHITLService:
             ),
             confirmation_echoes=list(state.get("confirmation_echoes") or []),
             last_intent=last_intent,
+            already_terminal=already_terminal,
         )
