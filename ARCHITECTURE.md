@@ -58,23 +58,36 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Part 1 & Part 2)
+## 3. High-Level System Topology (Parts 1–3)
 
 ```mermaid
 flowchart LR
-    Client["Client / Webhook"] -->|"HTTP"| API["FastAPI App (app.main)"]
-    API --> Core["core/ (Settings, TokenCipher, Logging, RequestContext)"]
+    Slack["Slack (Events / Block Kit / OAuth2)"] -->|"HMAC-SHA256"| API["FastAPI App (app.main)"]
+    Telegram["Telegram (Updates / Inline Keyboards)"] -->|"Secret Token"| API
+    API -->|"Verify & Resolve Tenant"| Identity["ChannelIdentityStore (Encrypted Bot Tokens)"]
+    API -->|"BUTTON_ACTION (Immediate)"| Intake["MessageIntakeService"]
+    API -->|"MESSAGE Burst"| Intake
+    Intake -->|"First message ack"| Adapters["AdapterRegistry (Slack / Telegram)"]
+    Intake -->|"Audio (.ogg)"| STT["Groq Whisper Turbo"]
+    Intake -->|"PDF"| PDF["pypdf Extractor"]
+    Intake -->|"RPUSH + 4s Sliding ZSET"| Redis[("Redis 7 Alpine")]
+    Worker["DebounceWorker (python -m app.workers)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
+    Worker -->|"Send OutboundCard"| Adapters
     API --> Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
     API --> Repos["db/repositories.py (Tenant-Scoped Async Repos)"]
     Memory -->|"AsyncPostgresSaver + AsyncPostgresStore"| PG[("PostgreSQL 16 + pgvector")]
     Repos -->|"SQLAlchemy 2.0 Async + Alembic"| PG
-    API -->|"PING / Debounce (Part 3)"| Redis[("Redis 7 Alpine")]
 ```
 
 ### 3.1 Three-Layer Memory Model (Part 2)
 - **Layer 1 (Canonical Profile & Rules):** `UserProfileSchema` in `LangGraph` `AsyncPostgresStore` namespace `("users", user_id, "workspaces", workspace_id, "profile")` + `user_rules` SQL table (`UNIQUE(workspace_id, category)` for overwrite-in-place semantics).
 - **Layer 2 (Proof-Point KB):** Atomic `ProofCardSchema` records in `AsyncPostgresStore` namespace `("users", user_id, "proof_points")` keyed by deterministic `proof_id`.
 - **Layer 3 (Application & Outreach Ledger):** Strict relational tables (`leads`, `email_threads`, `sent_emails`) plus `shared_startups`, `shared_contacts`, and `founder_saturation_log` (14-day anti-spam cap).
+
+### 3.2 Channel-Agnostic Messaging & 4s Debounce Layer (Part 3)
+- **Domain Contracts (`domain/channels.py`):** `NormalizedInboundEvent`, `OutboundCard` (keeping `body` plain text while adapters render `highlighted_phrases` natively), and `MergedTurn`.
+- **Adapters (`adapters/`):** `ChannelAdapter` ABC + `AdapterRegistry` with `SlackAdapter` (OAuth 2.0 multi-workspace install, Events API, Block Kit) and `TelegramAdapter` (HTML highlights, inline keyboards, in-place edits, native `.ogg` download).
+- **4-Second Sliding Debouncer (`services/debouncer.py` & `workers/debounce_worker.py`):** Buffers `MESSAGE` bursts in `inbox:{tenant_id}:{chat_id}`, triggers `"reading it now 👀"` once on burst start, transcribes voice via Groq `whisper-large-v3-turbo` and PDFs via `pypdf`, and flushes quiet chats via `WATCH`/`MULTI`/`EXEC`.
 
 ---
 

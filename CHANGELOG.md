@@ -131,3 +131,69 @@ uv run pytest -v
 docker compose up -d postgres redis
 uv run alembic upgrade head
 ```
+
+---
+
+## [Part 3] — Channel-Agnostic Messaging Layer, Redis 4s Debouncer & Voice/PDF Intake (2026-11-28)
+
+### 1. What Was Built
+- Added `pypdf` (runtime) and `fakeredis` (dev/test) in `pyproject.toml`, plus Part 3 settings (`groq_stt_model`, `groq_base_url`, `debounce_window_seconds`, `slack_redirect_uri`) in `backend/app/core/config.py` and `.env.example`.
+- Created channel-agnostic domain contracts and pure text utilities:
+  - `backend/app/domain/channels.py` — `ChannelType`, `AttachmentType`, `InboundEventKind`, `InboundAttachment`, `NormalizedInboundEvent`, `CardActionButton`, `OutboundCard`, `OutboundReceipt`, `MergedTurn`, `highlight_text_spans()`, and `extract_urls()`.
+- Created voice, PDF, identity, and 4s sliding debounce services:
+  - `backend/app/services/stt.py` — `GroqWhisperSTTService` sending raw `.ogg`/audio bytes directly to Groq `whisper-large-v3-turbo` without FFmpeg.
+  - `backend/app/services/pdf_parser.py` — `PDFParserService` using `pypdf.PdfReader` off the event loop via `asyncio.to_thread()`.
+  - `backend/app/services/channel_identity.py` — `ChannelIdentityStore`, `RedisChannelIdentityStore`, and `InMemoryChannelIdentityStore` mapping external chat/user/team IDs to internal `(tenant_id, workspace_id)` and storing Slack OAuth `bot_token`s Fernet-encrypted at rest.
+  - `backend/app/services/debouncer.py` — `RedisDebounceBuffer`, `MessageIntakeService`, and `coalesce_events()` implementing `inbox:{tenant_id}:{chat_id}` lists, `inbox:due` sorted-set sliding timers, webhook idempotency deduplication, and single-fire `"reading it now 👀"` first-look acknowledgments.
+- Created transport abstraction and two production adapters:
+  - `backend/app/adapters/base.py` & `backend/app/adapters/registry.py` — `ChannelAdapter` ABC and `AdapterRegistry`.
+  - `backend/app/adapters/slack.py` — `SlackAdapter` (HMAC-SHA256 + timestamp replay verification, OAuth 2.0 multi-workspace install/exchange, Events API & `block_actions` parsing, Block Kit `*bold*` highlight rendering, `chat.postMessage` / `chat.update` in-place edits).
+  - `backend/app/adapters/telegram.py` — `TelegramAdapter` (constant-time `X-Telegram-Bot-Api-Secret-Token` verification, `voice` `.ogg` / PDF `document` / `callback_query` parsing, `getFile` native `.ogg` downloads, HTML-escaped `<b><u>...</u></b>` highlights + 2-column inline keyboards, `sendMessage` / `editMessageText` in-place edits).
+- Wired FastAPI webhooks, lifespan, and background debounce worker:
+  - `backend/app/api/webhooks/deps.py`, `backend/app/api/webhooks/slack.py`, `backend/app/api/webhooks/telegram.py`, `backend/app/api/webhooks/__init__.py`
+  - `backend/app/main.py` — `wire_messaging_services()` and `webhooks_router` registration.
+  - `backend/app/workers/debounce_worker.py` & `backend/app/workers/__main__.py` — `DebounceWorker` polling `pop_due_turns()`, runnable via `python -m app.workers` / `make run-worker`.
+- Added unit and integration tests:
+  - `tests/unit/test_channel_contracts.py`
+  - `tests/unit/test_stt_and_pdf.py`
+  - `tests/unit/test_slack_adapter.py`
+  - `tests/unit/test_telegram_adapter.py`
+  - `tests/integration/test_debounce_and_webhooks.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** Inbound webhooks from Slack and Telegram hit FastAPI (`api/webhooks/`), verify cryptographic signatures, resolve `(tenant_id, workspace_id)` from `ChannelIdentityStore`, normalize to `NormalizedInboundEvent`, and hand off to `MessageIntakeService`. Interactive `BUTTON_ACTION` taps bypass the 4s wait for instant HITL handling; `MESSAGE` bursts trigger an immediate `"reading it now 👀"` acknowledgment on the first message, parse audio/PDF attachments, and buffer into Redis (`inbox:{tenant_id}:{chat_id}`). `DebounceWorker` flushes quiet chats into a single `MergedTurn` and dispatches any `OutboundCard` response through `AdapterRegistry`.
+- **LLD:**
+  - `NormalizedInboundEvent` & `OutboundCard` enforce strict plain-text `body` separation (`highlighted_phrases` are rendered natively at adapter edge only).
+  - `RedisDebounceBuffer` tracks `inbox:{tenant_id}:{chat_id}` (LIST), `inbox:due` (ZSET scored by `now_ms + 4000`), `inbox:first_ack:{tenant_id}:{chat_id}` (`SET NX EX 60`), and `inbox:dedup:{channel}:{event_id}` (`SET NX EX 3600`).
+  - `DebounceWorker.run_once()` pops expired members using optimistic `WATCH` / `MULTI` / `EXEC` so concurrent arrivals extending the 4s timer trigger `WatchError` and never lose messages.
+- **Behind the Scenes:** On message 1 of a burst, `claim_first_look()` atomically claims `SET NX` *before* Whisper/PDF extraction runs so the user sees `"reading it now 👀"` immediately even while a 15-second voice memo transcribes. Every subsequent message within 4 seconds overwrites the chat's score in `inbox:due`, sliding the flush deadline forward cleanly.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: Redis 4-Second Sliding Debounce Buffer (`inbox:{tenant_id}:{chat_id}` + `ZSET`) vs. Answering Every Webhook Immediately**
+  - **Rationale:** Real users send a resume PDF, a GitHub URL, and a voice note in 2–3 rapid messages. Answering each webhook independently fragments context, burns 3x LLM calls, and produces disjointed replies. A Redis sliding window merges bursts into one coherent `MergedTurn` while `claim_first_look` delivers instant sub-second UX feedback.
+- **Decision B: Groq `whisper-large-v3-turbo` Direct `.ogg` Transcription vs. Local FFmpeg + OpenAI Whisper**
+  - **Rationale:** Telegram voice notes arrive as native `.ogg` Opus streams. Groq Whisper Turbo natively accepts `.ogg` directly over HTTPS at 216x real-time (~$0.04/hour), eliminating local FFmpeg binaries, container bloat, and transcoding CPU latency.
+- **Decision C: Abstract `ChannelAdapter` (`NormalizedInboundEvent` / `OutboundCard`) Before Adding iMessage / WhatsApp**
+  - **Rationale:** Keeps LangGraph workflows, debouncing, and highlight generation 100% transport-agnostic. Adding Sendblue (Part 10) or WhatsApp only requires implementing one adapter class without touching the core brain or debouncer.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Answering Every Chat Webhook Synchronously Inside the FastAPI Handler**
+  - **Why Rejected:** Slack enforces a strict 3-second webhook timeout and retries on slow responses; synchronous Whisper + LLM turns would cause duplicate webhook storms and fragmented replies across multi-message bursts.
+- **Alternative B: Local `ffmpeg` + Self-Hosted Whisper Models Inside API/Worker Containers**
+  - **Why Rejected:** Increases Docker image size, memory footprint, and CPU contention on small VPS/Cloud Run instances, raising infra COGS compared to $0.02/user/month on Groq Whisper Turbo.
+- **Alternative C: Storing Raw HTML/Markdown Highlight Tags Inside `OutboundCard.body`**
+  - **Why Rejected:** Leaks Slack `*mrkdwn*` or Telegram `<b>` tags into Gmail `plain_body` if drafts are reused, and breaks cross-channel rendering where Slack needs `*bold*` and Telegram needs `<b><u>...</u></b>`.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Sync dependencies (includes pypdf and fakeredis)
+uv sync --all-groups
+
+# 2. Lint, format check, and strict mypy
+uv run ruff check backend tests
+uv run ruff format --check backend tests
+uv run mypy backend/app
+
+# 3. Run unit + integration tests (including fakeredis 4s debounce & webhook tests)
+uv run pytest -v
+```

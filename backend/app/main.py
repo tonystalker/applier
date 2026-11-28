@@ -6,21 +6,31 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.adapters.registry import AdapterRegistry
+from app.adapters.slack import SlackAdapter
+from app.adapters.telegram import TelegramAdapter
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
+from app.api.webhooks import webhooks_router
 from app.core.config import Settings, get_settings
+from app.core.crypto import TokenCipher
 from app.core.logging import (
     bind_request_context,
     clear_request_context,
     configure_logging,
     get_logger,
 )
+from app.services.channel_identity import RedisChannelIdentityStore
+from app.services.debouncer import MessageIntakeService, RedisDebounceBuffer
+from app.services.pdf_parser import PDFParserService
+from app.services.stt import GroqWhisperSTTService
 
 logger = get_logger(__name__)
 
@@ -48,6 +58,40 @@ def _build_default_probes(
     )
 
 
+def wire_messaging_services(
+    app: FastAPI,
+    *,
+    redis_client: Redis,
+    settings: Settings,
+    http_client: httpx.AsyncClient | None = None,
+) -> None:
+    """Attach Part 3 messaging adapters, identity store, and 4s debouncer to app.state."""
+    if getattr(app.state, "adapter_registry", None) is None:
+        registry = AdapterRegistry()
+        registry.register(SlackAdapter.from_settings(settings, http_client=http_client))
+        registry.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+        app.state.adapter_registry = registry
+
+    if getattr(app.state, "identity_store", None) is None:
+        cipher = TokenCipher.from_settings(settings)
+        app.state.identity_store = RedisChannelIdentityStore(redis_client, cipher)
+
+    if getattr(app.state, "debounce_buffer", None) is None:
+        app.state.debounce_buffer = RedisDebounceBuffer(
+            redis_client,
+            window_seconds=settings.debounce_window_seconds,
+        )
+
+    if getattr(app.state, "intake_service", None) is None:
+        app.state.intake_service = MessageIntakeService(
+            debouncer=app.state.debounce_buffer,
+            adapters=app.state.adapter_registry,
+            stt_service=GroqWhisperSTTService.from_settings(settings, http_client=http_client),
+            pdf_parser=PDFParserService(),
+            identity_store=app.state.identity_store,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize and gracefully dispose infrastructure pools on startup/shutdown."""
@@ -70,20 +114,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         socket_connect_timeout=settings.healthcheck_timeout_seconds,
         socket_timeout=settings.healthcheck_timeout_seconds,
     )
+    shared_http = httpx.AsyncClient(timeout=30.0)
 
     app.state.db_engine = engine
     app.state.redis_client = redis_client
+    app.state.http_client = shared_http
     if getattr(app.state, "readiness_probes", None) is None:
         app.state.readiness_probes = _build_default_probes(
             engine=engine,
             redis_client=redis_client,
             timeout_seconds=settings.healthcheck_timeout_seconds,
         )
+    wire_messaging_services(
+        app,
+        redis_client=redis_client,
+        settings=settings,
+        http_client=shared_http,
+    )
 
     logger.info("app_started", env=settings.app_env, version=settings.app_version)
     try:
         yield
     finally:
+        await shared_http.aclose()
         await redis_client.aclose()
         await engine.dispose()
         logger.info("app_stopped")
@@ -129,6 +182,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     application.include_router(health_router)
+    application.include_router(webhooks_router)
     return application
 
 

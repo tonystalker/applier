@@ -49,7 +49,7 @@ run-api:
 	uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
 
 run-worker:
-	@echo "Background workers will be implemented starting in Part 3."
+	PYTHONPATH=backend uv run python -m app.workers
 
 gen-key:
 	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

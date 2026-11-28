@@ -63,6 +63,11 @@ class Settings(BaseSettings):
 
     # --- Voice STT ---
     groq_api_key: SecretStr | None = None
+    groq_stt_model: str = "whisper-large-v3-turbo"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+
+    # --- Debounce & Messaging ---
+    debounce_window_seconds: float = Field(default=4.0, ge=0.05, le=30.0)
 
     # --- Discovery & Link Enrichment ---
     exa_api_key: SecretStr | None = None
@@ -79,6 +84,7 @@ class Settings(BaseSettings):
     slack_client_id: str | None = None
     slack_client_secret: SecretStr | None = None
     slack_signing_secret: SecretStr | None = None
+    slack_redirect_uri: str = "http://localhost:8000/api/v1/oauth/slack/callback"
     telegram_bot_token: SecretStr | None = None
     telegram_webhook_secret: SecretStr | None = None
     sendblue_api_key: SecretStr | None = None
