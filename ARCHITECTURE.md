@@ -58,7 +58,7 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–3)
+## 3. High-Level System Topology (Parts 1–4)
 
 ```mermaid
 flowchart LR
@@ -71,9 +71,13 @@ flowchart LR
     Intake -->|"Audio (.ogg)"| STT["Groq Whisper Turbo"]
     Intake -->|"PDF"| PDF["pypdf Extractor"]
     Intake -->|"RPUSH + 4s Sliding ZSET"| Redis[("Redis 7 Alpine")]
-    Worker["DebounceWorker (python -m app.workers)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
+    Worker["DebounceWorker (--mode debounce)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
     Worker -->|"Send OutboundCard"| Adapters
-    API --> Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
+    Recrawl["WeeklyRecrawlWorker (--mode recrawl)"] -->|"Stale >7d Links"| Pipeline["LinkIngestionPipeline"]
+    Pipeline -->|"GitHub / Jina / Firecrawl / Crawl4AI / Exa"| Crawler["CrawlerRouter"]
+    Crawler -->|"ExtractedDocument"| Distiller["LLMProofCardDistiller"]
+    Distiller -->|"Atomic ProofCardSchema"| Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
+    API --> Memory
     API --> Repos["db/repositories.py (Tenant-Scoped Async Repos)"]
     Memory -->|"AsyncPostgresSaver + AsyncPostgresStore"| PG[("PostgreSQL 16 + pgvector")]
     Repos -->|"SQLAlchemy 2.0 Async + Alembic"| PG
@@ -88,6 +92,12 @@ flowchart LR
 - **Domain Contracts (`domain/channels.py`):** `NormalizedInboundEvent`, `OutboundCard` (keeping `body` plain text while adapters render `highlighted_phrases` natively), and `MergedTurn`.
 - **Adapters (`adapters/`):** `ChannelAdapter` ABC + `AdapterRegistry` with `SlackAdapter` (OAuth 2.0 multi-workspace install, Events API, Block Kit) and `TelegramAdapter` (HTML highlights, inline keyboards, in-place edits, native `.ogg` download).
 - **4-Second Sliding Debouncer (`services/debouncer.py` & `workers/debounce_worker.py`):** Buffers `MESSAGE` bursts in `inbox:{tenant_id}:{chat_id}`, triggers `"reading it now 👀"` once on burst start, transcribes voice via Groq `whisper-large-v3-turbo` and PDFs via `pypdf`, and flushes quiet chats via `WATCH`/`MULTI`/`EXEC`.
+
+### 3.3 Multi-Source Link Collector & Proof-Point KB (Part 4)
+- **Domain Contracts (`domain/crawler.py`):** SSRF-guarded `normalize_source_url()`, `classify_source_url()`, `parse_github_url()`, `ExtractedDocument`, `DistilledProofBatch`, `LinkIngestionResult`, and `RecrawlSummary`.
+- **Pluggable Crawler Router (`memory/crawlers.py`):** `GitHubAPIExtractor` (GraphQL pinned repos + REST `/repos`, `/languages`, `/readme`, `/releases`), `JinaReaderExtractor` primary web extractor with thin/JS-wall detection cascading into `FirecrawlExtractor` (`/v1/scrape` + `/v1/map`) and self-hosted `Crawl4AIExtractor`, plus `ExaContentsExtractor` for LinkedIn/press.
+- **Structured Distiller & Upsert (`memory/distiller.py`, `memory/pipeline.py`, `memory/store.py`):** `LLMProofCardDistiller` extracts validated atomic `ProofCardSchema` records, and `TenantMemoryStore.replace_proof_cards_for_source()` upserts by deterministic `proof_id` while pruning stale cards for the same `source_url`.
+- **Weekly Re-Crawl Worker (`workers/recrawl_worker.py`):** `WeeklyRecrawlWorker` (`python -m app.workers --mode recrawl`) scans active tenant workspaces every 7 days across Layer 1 `active_links` and Layer 2 cards with distributed Redis locks.
 
 ---
 

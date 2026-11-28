@@ -197,3 +197,67 @@ uv run mypy backend/app
 # 3. Run unit + integration tests (including fakeredis 4s debounce & webhook tests)
 uv run pytest -v
 ```
+
+---
+
+## [Part 4] — Multi-Source Link Collector & Proof-Point Knowledge Base (Layer 2) (2026-11-28)
+
+### 1. What Was Built
+- Extended configuration and environment docs (`backend/app/core/config.py`, `.env.example`) with `OPENAI_BASE_URL`, `PROOF_DISTILLER_MODEL`, `GITHUB_API_BASE_URL`, `JINA_READER_BASE_URL`, `FIRECRAWL_BASE_URL`, `CRAWL4AI_BASE_URL`, `EXA_BASE_URL`, `RECRAWL_INTERVAL_DAYS`, and `RECRAWL_POLL_INTERVAL_SECONDS`.
+- Created pure domain contracts and URL safety helpers (`backend/app/domain/crawler.py`, re-exported in `backend/app/domain/__init__.py`):
+  - `LinkSourceKind`, `GitHubTarget`, `ExtractedDocument`, `DistilledProofDraft`, `DistilledProofBatch`, `LinkIngestionResult`, `RecrawlSummary`
+  - `normalize_source_url()` (canonicalizes hosts/ports/paths, strips `utm_*` & tracking params, and enforces SSRF blocks on private/loopback/link-local IPs and non-HTTP schemes)
+  - `parse_github_url()` and `classify_source_url()`
+- Built pluggable crawler router and 5 source extractors (`backend/app/memory/crawlers.py`):
+  - `GitHubAPIExtractor` (GraphQL pinned repos when `GITHUB_TOKEN` is set + REST `/users/{owner}/repos`, `/repos/{owner}/{repo}`, `/languages`, base64 `/readme`, and `/releases`)
+  - `JinaReaderExtractor` (`r.jina.ai` primary fast Markdown extractor with JS/bot-wall and thin-content detection)
+  - `FirecrawlExtractor` (`/v1/scrape` + `/v1/map` multi-page fallback for JS-heavy sites/docs)
+  - `Crawl4AIExtractor` (self-hosted Playwright Crawl4AI `/crawl` interface)
+  - `ExaContentsExtractor` (Exa `/contents` extractor for LinkedIn/press/podcasts without fragile login scrapers)
+  - `CrawlerRouter` orchestrating deterministic routing and web fallback cascades while refusing raw scraping fallback for LinkedIn URLs
+- Built structured Proof-Card distiller and Layer 2 upsert pipeline (`backend/app/memory/distiller.py`, `backend/app/memory/pipeline.py`, `backend/app/memory/store.py`, `backend/app/memory/__init__.py`):
+  - `OpenAICompatibleJSONClient` & `LLMProofCardDistiller` outputting validated, intra-batch deduplicated `ProofCardSchema` records with host-guarded `source_url`s and `deterministic_proof_id()`
+  - `TenantMemoryStore.replace_proof_cards_for_source()` upserting new cards into `("users", user_id, "proof_points")` and pruning stale cards from re-crawled `source_url`s
+  - `LinkIngestionPipeline.ingest_url()` and `ingest_urls()`
+- Built weekly background re-crawl worker and CLI mode (`backend/app/db/repositories.py`, `backend/app/workers/recrawl_worker.py`, `backend/app/workers/__main__.py`, `Makefile`):
+  - `WorkspaceRepository.list_active_workspaces()`
+  - `WeeklyRecrawlWorker` (`python -m app.workers --mode recrawl` / `make run-recrawl`) detecting stale Layer 1 `active_links` and Layer 2 cards (`>= 7` days), skipping child repo double-crawls after GitHub profile refreshes, and acquiring distributed Redis locks (`recrawl:lock:{user_id}:{hash}`)
+- Added unit and integration tests:
+  - `tests/unit/test_crawler_routing.py`
+  - `tests/unit/test_proof_distiller.py`
+  - `tests/integration/test_link_ingestion_and_recrawl.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** User URLs enter `LinkIngestionPipeline` (from conversational tools in Part 5 or `WeeklyRecrawlWorker` every 7 days). `CrawlerRouter` classifies each normalized URL: GitHub profiles/repos hit GitHub REST/GraphQL APIs, LinkedIn/press hits Exa Contents, and portfolios/docs/changelogs hit Jina Reader first with automatic cascade to Firecrawl or self-hosted Crawl4AI on JS-heavy or bot-blocked responses. Each `ExtractedDocument` passes through `LLMProofCardDistiller` into `TenantMemoryStore.replace_proof_cards_for_source()` under `("users", user_id, "proof_points")`.
+- **LLD:**
+  - `LinkExtractor` and `ProofCardDistiller` protocols decouple external HTTP/LLM transports from `LinkIngestionPipeline`.
+  - `normalize_source_url()` + `deterministic_proof_id(source_url, headline)` ensure equivalent URLs (`https://alice.dev/?utm_source=x` vs `https://alice.dev/`) map to identical keys.
+  - `replace_proof_cards_for_source()` only prunes stale cards for matched `source_url`s when newly distilled cards are non-empty, protecting existing Layer 2 memory from transient upstream failures.
+- **Behind the Scenes:** When a GitHub profile URL (`github.com/alice`) is crawled, `GitHubAPIExtractor` fetches pinned/top repos concurrently (`asyncio.Semaphore(4)`), returning one `ExtractedDocument` per repo (`github.com/alice/<repo>`). `WeeklyRecrawlWorker` prioritizes Layer 1 `active_links` before Layer 2 card URLs and refreshes its in-memory card snapshot after each crawl so child repos updated by a profile crawl are not redundantly re-fetched in the same pass.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: Atomic `ProofCardSchema` Records Instead of Chunking Raw Scraped Markdown**
+  - **Rationale:** Cold emails need 1–2 crisp, verifiable proof points with an exact supporting `source_url` and `proof_id` (so Layer 3 can rotate unused proofs on Day +3/+7/+12 follow-ups). Fixed-size Markdown chunks mix unrelated projects, bloat prompts, and break per-proof attribution.
+- **Decision B: Pluggable Multi-Source Cascade (GitHub API + Jina Reader + Firecrawl/Crawl4AI + Exa) vs. Single Scraper**
+  - **Rationale:** Jina Reader handles ~80% of standard sites quickly and cheaply; GitHub API extracts structured stars, languages, releases, and READMEs cleanly without HTML noise; Firecrawl/Crawl4AI solves JS SPAs and multi-page docs; Exa Contents avoids brittle LinkedIn login scrapers.
+- **Decision C: Deterministic Upsert + Per-Source Pruning on Re-Crawl**
+  - **Rationale:** Weekly re-crawls keep active links fresh as users ship new releases or update portfolios without accumulating duplicate or outdated Proof Cards when headlines evolve.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Storing Raw Scraped Markdown Chunks in Vector Memory**
+  - **Why Rejected:** Cannot cleanly track `proof_points_used[]` across follow-up sequences or attach a verified `source_url` per project, and floods drafting prompts with noisy navigation/footer boilerplate.
+- **Alternative B: Headless Browser Scraping (Playwright/Selenium) for Every URL Including GitHub and LinkedIn**
+  - **Why Rejected:** High CPU/RAM cost for simple static pages, unnecessary fragility on GitHub (which offers clean REST/GraphQL APIs), and high block/account-ban risk on LinkedIn compared to Exa Contents.
+- **Alternative C: Append-Only Proof Insertion Without Stale-Card Pruning**
+  - **Why Rejected:** Causes stale metrics and slightly reworded headlines from weekly re-crawls to pile up as near-duplicate cards in Layer 2 search results.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Lint, format check, and strict mypy
+uv run ruff check backend tests
+uv run ruff format --check backend tests
+uv run mypy backend/app
+
+# 2. Run unit + integration tests (including crawler routing, distiller, and weekly recrawl)
+uv run pytest -v
+```

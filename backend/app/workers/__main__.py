@@ -1,7 +1,8 @@
-"""Worker entrypoint (`python -m app.workers`) running the 4s Redis debounce flusher."""
+"""Worker entrypoint (`python -m app.workers`) running debounce or weekly link recrawl."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import signal
 from contextlib import suppress
@@ -15,12 +16,25 @@ from app.adapters.telegram import TelegramAdapter
 from app.core.config import get_settings
 from app.core.crypto import TokenCipher
 from app.core.logging import configure_logging
+from app.db.repositories import WorkspaceRepository
+from app.db.session import DatabaseManager
+from app.memory.pipeline import LinkIngestionPipeline
+from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import RedisDebounceBuffer
 from app.workers.debounce_worker import DebounceWorker
+from app.workers.recrawl_worker import WeeklyRecrawlWorker
 
 
-async def _run_worker() -> None:
+def _install_signal_handlers(stop_event: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with suppress(NotImplementedError):
+            # Windows ProactorEventLoop does not support add_signal_handler.
+            loop.add_signal_handler(sig, stop_event.set)
+
+
+async def _run_debounce_worker() -> None:
     settings = get_settings()
     configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
 
@@ -48,11 +62,7 @@ async def _run_worker() -> None:
     )
 
     stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        with suppress(NotImplementedError):
-            # Windows ProactorEventLoop does not support add_signal_handler.
-            loop.add_signal_handler(sig, stop_event.set)
+    _install_signal_handlers(stop_event)
 
     try:
         await worker.run_forever(stop_event)
@@ -61,9 +71,71 @@ async def _run_worker() -> None:
         await redis_client.aclose()
 
 
+async def _run_recrawl_worker() -> None:
+    settings = get_settings()
+    configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
+
+    db = DatabaseManager.from_settings(settings)
+    persistence = LangGraphPersistenceManager.from_settings(settings)
+    redis_client = Redis.from_url(
+        settings.redis_url,
+        encoding="utf-8",
+        decode_responses=True,
+    )
+    http_client = httpx.AsyncClient(timeout=30.0)
+
+    await persistence.open(setup_tables=True)
+    if persistence.store is None:
+        raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
+
+    memory_store = TenantMemoryStore(persistence.store)
+    pipeline = LinkIngestionPipeline.from_settings(
+        settings,
+        memory_store=memory_store,
+        http_client=http_client,
+    )
+
+    async def _list_workspaces() -> list[tuple[str, str]]:
+        async with db.session() as session:
+            repo = WorkspaceRepository(session)
+            pairs = await repo.list_active_workspaces()
+            return [(str(user_id), str(ws_id)) for user_id, ws_id in pairs]
+
+    worker = WeeklyRecrawlWorker(
+        workspace_lister=_list_workspaces,
+        memory_store=memory_store,
+        pipeline=pipeline,
+        redis_client=redis_client,
+        recrawl_interval_days=settings.recrawl_interval_days,
+        poll_interval_seconds=settings.recrawl_poll_interval_seconds,
+    )
+
+    stop_event = asyncio.Event()
+    _install_signal_handlers(stop_event)
+
+    try:
+        await worker.run_forever(stop_event)
+    finally:
+        await http_client.aclose()
+        await redis_client.aclose()
+        await persistence.close()
+        await db.dispose()
+
+
 def main() -> None:
     """CLI entrypoint for `python -m app.workers`."""
-    asyncio.run(_run_worker())
+    parser = argparse.ArgumentParser(description="Outreach Agent background worker runner")
+    parser.add_argument(
+        "--mode",
+        choices=("debounce", "recrawl"),
+        default="debounce",
+        help="Worker loop to execute (default: debounce)",
+    )
+    args = parser.parse_args()
+    if args.mode == "recrawl":
+        asyncio.run(_run_recrawl_worker())
+    else:
+        asyncio.run(_run_debounce_worker())
 
 
 if __name__ == "__main__":
