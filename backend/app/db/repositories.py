@@ -115,6 +115,23 @@ class WorkspaceRepository:
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1]) for row in rows]
 
+    async def list_active_workspace_models(
+        self,
+        *,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[Workspace]:
+        """List active Workspace ORM rows for scheduled workers (morning drop, retries)."""
+        stmt = (
+            select(Workspace)
+            .join(User, Workspace.user_id == User.id)
+            .where(User.is_active.is_(True))
+            .order_by(Workspace.created_at.asc(), Workspace.id.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     async def get_default_workspace(self, user_id: uuid.UUID) -> Workspace:
         """Return the user's default workspace (or earliest workspace), enforcing ownership."""
         stmt = (
@@ -337,6 +354,7 @@ class SharedStartupRepository:
         signal_source: str | None = None,
         signal_url: str | None = None,
         raw_metadata: dict[str, Any] | None = None,
+        summary_embedding: list[float] | None = None,
     ) -> SharedStartup:
         """Insert or refresh a shared startup keyed by normalized domain."""
         normalized_domain = domain.strip().lower()
@@ -347,14 +365,22 @@ class SharedStartupRepository:
         if existing is not None:
             existing.company_name = company_name
             existing.website_url = website_url
-            existing.description = description
-            existing.funding_summary = funding_summary
-            existing.funding_stage = funding_stage
-            existing.employee_band = employee_band.value if employee_band else None
-            existing.signal_source = signal_source
-            existing.signal_url = signal_url
+            if description is not None:
+                existing.description = description
+            if funding_summary is not None:
+                existing.funding_summary = funding_summary
+            if funding_stage is not None:
+                existing.funding_stage = funding_stage
+            if employee_band is not None:
+                existing.employee_band = employee_band.value
+            if signal_source is not None:
+                existing.signal_source = signal_source
+            if signal_url is not None:
+                existing.signal_url = signal_url
             if raw_metadata is not None:
-                existing.raw_metadata = raw_metadata
+                existing.raw_metadata = {**existing.raw_metadata, **raw_metadata}
+            if summary_embedding is not None:
+                existing.summary_embedding = summary_embedding
             existing.last_enriched_at = now
             await self._session.flush()
             return existing
@@ -370,11 +396,54 @@ class SharedStartupRepository:
             signal_source=signal_source,
             signal_url=signal_url,
             raw_metadata=raw_metadata or {},
+            summary_embedding=summary_embedding,
             last_enriched_at=now,
         )
         self._session.add(startup)
         await self._session.flush()
         return startup
+
+    async def get_startup_by_domain(self, domain: str) -> SharedStartup | None:
+        """Fetch a shared startup by normalized domain."""
+        stmt = (
+            select(SharedStartup)
+            .options(selectinload(SharedStartup.contacts))
+            .where(SharedStartup.domain == domain.strip().lower())
+        )
+        return await self._session.scalar(stmt)
+
+    async def get_startup_by_id(self, startup_id: uuid.UUID) -> SharedStartup | None:
+        """Fetch a shared startup by primary key with contacts eager-loaded."""
+        stmt = (
+            select(SharedStartup)
+            .options(selectinload(SharedStartup.contacts))
+            .where(SharedStartup.id == startup_id)
+        )
+        return await self._session.scalar(stmt)
+
+    async def list_startups_for_matching(
+        self,
+        *,
+        limit: int = 200,
+        query_embedding: list[float] | None = None,
+    ) -> list[SharedStartup]:
+        """Return candidate shared startups (using pgvector ordering on PostgreSQL)."""
+        bounded = max(1, min(limit, 1000))
+        stmt = select(SharedStartup).options(selectinload(SharedStartup.contacts))
+        bind = self._session.get_bind()
+        is_postgres = bind is not None and bind.dialect.name == "postgresql"
+        if query_embedding is not None and is_postgres:
+            stmt = stmt.order_by(
+                SharedStartup.summary_embedding.is_(None).asc(),
+                SharedStartup.summary_embedding.cosine_distance(query_embedding).asc(),
+                SharedStartup.last_enriched_at.desc(),
+            ).limit(bounded)
+        else:
+            stmt = stmt.order_by(
+                SharedStartup.last_enriched_at.desc(),
+                SharedStartup.created_at.desc(),
+            ).limit(bounded)
+        return list((await self._session.scalars(stmt)).all())
 
     async def upsert_contact(
         self,
@@ -397,11 +466,18 @@ class SharedStartupRepository:
         if existing is not None:
             existing.startup_id = startup_id
             existing.full_name = full_name
-            existing.role_title = role_title
+            if role_title is not None:
+                existing.role_title = role_title
             existing.email_source = email_source
-            existing.verification_status = verification_status.value
-            existing.linkedin_url = linkedin_url
-            existing.x_handle = x_handle
+            if existing.is_bounced:
+                # Never revive a globally bounced contact email.
+                existing.verification_status = VerificationStatus.INVALID.value
+            else:
+                existing.verification_status = verification_status.value
+            if linkedin_url is not None:
+                existing.linkedin_url = linkedin_url
+            if x_handle is not None:
+                existing.x_handle = x_handle
             existing.last_verified_at = now
             await self._session.flush()
             return existing
@@ -421,6 +497,30 @@ class SharedStartupRepository:
         await self._session.flush()
         return contact
 
+    async def get_valid_contacts_for_startup(self, startup_id: uuid.UUID) -> list[SharedContact]:
+        """Return non-bounced, VERIFIED contacts cached for a startup."""
+        stmt = (
+            select(SharedContact)
+            .where(
+                SharedContact.startup_id == startup_id,
+                SharedContact.is_bounced.is_(False),
+                SharedContact.verification_status == VerificationStatus.VERIFIED.value,
+            )
+            .order_by(SharedContact.last_verified_at.desc(), SharedContact.created_at.desc())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def is_email_bounced(self, contact_email: str) -> bool:
+        """Return True if contact_email is globally flagged as bounced or INVALID."""
+        normalized_email = contact_email.strip().lower()
+        stmt = select(SharedContact).where(SharedContact.contact_email == normalized_email)
+        contact = await self._session.scalar(stmt)
+        if contact is None:
+            return False
+        return bool(
+            contact.is_bounced or contact.verification_status == VerificationStatus.INVALID.value
+        )
+
     async def mark_contact_bounced(self, contact_email: str) -> bool:
         """Globally mark a bounced contact email invalid across all tenants."""
         normalized_email = contact_email.strip().lower()
@@ -438,10 +538,12 @@ class SharedStartupRepository:
         contact_email: str,
         *,
         window_days: int = 14,
+        now: datetime | None = None,
     ) -> int:
         """Count distinct users matched to this founder within the sliding window."""
-        cutoff = datetime.now(UTC) - timedelta(days=window_days)
-        stmt = select(func.count(FounderSaturationLog.id)).where(
+        anchor = now or datetime.now(UTC)
+        cutoff = anchor - timedelta(days=window_days)
+        stmt = select(func.count(func.distinct(FounderSaturationLog.user_id))).where(
             FounderSaturationLog.contact_email == contact_email.strip().lower(),
             FounderSaturationLog.matched_at >= cutoff,
         )
@@ -468,6 +570,45 @@ class SharedStartupRepository:
         self._session.add(entry)
         await self._session.flush()
         return entry
+
+    async def try_reserve_founder_match(
+        self,
+        *,
+        contact_id: uuid.UUID,
+        contact_email: str,
+        user_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        max_matches: int = 3,
+        window_days: int = 14,
+        matched_at: datetime | None = None,
+    ) -> tuple[bool, FounderSaturationLog | None]:
+        """Atomically reserve a founder saturation slot if below the 14-day cap."""
+        normalized_email = contact_email.strip().lower()
+        existing_stmt = select(FounderSaturationLog).where(
+            FounderSaturationLog.contact_id == contact_id,
+            FounderSaturationLog.user_id == user_id,
+        )
+        existing = await self._session.scalar(existing_stmt)
+        if existing is not None:
+            return True, existing
+
+        anchor = matched_at or datetime.now(UTC)
+        recent_count = await self.count_recent_founder_matches(
+            normalized_email,
+            window_days=window_days,
+            now=anchor,
+        )
+        if recent_count >= max_matches:
+            return False, None
+
+        entry = await self.record_founder_match(
+            contact_id=contact_id,
+            contact_email=normalized_email,
+            user_id=user_id,
+            lead_id=lead_id,
+            matched_at=anchor,
+        )
+        return True, entry
 
 
 class ApplicationLedgerRepository:
@@ -519,6 +660,103 @@ class ApplicationLedgerRepository:
             Lead.workspace_id == workspace_id,
         )
         return await self._session.scalar(stmt)
+
+    async def list_workspace_startup_ids(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> set[uuid.UUID]:
+        """Return startup IDs already matched or skipped inside this workspace."""
+        stmt = select(Lead.startup_id).where(
+            Lead.user_id == user_id,
+            Lead.workspace_id == workspace_id,
+        )
+        rows = (await self._session.scalars(stmt)).all()
+        return set(rows)
+
+    async def count_leads_created_since(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        since: datetime,
+        statuses: tuple[LeadStatus, ...] | None = None,
+    ) -> int:
+        """Count leads created for this workspace since `since` (for daily_cap enforcement)."""
+        stmt = select(func.count(Lead.id)).where(
+            Lead.user_id == user_id,
+            Lead.workspace_id == workspace_id,
+            Lead.created_at >= since,
+        )
+        if statuses:
+            stmt = stmt.where(Lead.status.in_([s.value for s in statuses]))
+        count = await self._session.scalar(stmt)
+        return int(count or 0)
+
+    async def list_retrying_leads(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        limit: int = 100,
+    ) -> list[tuple[Lead, SharedStartup]]:
+        """List workspace leads currently waiting in the 7-day RETRYING_CONTACT queue."""
+        stmt = (
+            select(Lead, SharedStartup)
+            .join(SharedStartup, Lead.startup_id == SharedStartup.id)
+            .options(selectinload(SharedStartup.contacts))
+            .where(
+                Lead.user_id == user_id,
+                Lead.workspace_id == workspace_id,
+                Lead.status == LeadStatus.RETRYING_CONTACT.value,
+            )
+            .order_by(Lead.match_score.desc(), Lead.created_at.asc())
+            .limit(max(1, min(limit, 500)))
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1]) for row in rows]
+
+    async def promote_retrying_lead(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        contact_id: uuid.UUID,
+        match_score: float | None = None,
+        match_reason: str | None = None,
+    ) -> Lead:
+        """Promote a RETRYING_CONTACT lead to DRAFT_READY once a verified contact is found."""
+        lead = await self.get_lead(user_id=user_id, workspace_id=workspace_id, lead_id=lead_id)
+        if lead is None:
+            raise TenantAccessError("Lead not found for authenticated user/workspace.")
+        lead.contact_id = contact_id
+        lead.status = LeadStatus.DRAFT_READY.value
+        lead.retry_until = None
+        if not lead.langgraph_thread_id:
+            lead.langgraph_thread_id = f"lead_{lead.id}"
+        if match_score is not None:
+            lead.match_score = match_score
+        if match_reason is not None:
+            lead.match_reason = match_reason
+        await self._session.flush()
+        return lead
+
+    async def expire_retrying_lead(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+    ) -> Lead:
+        """Expire a 7-day RETRYING_CONTACT lead to SKIPPED when no verified email is found."""
+        lead = await self.get_lead(user_id=user_id, workspace_id=workspace_id, lead_id=lead_id)
+        if lead is None:
+            raise TenantAccessError("Lead not found for authenticated user/workspace.")
+        lead.status = LeadStatus.SKIPPED.value
+        await self._session.flush()
+        return lead
 
     async def record_sent_email(
         self,
@@ -649,6 +887,23 @@ class ApplicationLedgerRepository:
         stmt = stmt.order_by(EmailThread.created_at.desc()).limit(limit)
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1]) for row in rows]
+
+    async def list_active_workspace_models(
+        self,
+        *,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[Workspace]:
+        """List active Workspace ORM rows for scheduled workers (morning drop, retries)."""
+        stmt = (
+            select(Workspace)
+            .join(User, Workspace.user_id == User.id)
+            .where(User.is_active.is_(True))
+            .order_by(Workspace.created_at.asc(), Workspace.id.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+        return list((await self._session.scalars(stmt)).all())
 
     @staticmethod
     def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:

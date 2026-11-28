@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     # --- Discovery & Link Enrichment ---
     exa_api_key: SecretStr | None = None
     exa_base_url: str = "https://api.exa.ai"
+    exa_webhook_secret: SecretStr | None = None
+    discovery_query_model: str = "gpt-4o-mini"
+    yc_feed_url: str = "https://yc-oss.github.io/api/companies/all.json"
+    product_hunt_api_token: SecretStr | None = None
+    product_hunt_graphql_url: str = "https://api.producthunt.com/v2/api/graphql"
+    funding_feed_urls: list[str] = Field(default_factory=list)
     jina_api_key: SecretStr | None = None
     jina_reader_base_url: str = "https://r.jina.ai"
     firecrawl_api_key: SecretStr | None = None
@@ -86,6 +92,24 @@ class Settings(BaseSettings):
     github_api_base_url: str = "https://api.github.com"
     recrawl_interval_days: int = Field(default=7, ge=1, le=90)
     recrawl_poll_interval_seconds: float = Field(default=3600.0, ge=1.0, le=86400.0)
+
+    # --- Contact Waterfall & Anti-Saturation (Part 6) ---
+    bytemine_api_key: SecretStr | None = None
+    bytemine_base_url: str = "https://api.bytemine.ai"
+    prospeo_api_key: SecretStr | None = None
+    prospeo_base_url: str = "https://api.prospeo.io"
+    apollo_api_key: SecretStr | None = None
+    apollo_base_url: str = "https://api.apollo.io"
+    hunter_api_key: SecretStr | None = None
+    hunter_base_url: str = "https://api.hunter.io"
+    email_verifier_api_key: SecretStr | None = None
+    email_verifier_base_url: str | None = None
+    founder_saturation_cap: int = Field(default=3, ge=1, le=10)
+    founder_saturation_window_days: int = Field(default=14, ge=1, le=90)
+    contact_retry_days: int = Field(default=7, ge=1, le=30)
+    morning_drop_hour_local: int = Field(default=8, ge=0, le=23)
+    morning_drop_window_minutes: int = Field(default=60, ge=5, le=360)
+    morning_drop_poll_interval_seconds: float = Field(default=300.0, ge=1.0, le=86400.0)
 
     # --- Google OAuth2 / Gmail / Calendar ---
     google_client_id: str | None = None
