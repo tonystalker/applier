@@ -43,7 +43,7 @@ logs:
 	docker compose logs -f postgres redis
 
 migrate:
-	@echo "Migrations will be configured in Part 2 (Alembic async)."
+	uv run alembic upgrade head
 
 run-api:
 	uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000

@@ -9,10 +9,12 @@ description = "Autonomous voice-first, channel-agnostic, human-in-the-loop outre
 readme = "ARCHITECTURE.md"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.14.0",
     "cryptography>=44.0.0",
     "fastapi>=0.115.0",
     "httpx>=0.28.0",
     "langgraph>=0.2.60",
+    "langgraph-checkpoint-postgres>=2.0.0",
     "langmem>=0.0.12",
     "pgvector>=0.3.6",
     "psycopg[binary,pool]>=3.2.0",
@@ -26,6 +28,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "aiosqlite>=0.20.0",
     "mypy>=1.13.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

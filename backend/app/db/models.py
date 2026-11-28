@@ -1,0 +1,371 @@
+"""Multi-tenant relational + pgvector ORM models covering all 3 memory layers."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, JSONBCompat, StringArrayCompat, TimestampMixin
+from app.domain.enums import (
+    EmailThreadStatus,
+    LeadStatus,
+    PlanTier,
+    VerificationStatus,
+    WorkspaceMode,
+)
+
+EMBEDDING_DIMENSIONS = 1536
+
+
+class User(TimestampMixin, Base):
+    """Registered SaaS user account (tenant root)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email: Mapped[str | None] = mapped_column(String(320), unique=True, nullable=True, index=True)
+    full_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    plan_tier: Mapped[str] = mapped_column(String(32), default=PlanTier.FREE.value, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    workspaces: Mapped[list[Workspace]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    oauth_credentials: Mapped[list[OAuthCredential]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class Workspace(TimestampMixin, Base):
+    """Tenant workspace configured for Job Hunt or Product Marketing outreach."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    mode: Mapped[str] = mapped_column(
+        String(32), default=WorkspaceMode.JOB_HUNT.value, nullable=False
+    )
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    daily_cap: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    warmup_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    warmup_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="workspaces")
+    rules: Mapped[list[UserRule]] = relationship(
+        back_populates="workspace", cascade="all, delete-orphan"
+    )
+
+
+class OAuthCredential(TimestampMixin, Base):
+    """Encrypted OAuth2 credentials (Gmail & Google Calendar) per user."""
+
+    __tablename__ = "oauth_credentials"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "provider",
+            "account_email",
+            name="uq_oauth_credentials_user_provider_email",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    account_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    encrypted_access_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_refresh_token: Mapped[str] = mapped_column(Text, nullable=False)
+    scopes: Mapped[list[str]] = mapped_column(StringArrayCompat, default=list, nullable=False)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="oauth_credentials")
+
+
+class UserRule(TimestampMixin, Base):
+    """Categorized rule slot enforcing overwrite-in-place semantics ('Rules That Replace')."""
+
+    __tablename__ = "user_rules"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "category", name="uq_user_rules_workspace_category"),
+        Index("ix_user_rules_user_workspace", "user_id", "workspace_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    category: Mapped[str] = mapped_column(String(64), nullable=False)
+    rule_value: Mapped[str] = mapped_column(Text, nullable=False)
+
+    workspace: Mapped[Workspace] = relationship(back_populates="rules")
+
+
+class EmailType(TimestampMixin, Base):
+    """Reusable custom outreach playbook definition (JSON config)."""
+
+    __tablename__ = "email_types"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "slug", name="uq_email_types_workspace_slug"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    slug: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    config_json: Mapped[dict[str, Any]] = mapped_column(JSONBCompat, default=dict, nullable=False)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class SharedStartup(TimestampMixin, Base):
+    """Global centrally enriched startup cache shared across tenants."""
+
+    __tablename__ = "shared_startups"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    domain: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    company_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    website_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    funding_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    funding_stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    employee_band: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    signal_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    signal_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    raw_metadata: Mapped[dict[str, Any]] = mapped_column(JSONBCompat, default=dict, nullable=False)
+    summary_embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), nullable=True
+    )
+    last_enriched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    contacts: Mapped[list[SharedContact]] = relationship(
+        back_populates="startup", cascade="all, delete-orphan"
+    )
+
+
+class SharedContact(TimestampMixin, Base):
+    """Verified decision-maker contact tied to a shared startup with mandatory source URL."""
+
+    __tablename__ = "shared_contacts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    startup_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("shared_startups.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role_title: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    contact_email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
+    email_source: Mapped[str] = mapped_column(String(500), nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), default=VerificationStatus.UNVERIFIED.value, nullable=False
+    )
+    is_bounced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    linkedin_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    x_handle: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    startup: Mapped[SharedStartup] = relationship(back_populates="contacts")
+
+
+class Lead(TimestampMixin, Base):
+    """Tenant-to-startup match record driving discovery, contact retry, and HITL approval."""
+
+    __tablename__ = "leads"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "startup_id", name="uq_leads_workspace_startup"),
+        Index("ix_leads_user_workspace_status", "user_id", "workspace_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    startup_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("shared_startups.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    contact_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("shared_contacts.id", ondelete="SET NULL"), nullable=True
+    )
+    match_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    match_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default=LeadStatus.RETRYING_CONTACT.value, nullable=False, index=True
+    )
+    retry_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    langgraph_thread_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+
+
+class EmailThread(TimestampMixin, Base):
+    """Layer 3 Application & Outreach Ledger tracking active Gmail threads."""
+
+    __tablename__ = "email_threads"
+    __table_args__ = (
+        Index(
+            "ix_email_threads_workspace_status_followup",
+            "workspace_id",
+            "status",
+            "next_followup_at",
+        ),
+        Index("ix_email_threads_user_workspace", "user_id", "workspace_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    startup_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("shared_startups.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    contact_email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    gmail_thread_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    last_message_id_header: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_checked_msg_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    proof_points_used: Mapped[list[str]] = mapped_column(
+        StringArrayCompat, default=list, nullable=False
+    )
+    followup_step: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_followup_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    ooo_return_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32), default=EmailThreadStatus.ACTIVE.value, nullable=False, index=True
+    )
+    pitch_summary_embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), nullable=True
+    )
+
+    sent_emails: Mapped[list[SentEmail]] = relationship(
+        back_populates="thread", cascade="all, delete-orphan"
+    )
+
+
+class SentEmail(TimestampMixin, Base):
+    """Immutable Layer 3 audit log of every email dispatched through Gmail."""
+
+    __tablename__ = "sent_emails"
+    __table_args__ = (Index("ix_sent_emails_thread_step", "thread_id", "sequence_step"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("email_threads.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    gmail_message_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    rfc_message_id_header: Mapped[str] = mapped_column(String(255), nullable=False)
+    recipient_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    subject: Mapped[str] = mapped_column(String(500), nullable=False)
+    plain_body: Mapped[str] = mapped_column(Text, nullable=False)
+    proof_points_used: Mapped[list[str]] = mapped_column(
+        StringArrayCompat, default=list, nullable=False
+    )
+    sequence_step: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    has_resume_attachment: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    thread: Mapped[EmailThread] = relationship(back_populates="sent_emails")
+
+
+class FounderSaturationLog(TimestampMixin, Base):
+    """Tracks per-founder outreach matches to enforce the 14-day anti-spam saturation cap."""
+
+    __tablename__ = "founder_saturation_log"
+    __table_args__ = (
+        UniqueConstraint("contact_id", "user_id", name="uq_founder_saturation_contact_user"),
+        Index("ix_founder_saturation_email_matched", "contact_email", "matched_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    contact_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("shared_contacts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    contact_email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+    matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

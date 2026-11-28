@@ -1,0 +1,576 @@
+"""Strictly tenant-scoped async repositories for relational & Layer 3 ledger operations."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.crypto import TokenCipher
+from app.db.models import (
+    EmailThread,
+    FounderSaturationLog,
+    Lead,
+    OAuthCredential,
+    SentEmail,
+    SharedContact,
+    SharedStartup,
+    User,
+    UserRule,
+    Workspace,
+)
+from app.domain.enums import (
+    EmailThreadStatus,
+    EmployeeBand,
+    LeadStatus,
+    OAuthProvider,
+    PlanTier,
+    RuleCategory,
+    VerificationStatus,
+    WorkspaceMode,
+)
+
+
+class TenantAccessError(PermissionError):
+    """Raised when a workspace or resource does not belong to the authenticated user."""
+
+
+class WorkspaceRepository:
+    """Manages users and tenant workspaces with strict ownership checks."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def create_user_with_default_workspace(
+        self,
+        *,
+        email: str | None = None,
+        full_name: str | None = None,
+        plan_tier: PlanTier = PlanTier.FREE,
+        mode: WorkspaceMode = WorkspaceMode.JOB_HUNT,
+        timezone: str = "UTC",
+        daily_cap: int = 10,
+        workspace_name: str = "Default",
+    ) -> tuple[User, Workspace]:
+        """Create a new user and default workspace atomically."""
+        user = User(email=email, full_name=full_name, plan_tier=plan_tier.value)
+        self._session.add(user)
+        await self._session.flush()
+
+        workspace = Workspace(
+            user_id=user.id,
+            name=workspace_name,
+            mode=mode.value,
+            timezone=timezone,
+            daily_cap=daily_cap,
+            is_default=True,
+        )
+        self._session.add(workspace)
+        await self._session.flush()
+        return user, workspace
+
+    async def get_workspace(self, user_id: uuid.UUID, workspace_id: uuid.UUID) -> Workspace:
+        """Fetch a workspace strictly scoped to user_id, raising TenantAccessError otherwise."""
+        stmt = select(Workspace).where(
+            Workspace.id == workspace_id,
+            Workspace.user_id == user_id,
+        )
+        workspace = await self._session.scalar(stmt)
+        if workspace is None:
+            raise TenantAccessError("Workspace not found for authenticated user.")
+        return workspace
+
+    async def list_user_workspaces(self, user_id: uuid.UUID) -> list[Workspace]:
+        """List all workspaces owned by user_id."""
+        stmt = (
+            select(Workspace)
+            .where(Workspace.user_id == user_id)
+            .order_by(Workspace.created_at.asc())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def update_workspace_mode(
+        self,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        mode: WorkspaceMode,
+    ) -> Workspace:
+        """Switch workspace between JOB_HUNT and PRODUCT_MARKETING safely."""
+        workspace = await self.get_workspace(user_id, workspace_id)
+        workspace.mode = mode.value
+        await self._session.flush()
+        return workspace
+
+
+class OAuthCredentialRepository:
+    """Stores and retrieves Fernet-encrypted OAuth credentials scoped by user_id."""
+
+    def __init__(self, session: AsyncSession, cipher: TokenCipher) -> None:
+        self._session = session
+        self._cipher = cipher
+
+    async def upsert_credential(
+        self,
+        *,
+        user_id: uuid.UUID,
+        provider: OAuthProvider,
+        account_email: str,
+        refresh_token: str,
+        access_token: str | None = None,
+        scopes: list[str] | None = None,
+        token_expires_at: datetime | None = None,
+    ) -> OAuthCredential:
+        """Encrypt tokens at rest and insert or update the user's credential record."""
+        stmt = select(OAuthCredential).where(
+            OAuthCredential.user_id == user_id,
+            OAuthCredential.provider == provider.value,
+            OAuthCredential.account_email == account_email,
+        )
+        existing = await self._session.scalar(stmt)
+
+        encrypted_refresh = self._cipher.encrypt(refresh_token)
+        encrypted_access = self._cipher.encrypt(access_token) if access_token else None
+
+        if existing is not None:
+            existing.encrypted_refresh_token = encrypted_refresh
+            existing.encrypted_access_token = encrypted_access
+            existing.scopes = scopes or []
+            existing.token_expires_at = token_expires_at
+            existing.revoked_at = None
+            await self._session.flush()
+            return existing
+
+        cred = OAuthCredential(
+            user_id=user_id,
+            provider=provider.value,
+            account_email=account_email,
+            encrypted_access_token=encrypted_access,
+            encrypted_refresh_token=encrypted_refresh,
+            scopes=scopes or [],
+            token_expires_at=token_expires_at,
+        )
+        self._session.add(cred)
+        await self._session.flush()
+        return cred
+
+    async def get_decrypted_refresh_token(
+        self,
+        *,
+        user_id: uuid.UUID,
+        provider: OAuthProvider,
+        account_email: str | None = None,
+    ) -> str | None:
+        """Return decrypted refresh token for an active credential owned by user_id."""
+        stmt = select(OAuthCredential).where(
+            OAuthCredential.user_id == user_id,
+            OAuthCredential.provider == provider.value,
+            OAuthCredential.revoked_at.is_(None),
+        )
+        if account_email is not None:
+            stmt = stmt.where(OAuthCredential.account_email == account_email)
+
+        cred = await self._session.scalar(stmt)
+        if cred is None:
+            return None
+        return self._cipher.decrypt(cred.encrypted_refresh_token)
+
+
+class UserRuleRepository:
+    """Enforces 'Rules That Replace' slot-overwrite semantics per workspace."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def _assert_workspace_owner(
+        self, user_id: uuid.UUID, workspace_id: uuid.UUID
+    ) -> Workspace:
+        stmt = select(Workspace).where(
+            Workspace.id == workspace_id,
+            Workspace.user_id == user_id,
+        )
+        workspace = await self._session.scalar(stmt)
+        if workspace is None:
+            raise TenantAccessError("Workspace not found for authenticated user.")
+        return workspace
+
+    async def upsert_rule(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        category: RuleCategory,
+        rule_value: str,
+    ) -> UserRule:
+        """Overwrite an existing rule category slot in-place or create it if absent."""
+        await self._assert_workspace_owner(user_id, workspace_id)
+
+        stmt = select(UserRule).where(
+            UserRule.user_id == user_id,
+            UserRule.workspace_id == workspace_id,
+            UserRule.category == category.value,
+        )
+        existing = await self._session.scalar(stmt)
+        if existing is not None:
+            existing.rule_value = rule_value
+            await self._session.flush()
+            return existing
+
+        rule = UserRule(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            category=category.value,
+            rule_value=rule_value,
+        )
+        self._session.add(rule)
+        await self._session.flush()
+        return rule
+
+    async def get_rules(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+    ) -> dict[RuleCategory, str]:
+        """Return all active rule slots for a tenant workspace."""
+        stmt = select(UserRule).where(
+            UserRule.user_id == user_id,
+            UserRule.workspace_id == workspace_id,
+        )
+        rows = (await self._session.scalars(stmt)).all()
+        return {RuleCategory(row.category): row.rule_value for row in rows}
+
+    async def delete_rule(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        category: RuleCategory,
+    ) -> bool:
+        """Delete a single rule slot scoped to user_id and workspace_id."""
+        stmt = delete(UserRule).where(
+            UserRule.user_id == user_id,
+            UserRule.workspace_id == workspace_id,
+            UserRule.category == category.value,
+        )
+        result = await self._session.execute(stmt)
+        await self._session.flush()
+        if isinstance(result, CursorResult):
+            return (result.rowcount or 0) > 0
+        return False
+
+
+class SharedStartupRepository:
+    """Manages global shared startup/contact cache and 14-day founder saturation caps."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def upsert_startup(
+        self,
+        *,
+        domain: str,
+        company_name: str,
+        website_url: str,
+        description: str | None = None,
+        funding_summary: str | None = None,
+        funding_stage: str | None = None,
+        employee_band: EmployeeBand | None = None,
+        signal_source: str | None = None,
+        signal_url: str | None = None,
+        raw_metadata: dict[str, Any] | None = None,
+    ) -> SharedStartup:
+        """Insert or refresh a shared startup keyed by normalized domain."""
+        normalized_domain = domain.strip().lower()
+        stmt = select(SharedStartup).where(SharedStartup.domain == normalized_domain)
+        existing = await self._session.scalar(stmt)
+        now = datetime.now(UTC)
+
+        if existing is not None:
+            existing.company_name = company_name
+            existing.website_url = website_url
+            existing.description = description
+            existing.funding_summary = funding_summary
+            existing.funding_stage = funding_stage
+            existing.employee_band = employee_band.value if employee_band else None
+            existing.signal_source = signal_source
+            existing.signal_url = signal_url
+            if raw_metadata is not None:
+                existing.raw_metadata = raw_metadata
+            existing.last_enriched_at = now
+            await self._session.flush()
+            return existing
+
+        startup = SharedStartup(
+            domain=normalized_domain,
+            company_name=company_name,
+            website_url=website_url,
+            description=description,
+            funding_summary=funding_summary,
+            funding_stage=funding_stage,
+            employee_band=employee_band.value if employee_band else None,
+            signal_source=signal_source,
+            signal_url=signal_url,
+            raw_metadata=raw_metadata or {},
+            last_enriched_at=now,
+        )
+        self._session.add(startup)
+        await self._session.flush()
+        return startup
+
+    async def upsert_contact(
+        self,
+        *,
+        startup_id: uuid.UUID,
+        full_name: str,
+        contact_email: str,
+        email_source: str,
+        role_title: str | None = None,
+        verification_status: VerificationStatus = VerificationStatus.VERIFIED,
+        linkedin_url: str | None = None,
+        x_handle: str | None = None,
+    ) -> SharedContact:
+        """Store or refresh a verified contact with mandatory source transparency URL."""
+        normalized_email = contact_email.strip().lower()
+        stmt = select(SharedContact).where(SharedContact.contact_email == normalized_email)
+        existing = await self._session.scalar(stmt)
+        now = datetime.now(UTC)
+
+        if existing is not None:
+            existing.startup_id = startup_id
+            existing.full_name = full_name
+            existing.role_title = role_title
+            existing.email_source = email_source
+            existing.verification_status = verification_status.value
+            existing.linkedin_url = linkedin_url
+            existing.x_handle = x_handle
+            existing.last_verified_at = now
+            await self._session.flush()
+            return existing
+
+        contact = SharedContact(
+            startup_id=startup_id,
+            full_name=full_name,
+            role_title=role_title,
+            contact_email=normalized_email,
+            email_source=email_source,
+            verification_status=verification_status.value,
+            linkedin_url=linkedin_url,
+            x_handle=x_handle,
+            last_verified_at=now,
+        )
+        self._session.add(contact)
+        await self._session.flush()
+        return contact
+
+    async def mark_contact_bounced(self, contact_email: str) -> bool:
+        """Globally mark a bounced contact email invalid across all tenants."""
+        normalized_email = contact_email.strip().lower()
+        stmt = select(SharedContact).where(SharedContact.contact_email == normalized_email)
+        contact = await self._session.scalar(stmt)
+        if contact is None:
+            return False
+        contact.is_bounced = True
+        contact.verification_status = VerificationStatus.INVALID.value
+        await self._session.flush()
+        return True
+
+    async def count_recent_founder_matches(
+        self,
+        contact_email: str,
+        *,
+        window_days: int = 14,
+    ) -> int:
+        """Count distinct users matched to this founder within the sliding window."""
+        cutoff = datetime.now(UTC) - timedelta(days=window_days)
+        stmt = select(func.count(FounderSaturationLog.id)).where(
+            FounderSaturationLog.contact_email == contact_email.strip().lower(),
+            FounderSaturationLog.matched_at >= cutoff,
+        )
+        count = await self._session.scalar(stmt)
+        return int(count or 0)
+
+    async def record_founder_match(
+        self,
+        *,
+        contact_id: uuid.UUID,
+        contact_email: str,
+        user_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        matched_at: datetime | None = None,
+    ) -> FounderSaturationLog:
+        """Record a founder match in the anti-saturation log."""
+        entry = FounderSaturationLog(
+            contact_id=contact_id,
+            contact_email=contact_email.strip().lower(),
+            user_id=user_id,
+            lead_id=lead_id,
+            matched_at=matched_at or datetime.now(UTC),
+        )
+        self._session.add(entry)
+        await self._session.flush()
+        return entry
+
+
+class ApplicationLedgerRepository:
+    """Layer 3 deterministic Application & Outreach Ledger scoped by user_id & workspace_id."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def create_lead(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        startup_id: uuid.UUID,
+        contact_id: uuid.UUID | None = None,
+        match_score: float = 0.0,
+        match_reason: str = "",
+        status: LeadStatus = LeadStatus.DRAFT_READY,
+        retry_until: datetime | None = None,
+        langgraph_thread_id: str | None = None,
+    ) -> Lead:
+        """Create a tenant-scoped startup lead."""
+        lead = Lead(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            startup_id=startup_id,
+            contact_id=contact_id,
+            match_score=match_score,
+            match_reason=match_reason,
+            status=status.value,
+            retry_until=retry_until,
+            langgraph_thread_id=langgraph_thread_id,
+        )
+        self._session.add(lead)
+        await self._session.flush()
+        return lead
+
+    async def get_lead(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+    ) -> Lead | None:
+        """Fetch a lead strictly scoped to user_id and workspace_id."""
+        stmt = select(Lead).where(
+            Lead.id == lead_id,
+            Lead.user_id == user_id,
+            Lead.workspace_id == workspace_id,
+        )
+        return await self._session.scalar(stmt)
+
+    async def record_sent_email(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        startup_id: uuid.UUID,
+        contact_email: str,
+        gmail_thread_id: str,
+        gmail_message_id: str,
+        rfc_message_id_header: str,
+        subject: str,
+        plain_body: str,
+        proof_points_used: list[str],
+        next_followup_at: datetime | None = None,
+        has_resume_attachment: bool = False,
+        sent_at: datetime | None = None,
+    ) -> tuple[EmailThread, SentEmail]:
+        """Create or update an EmailThread and append an immutable SentEmail ledger entry."""
+        lead = await self.get_lead(user_id=user_id, workspace_id=workspace_id, lead_id=lead_id)
+        if lead is None:
+            raise TenantAccessError("Lead not found for authenticated user/workspace.")
+
+        now = sent_at or datetime.now(UTC)
+        thread_stmt = select(EmailThread).where(
+            EmailThread.lead_id == lead_id,
+            EmailThread.user_id == user_id,
+            EmailThread.workspace_id == workspace_id,
+        )
+        thread = await self._session.scalar(thread_stmt)
+
+        if thread is None:
+            thread = EmailThread(
+                user_id=user_id,
+                workspace_id=workspace_id,
+                lead_id=lead_id,
+                startup_id=startup_id,
+                contact_email=contact_email.strip().lower(),
+                gmail_thread_id=gmail_thread_id,
+                last_message_id_header=rfc_message_id_header,
+                last_checked_msg_id=gmail_message_id,
+                subject=subject,
+                proof_points_used=list(proof_points_used),
+                followup_step=0,
+                next_followup_at=next_followup_at,
+                status=EmailThreadStatus.ACTIVE.value,
+            )
+            self._session.add(thread)
+            await self._session.flush()
+            sequence_step = 0
+        else:
+            sequence_step = thread.followup_step + 1
+            thread.followup_step = sequence_step
+            thread.last_message_id_header = rfc_message_id_header
+            thread.last_checked_msg_id = gmail_message_id
+            thread.next_followup_at = next_followup_at
+            combined_proofs = list(dict.fromkeys([*thread.proof_points_used, *proof_points_used]))
+            thread.proof_points_used = combined_proofs
+
+        lead.status = LeadStatus.SENT.value
+        sent_email = SentEmail(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            thread_id=thread.id,
+            gmail_message_id=gmail_message_id,
+            rfc_message_id_header=rfc_message_id_header,
+            recipient_email=contact_email.strip().lower(),
+            subject=subject,
+            plain_body=plain_body,
+            proof_points_used=list(proof_points_used),
+            sequence_step=sequence_step,
+            has_resume_attachment=has_resume_attachment,
+            sent_at=now,
+        )
+        self._session.add(sent_email)
+        await self._session.flush()
+        return thread, sent_email
+
+    async def query_applications(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        company: str | None = None,
+        status: EmailThreadStatus | None = None,
+        days_back: int | None = None,
+        limit: int = 20,
+    ) -> list[tuple[EmailThread, SharedStartup]]:
+        """Deterministic SQL query over Layer 3 applications scoped strictly to tenant."""
+        stmt = (
+            select(EmailThread, SharedStartup)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .where(
+                EmailThread.user_id == user_id,
+                EmailThread.workspace_id == workspace_id,
+            )
+        )
+        if company:
+            pattern = f"%{company.strip().lower()}%"
+            stmt = stmt.where(func.lower(SharedStartup.company_name).like(pattern))
+        if status is not None:
+            stmt = stmt.where(EmailThread.status == status.value)
+        if days_back is not None:
+            cutoff = datetime.now(UTC) - timedelta(days=days_back)
+            stmt = stmt.where(EmailThread.created_at >= cutoff)
+
+        stmt = stmt.order_by(EmailThread.created_at.desc()).limit(limit)
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1]) for row in rows]

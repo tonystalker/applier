@@ -58,15 +58,23 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Part 1 Foundation)
+## 3. High-Level System Topology (Part 1 & Part 2)
 
 ```mermaid
 flowchart LR
-    Dev["Developer / Orchestrator"] -->|"HTTP GET /health, /ready"| API["FastAPI App (app.main)"]
-    API -->|"RequestContext + structlog"| Core["core/ (Settings, TokenCipher, Logging)"]
-    API -->|"SELECT 1 (asyncio.wait_for)"| PG[("PostgreSQL 16 + pgvector")]
-    API -->|"PING (asyncio.wait_for)"| Redis[("Redis 7 Alpine")]
+    Client["Client / Webhook"] -->|"HTTP"| API["FastAPI App (app.main)"]
+    API --> Core["core/ (Settings, TokenCipher, Logging, RequestContext)"]
+    API --> Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
+    API --> Repos["db/repositories.py (Tenant-Scoped Async Repos)"]
+    Memory -->|"AsyncPostgresSaver + AsyncPostgresStore"| PG[("PostgreSQL 16 + pgvector")]
+    Repos -->|"SQLAlchemy 2.0 Async + Alembic"| PG
+    API -->|"PING / Debounce (Part 3)"| Redis[("Redis 7 Alpine")]
 ```
+
+### 3.1 Three-Layer Memory Model (Part 2)
+- **Layer 1 (Canonical Profile & Rules):** `UserProfileSchema` in `LangGraph` `AsyncPostgresStore` namespace `("users", user_id, "workspaces", workspace_id, "profile")` + `user_rules` SQL table (`UNIQUE(workspace_id, category)` for overwrite-in-place semantics).
+- **Layer 2 (Proof-Point KB):** Atomic `ProofCardSchema` records in `AsyncPostgresStore` namespace `("users", user_id, "proof_points")` keyed by deterministic `proof_id`.
+- **Layer 3 (Application & Outreach Ledger):** Strict relational tables (`leads`, `email_threads`, `sent_emails`) plus `shared_startups`, `shared_contacts`, and `founder_saturation_log` (14-day anti-spam cap).
 
 ---
 

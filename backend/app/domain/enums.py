@@ -1,0 +1,89 @@
+"""Pure domain enumerations for workspaces, plans, rules, leads, and email threads."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class WorkspaceMode(StrEnum):
+    """Operating mode of a tenant workspace."""
+
+    JOB_HUNT = "JOB_HUNT"
+    PRODUCT_MARKETING = "PRODUCT_MARKETING"
+
+
+class PlanTier(StrEnum):
+    """Subscription entitlement tiers."""
+
+    FREE = "FREE"
+    WEEKLY_SPRINT = "WEEKLY_SPRINT"
+    JOB_PRO = "JOB_PRO"
+    GROWTH = "GROWTH"
+
+
+class RuleCategory(StrEnum):
+    """Overwrite-only preference slots ('Rules That Replace')."""
+
+    TONE = "tone"
+    LENGTH = "length"
+    EXCLUSIONS = "exclusions"
+    CTA_STYLE = "cta_style"
+    SIGN_OFF = "sign_off"
+    ATTACH_RESUME_PDF = "attach_resume_pdf"
+    DAILY_CAP = "daily_cap"
+
+
+class EmployeeBand(StrEnum):
+    """Target company size bands for role routing."""
+
+    BAND_1_30 = "1-30"
+    BAND_31_200 = "31-200"
+    BAND_200_PLUS = "200+"
+
+
+class VerificationStatus(StrEnum):
+    """Email deliverability verification state for shared contacts."""
+
+    VERIFIED = "VERIFIED"
+    CATCH_ALL = "CATCH_ALL"
+    INVALID = "INVALID"
+    UNVERIFIED = "UNVERIFIED"
+
+
+class LeadStatus(StrEnum):
+    """Lifecycle status of a tenant-to-startup match."""
+
+    RETRYING_CONTACT = "RETRYING_CONTACT"
+    DRAFT_READY = "DRAFT_READY"
+    SENT = "SENT"
+    SKIPPED = "SKIPPED"
+    BOUNCED = "BOUNCED"
+
+
+class EmailThreadStatus(StrEnum):
+    """Layer 3 Gmail thread monitoring state machine."""
+
+    ACTIVE = "ACTIVE"
+    REPLIED = "REPLIED"
+    USER_HANDLING = "USER_HANDLING"
+    OOO_PAUSED = "OOO_PAUSED"
+    BOUNCED = "BOUNCED"
+    COMPLETED = "COMPLETED"
+
+
+class OAuthProvider(StrEnum):
+    """Supported OAuth providers stored encrypted at rest."""
+
+    GOOGLE_GMAIL = "GOOGLE_GMAIL"
+    GOOGLE_CALENDAR = "GOOGLE_CALENDAR"
+
+
+class ProofCategory(StrEnum):
+    """Category of an atomic Layer 2 Proof Card."""
+
+    PROJECT = "project"
+    EXPERIENCE = "experience"
+    METRIC = "metric"
+    CASE_STUDY = "case_study"
+    PRODUCT_CAPABILITY = "product_capability"
+    PUBLICATION = "publication"

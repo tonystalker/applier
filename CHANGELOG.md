@@ -66,3 +66,68 @@ uv run uvicorn app.main:app --app-dir backend --port 8000
 curl http://localhost:8000/health
 curl http://localhost:8000/ready
 ```
+
+---
+
+## [Part 2] — Multi-Tenant Database Schema & 3-Layer Memory Foundation (2026-11-28)
+
+### 1. What Was Built
+- Added `alembic` and `langgraph-checkpoint-postgres` dependencies (plus `aiosqlite` for fast in-memory SQL integration tests) in `pyproject.toml` and wired `make migrate` in `Makefile`.
+- Created pure domain enums and Pydantic v2 schemas:
+  - `backend/app/domain/enums.py` — `WorkspaceMode`, `PlanTier`, `RuleCategory`, `EmployeeBand`, `VerificationStatus`, `LeadStatus`, `EmailThreadStatus`, `OAuthProvider`, `ProofCategory`.
+  - `backend/app/domain/memory.py` — `UserProfileSchema` (Layer 1), `ProofCardSchema` + `deterministic_proof_id()` (Layer 2), and `EmailTypeConfig` (reusable playbook schema).
+- Created async SQLAlchemy 2.0 layer and Alembic migrations:
+  - `backend/app/db/base.py` — `Base`, `TimestampMixin`, deterministic constraint `NAMING_CONVENTION`, `JSONBCompat`, `StringArrayCompat`.
+  - `backend/app/db/session.py` — `create_db_engine()`, `create_session_factory()`, `DatabaseManager`.
+  - `backend/app/db/models.py` — 11 ORM tables: `users`, `workspaces`, `oauth_credentials`, `user_rules`, `email_types`, `shared_startups`, `shared_contacts`, `leads`, `email_threads`, `sent_emails`, `founder_saturation_log`.
+  - `backend/app/db/repositories.py` — Strictly tenant-scoped `WorkspaceRepository`, `OAuthCredentialRepository`, `UserRuleRepository`, `SharedStartupRepository`, and `ApplicationLedgerRepository`.
+  - `alembic.ini`, `backend/alembic/env.py`, `backend/alembic/script.py.mako`, `backend/alembic/versions/20261128_0001_initial_multi_tenant_schema.py`.
+- Created LangGraph persistence & memory layer:
+  - `backend/app/memory/store.py` — `TenantMemoryStore` (wrapping LangGraph `BaseStore` with tenant-scoped namespaces) and `LangGraphPersistenceManager` (managing `AsyncPostgresSaver` & `AsyncPostgresStore` lifecycles + `to_psycopg_dsn()`).
+- Added unit and integration tests:
+  - `tests/unit/test_memory_schemas.py`
+  - `tests/unit/test_alembic_migration.py`
+  - `tests/integration/test_repositories_and_memory.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** Relational state, encrypted credentials, shared startup cache, and Layer 3 outreach ledger live in PostgreSQL via SQLAlchemy 2.0 async repositories; durable HITL graph checkpoints (`AsyncPostgresSaver`) and Layer 1/2 semantic memory (`AsyncPostgresStore` + `pgvector`) share the same PostgreSQL instance.
+- **LLD:**
+  - `UserRule` enforces `UNIQUE(workspace_id, category)` and `UserRuleRepository.upsert_rule()` overwrites matching rule slots in-place.
+  - `Lead` enforces `UNIQUE(workspace_id, startup_id)` to prevent duplicate outreach to the same company within a workspace.
+  - `OAuthCredentialRepository` encrypts access/refresh tokens via `TokenCipher` before persisting.
+  - `TenantMemoryStore` isolates Layer 1 profiles under `("users", user_id, "workspaces", workspace_id, "profile")` (key `"canonical"`) and Layer 2 Proof Cards under `("users", user_id, "proof_points")` (keyed by deterministic `proof_id`).
+- **Behind the Scenes:** `LangGraphPersistenceManager` strips `+psycopg` into raw `postgresql://` DSNs required by `AsyncPostgresSaver.from_conn_string` / `AsyncPostgresStore.from_conn_string` and manages both async context managers safely inside an `AsyncExitStack` so startup errors close partial pools cleanly.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: 3 Distinct Memory Layers Instead of a Single RAG Vector Store**
+  - **Rationale:** Operational ledger queries (*"Which YC startups did I email last week?"*) and rule overrides (*"keep emails under 4 lines"*) require deterministic SQL uniqueness and overwrite semantics that append-only vector chunks cannot guarantee.
+- **Decision B: Shared Central `shared_startups` + `shared_contacts` Cache with Per-Tenant `leads`**
+  - **Rationale:** Scraping and verifying founder emails once centrally keeps enrichment COGS at ~$0.60–$1.40/user/mo while enabling global bounce invalidation and the 14-day `founder_saturation_log` anti-spam cap.
+- **Decision C: Strict `user_id`/`workspace_id` Parameters on All Repository & Store Methods**
+  - **Rationale:** Enforces tenant isolation at the persistence boundary (`TenantAccessError`) rather than relying solely on API route filters or LLM prompt compliance.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Per-Tenant Startup Scraping & Isolated Contact Tables**
+  - **Why Rejected:** Multiplies enrichment API costs linearly with user count and prevents cross-tenant bounce protection and founder saturation capping.
+- **Alternative B: Storing Writing Rules in Append-Only Chat History or Vector Memory**
+  - **Why Rejected:** Causes rule contradiction drift (*"under 4 lines"* conflicting with an older *"write detailed 12-line pitches"* chunk) and bloats system prompts.
+- **Alternative C: Storing Unencrypted OAuth Refresh Tokens in JSONB**
+  - **Why Rejected:** Fails Google CASA Tier 2 security audit requirements for restricted Gmail scopes (`gmail.modify`, `gmail.readonly`).
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Sync dependencies (includes alembic, langgraph-checkpoint-postgres, aiosqlite)
+uv sync --all-groups
+
+# 2. Lint, format check, and strict mypy
+uv run ruff check backend tests
+uv run ruff format --check backend tests
+uv run mypy backend/app
+
+# 3. Run unit + in-memory SQL integration tests
+uv run pytest -v
+
+# 4. (When Docker Postgres is running) Apply Alembic migrations
+docker compose up -d postgres redis
+uv run alembic upgrade head
+```
