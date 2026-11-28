@@ -890,16 +890,20 @@ class ContactWaterfallService:
                 reverse=True,
             )
             winner = verified_pool[0]
-            saved_contact = await startup_repo.upsert_contact(
-                startup_id=startup_id,
-                full_name=winner.full_name,
-                contact_email=winner.contact_email,
-                email_source=winner.email_source,
-                role_title=winner.role_title,
-                verification_status=VerificationStatus.VERIFIED,
-                linkedin_url=winner.linkedin_url,
-                x_handle=winner.x_handle,
-            )
+            saved_contact: SharedContact | None = None
+            for idx, verified_cand in enumerate(verified_pool[:5]):
+                persisted = await startup_repo.upsert_contact(
+                    startup_id=startup_id,
+                    full_name=verified_cand.full_name,
+                    contact_email=verified_cand.contact_email,
+                    email_source=verified_cand.email_source,
+                    role_title=verified_cand.role_title,
+                    verification_status=VerificationStatus.VERIFIED,
+                    linkedin_url=verified_cand.linkedin_url,
+                    x_handle=verified_cand.x_handle,
+                )
+                if idx == 0:
+                    saved_contact = persisted
             return ContactResolutionOutcome(
                 resolved=True,
                 contact=winner,

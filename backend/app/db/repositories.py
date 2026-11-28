@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -584,6 +584,12 @@ class SharedStartupRepository:
     ) -> tuple[bool, FounderSaturationLog | None]:
         """Atomically reserve a founder saturation slot if below the 14-day cap."""
         normalized_email = contact_email.strip().lower()
+        bind = self._session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            await self._session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:email))"),
+                {"email": normalized_email},
+            )
         existing_stmt = select(FounderSaturationLog).where(
             FounderSaturationLog.contact_id == contact_id,
             FounderSaturationLog.user_id == user_id,
