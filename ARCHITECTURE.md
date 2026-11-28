@@ -58,7 +58,7 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–4)
+## 3. High-Level System Topology (Parts 1–5)
 
 ```mermaid
 flowchart LR
@@ -72,13 +72,17 @@ flowchart LR
     Intake -->|"PDF"| PDF["pypdf Extractor"]
     Intake -->|"RPUSH + 4s Sliding ZSET"| Redis[("Redis 7 Alpine")]
     Worker["DebounceWorker (--mode debounce)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
-    Worker -->|"Send OutboundCard"| Adapters
-    Recrawl["WeeklyRecrawlWorker (--mode recrawl)"] -->|"Stale >7d Links"| Pipeline["LinkIngestionPipeline"]
+    Worker -->|"MergedTurn + RunnableConfig"| Agent["ConversationalMemoryAgent (LangGraph)"]
+    Agent -->|"query_applications"| Repos["db/repositories.py (Tenant-Scoped Async Repos)"]
+    Agent -->|"ingest_user_link"| Pipeline["LinkIngestionPipeline"]
+    Agent -->|"update_profile_tool / search_memory_tool"| Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
+    Agent -->|"OutboundCard"| Adapters
+    Recrawl["WeeklyRecrawlWorker (--mode recrawl)"] -->|"Stale >7d Links"| Pipeline
     Pipeline -->|"GitHub / Jina / Firecrawl / Crawl4AI / Exa"| Crawler["CrawlerRouter"]
     Crawler -->|"ExtractedDocument"| Distiller["LLMProofCardDistiller"]
-    Distiller -->|"Atomic ProofCardSchema"| Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
+    Distiller -->|"Atomic ProofCardSchema"| Memory
     API --> Memory
-    API --> Repos["db/repositories.py (Tenant-Scoped Async Repos)"]
+    API --> Repos
     Memory -->|"AsyncPostgresSaver + AsyncPostgresStore"| PG[("PostgreSQL 16 + pgvector")]
     Repos -->|"SQLAlchemy 2.0 Async + Alembic"| PG
 ```
@@ -98,6 +102,12 @@ flowchart LR
 - **Pluggable Crawler Router (`memory/crawlers.py`):** `GitHubAPIExtractor` (GraphQL pinned repos + REST `/repos`, `/languages`, `/readme`, `/releases`), `JinaReaderExtractor` primary web extractor with thin/JS-wall detection cascading into `FirecrawlExtractor` (`/v1/scrape` + `/v1/map`) and self-hosted `Crawl4AIExtractor`, plus `ExaContentsExtractor` for LinkedIn/press.
 - **Structured Distiller & Upsert (`memory/distiller.py`, `memory/pipeline.py`, `memory/store.py`):** `LLMProofCardDistiller` extracts validated atomic `ProofCardSchema` records, and `TenantMemoryStore.replace_proof_cards_for_source()` upserts by deterministic `proof_id` while pruning stale cards for the same `source_url`.
 - **Weekly Re-Crawl Worker (`workers/recrawl_worker.py`):** `WeeklyRecrawlWorker` (`python -m app.workers --mode recrawl`) scans active tenant workspaces every 7 days across Layer 1 `active_links` and Layer 2 cards with distributed Redis locks.
+
+### 3.4 Onboarding, Rules-That-Replace & Conversational Memory Agent (Part 5)
+- **Domain Contracts (`domain/agent.py`):** `OnboardingField`, `OnboardingAssessment`, `assess_onboarding_completeness()` (dual-mode 5-field completeness check producing concise 1–3 line follow-ups), `ProfilePatch`, `RuleUpdateEcho`, `format_overwrite_confirmation()`, `ApplicationRecordSummary`, and `AgentTurnResult`.
+- **Strict Tenant Runtime Context (`agents/context.py`):** `extract_tenant_context(config)` extracts and validates UUID `(user_id, workspace_id)` strictly from `RunnableConfig["configurable"]`, rejecting missing or spoofed contexts with `TenantAccessError`.
+- **4 Secure Tools (`agents/tools.py`):** `query_applications` (Layer 3 SQL + optional `pgvector`/lexical topic search), `ingest_user_link` (Part 4 crawler/distiller + `active_links` sync), `update_profile_tool` (Layer 1 overwrite-in-place + `user_rules` slot upserts with 1-line confirmation echoes), and `search_memory_tool` (LangMem `create_search_memory_tool` over Layer 2 Proof Cards + `prune_proof_id` deletion).
+- **LangMem Profile Sync & Graph (`agents/profile_manager.py`, `agents/conversational.py`):** `LangMemProfileSync` configures `langmem.create_memory_manager(..., schemas=[UserProfileSchema], enable_inserts=False, enable_updates=True)` while `ConversationalMemoryAgent` (`agent -> tools -> finalize` LangGraph `StateGraph`) guarantees 1-line confirmation echoes, compact canonical system prompts with zero stale-rule bloat, and seamless `DebounceWorker` wiring (`workers/__main__.py`).
 
 ---
 

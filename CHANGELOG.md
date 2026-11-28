@@ -261,3 +261,63 @@ uv run mypy backend/app
 # 2. Run unit + integration tests (including crawler routing, distiller, and weekly recrawl)
 uv run pytest -v
 ```
+
+---
+
+## [Part 5] — Onboarding, Rules-That-Replace & Conversational Memory Agent (2026-11-28)
+
+### 1. What Was Built
+- Updated dependencies, configuration, and environment documentation (`pyproject.toml`, `backend/app/core/config.py`, `.env.example`):
+  - Declared `langchain-core` and `langchain-openai` dependencies plus `langmem` mypy override.
+  - Added `AGENT_MODEL`, `EMBEDDING_MODEL`, and `AGENT_MAX_HISTORY_MESSAGES` settings.
+- Created pure domain contracts for conversational onboarding, rule echoes, and Layer 3 recall (`backend/app/domain/agent.py`, exported in `backend/app/domain/__init__.py`):
+  - `OnboardingField`, `OnboardingAssessment`, `assess_onboarding_completeness()` (checking roles/ICP, links, resume/product summary, locations/exclusions, and sign-off in both `JOB_HUNT` and `PRODUCT_MARKETING` modes and emitting concise 1–3 line prompts).
+  - `RuleUpdateEcho`, `format_overwrite_confirmation()` (collapsing multiline values into deterministic 1-line confirmation echoes on destructive profile/rule overwrites or deletions).
+  - `ProfilePatch`, `ApplicationRecordSummary`, `AgentTurnResult`.
+- Extended async repositories (`backend/app/db/repositories.py`):
+  - Added `WorkspaceRepository.get_default_workspace()` and `WorkspaceRepository.update_workspace_settings()`.
+  - Added `ApplicationLedgerRepository.query_applications_detailed()` supporting deterministic SQL filters (`company`, `status`, `days_back`) plus optional `pgvector` cosine-distance ranking (with Python cosine + lexical fallback for non-Postgres / offline queries) and latest `SentEmail` preview loading.
+- Built tenant-isolated LangGraph agent package (`backend/app/agents/`):
+  - `backend/app/agents/context.py` — `TenantRuntimeContext`, `extract_tenant_context()`, and `build_tenant_runnable_config()` enforcing UUID `(user_id, workspace_id)` injection strictly via `RunnableConfig`.
+  - `backend/app/agents/profile_manager.py` — `AsyncSessionProvider`, `ProfilePersistenceService` (synchronizing Layer 1 `TenantMemoryStore`, SQL `UserRuleRepository`, and `Workspace` metadata via overwrite-in-place semantics), and `LangMemProfileSync` (wrapping `langmem.create_memory_manager(..., schemas=[UserProfileSchema], enable_inserts=False, enable_updates=True, enable_deletes=False)`).
+  - `backend/app/agents/tools.py` — `build_agent_tools()` exposing the 4 secure `StructuredTool`s (`query_applications`, `ingest_user_link`, `update_profile_tool`, `search_memory_tool` delegating Layer 2 search to `langmem.create_search_memory_tool` + `prune_proof_id`) with strict `extra="forbid"` schemas excluding `user_id`/`workspace_id`, plus `OpenAICompatibleEmbeddingClient`.
+  - `backend/app/agents/conversational.py` & `backend/app/agents/__init__.py` — `build_conversational_graph()` (`agent -> tools -> finalize` LangGraph `StateGraph`), `build_conversational_system_prompt()`, `trim_conversation_history()`, and `ConversationalMemoryAgent` (`chat()` + `handle_turn()`).
+- Wired `ConversationalMemoryAgent` into `DebounceWorker` (`backend/app/workers/__main__.py`).
+- Added comprehensive unit and integration tests:
+  - `tests/unit/test_onboarding_and_context.py`
+  - `tests/integration/test_conversational_agent_and_tools.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** Debounced `MergedTurn` bursts from `DebounceWorker` (or direct `chat()` calls) enter `ConversationalMemoryAgent` with an authenticated `RunnableConfig` (`thread_id`, `user_id`, `workspace_id`). The LangGraph `agent` node hydrates current canonical Layer 1 profile + SQL `user_rules` + onboarding completeness into a compact system prompt, routes tool calls through `ToolNode` (`query_applications`, `ingest_user_link`, `update_profile_tool`, `search_memory_tool`), and passes final replies through `finalize` before emitting an `OutboundCard`.
+- **LLD:**
+  - Every tool schema (`QueryApplicationsInput`, `IngestUserLinkInput`, `UpdateProfileInput`, `SearchMemoryInput`) uses `ConfigDict(extra="forbid")` with zero tenant fields; every tool extracts `(user_id, workspace_id)` via `extract_tenant_context(config)` and verifies workspace ownership via `WorkspaceRepository.get_workspace()`.
+  - `ProfilePersistenceService.apply_patch()` keeps `UserProfileSchema`, `user_rules` (`UNIQUE(workspace_id, category)`), and `Workspace` (`mode`, `daily_cap`, `timezone`) consistent and returns 1-line `RuleUpdateEcho`s.
+  - `finalize_node` inspects only current-turn `ToolMessage`s (after the latest `HumanMessage`) to guarantee every destructive overwrite/prune confirmation echo appears verbatim at the top of the reply and appends a 1–3 line onboarding prompt when incomplete.
+- **Behind the Scenes:** Because `InMemoryStore` without an embedding index ignores `query` in `asearch()` (returning `score=None`), `search_memory_tool` delegates to `langmem.create_search_memory_tool` and applies deterministic lexical ranking whenever vector scores are `None`, while preserving native vector similarity ranking when `AsyncPostgresStore` + `pgvector` index is active. Similarly, `query_applications_detailed()` uses SQL `pgvector` `cosine_distance` on PostgreSQL and falls back to Python cosine + lexical scoring on SQLite/offline runs.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: LangMem Profile Pattern (`enable_updates=True`, `enable_inserts=False`) + `user_rules` Slot Upserts vs. Append-Only Memory**
+  - **Rationale:** Append-only chat/vector memories accumulate contradictory instructions (*"under 6 lines"* followed by *"under 4 lines"*), bloating system prompts and causing instruction drift. Overwriting a single canonical `UserProfileSchema` and `UNIQUE(workspace_id, category)` SQL slots keeps prompt size O(1), guarantees deterministic rule replacement, and emits crisp 1-line confirmation echoes on every overwrite.
+- **Decision B: Injecting `user_id` & `workspace_id` Strictly via `RunnableConfig` vs. LLM Tool Parameters**
+  - **Rationale:** Accepting `user_id` or `workspace_id` as LLM tool arguments creates a severe prompt-injection / confused-deputy vulnerability where manipulated inputs could read, overwrite, or delete another tenant's data. By omitting tenant IDs from all tool `args_schema` models and resolving them exclusively from authenticated webhook/middleware `RunnableConfig`, cross-tenant isolation is enforced structurally at the runtime boundary.
+- **Decision C: Explicit `finalize` Graph Node for Confirmation Echoes & Onboarding Follow-Ups**
+  - **Rationale:** Relying solely on system prompt instructions for mandatory 1-line confirmation echoes leaves room for LLM omission. A deterministic `finalize` node inspects current-turn tool outputs and prepends any missing 1-line overwrite echo before returning to the user.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Append-Only Conversation Summaries or Unbounded Rule Lists**
+  - **Why Rejected:** Leads to prompt bloat, rising token COGS, and conflicting style rules when users refine preferences over weeks via voice notes.
+- **Alternative B: Exposing `user_id` as an Optional/Required Tool Parameter in LLM Schemas**
+  - **Why Rejected:** Violates multi-tenant security boundaries; an adversarial webpage/PDF or prompt injection could coerce the LLM into querying or mutating another user's workspace.
+- **Alternative C: Multi-Question Onboarding Form Dumps in Chat**
+  - **Why Rejected:** Asking 6–8 questions at once breaks the voice-first executive assistant UX. Assessing missing fields per turn and asking 1–2 concise items (1–3 lines) keeps onboarding effortless over Slack/Telegram/text.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Lint, format check, and strict mypy
+uv run ruff check backend tests
+uv run ruff format --check backend tests
+uv run mypy backend/app
+
+# 2. Run all unit + integration tests (including Part 5 rule replacement, recall, & tenant isolation)
+uv run pytest -v
+```
