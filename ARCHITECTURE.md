@@ -58,7 +58,7 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–6)
+## 3. High-Level System Topology (Parts 1–7)
 
 ```mermaid
 flowchart LR
@@ -70,11 +70,18 @@ flowchart LR
     API -->|"MESSAGE Burst"| Intake
     API -->|"Ingest Startups"| Discovery["SharedDiscoveryService"]
     Intake -->|"First message ack"| Adapters["AdapterRegistry (Slack / Telegram)"]
+    Intake -->|"HITL Button Resume"| Bridge["OutreachHITLChannelBridge"]
     Intake -->|"Audio (.ogg)"| STT["Groq Whisper Turbo"]
     Intake -->|"PDF"| PDF["pypdf Extractor"]
     Intake -->|"RPUSH + 4s Sliding ZSET"| Redis[("Redis 7 Alpine")]
     Worker["DebounceWorker (--mode debounce)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
-    Worker -->|"MergedTurn + RunnableConfig"| Agent["ConversationalMemoryAgent (LangGraph)"]
+    Worker -->|"MergedTurn"| Bridge
+    Bridge -->|"General Chat"| Agent["ConversationalMemoryAgent (LangGraph)"]
+    Bridge -->|"Command(resume=decision)"| HITL["OutreachHITLService (thread_id=lead_{id})"]
+    HITL -->|"Micro-Audit + Top-2 Proofs + Playbook"| Drafter["ZeroSlopDrafterService"]
+    Drafter -->|"Homepage / Changelog / Repo"| Crawler
+    Drafter -->|"Layer 1/2/3"| Repos
+    HITL -->|"OutboundCard (Plain Body + Highlights)"| Adapters
     Agent -->|"query_applications"| Repos["db/repositories.py (Tenant-Scoped Async Repos)"]
     Agent -->|"ingest_user_link"| Pipeline["LinkIngestionPipeline"]
     Agent -->|"update_profile_tool / search_memory_tool"| Memory["memory/ (TenantMemoryStore, LangGraphPersistenceManager)"]
@@ -125,6 +132,11 @@ flowchart LR
 - **Shared Discovery Connectors & Exa Webhook (`services/discovery_connectors.py`, `api/webhooks/exa.py`):** `ExaSearchConnector`, `YCDirectoryIngestor`, `ProductHuntIngestor`, `FundingFeedIngestor`, and `POST /api/v1/webhooks/exa/monitors` (HMAC-SHA256 verified) populate `shared_startups` centrally via `SharedDiscoveryService` with `summary_embedding`.
 - **Verified-Only Contact Waterfall (`services/contact_waterfall.py`):** `ContactWaterfallService` checks `shared_contacts` cache first, runs `BytemineProvider` → `ProspeoProvider` → `ApolloProvider` → `HunterProvider` → `CareerPageContactScraper` (`company_email` fallback), enforces non-bounced `VERIFIED` status + mandatory `email_source` URL via `EmailVerifier`, and assigns 7-day `retry_until` for unresolved startups.
 - **Anti-Saturation Matcher & Morning Drop Worker (`services/matching.py`, `workers/morning_drop_worker.py`):** `StartupMatchingService` ranks shared startups against user Layer 2 Proof-Card embeddings via cosine similarity, enforces the 14-day `founder_saturation_cap` (`FounderSaturationLog`, default max 3 users) with secondary co-founder routing, promotes/expires 7-day `RETRYING_CONTACT` leads, and runs via `MorningDropWorker` (`python -m app.workers --mode morning-drop` / `make run-morning-drop`) respecting user timezone and `daily_cap`.
+
+### 3.6 Zero-Slop Email Drafter, Auto-Highlighter & LangGraph HITL Loop (Part 7)
+- **Domain Contracts (`domain/drafting.py`):** `HITLDecisionKind`, `HITLActionId` (compact <=64-byte Telegram callback IDs), `DEFAULT_EMAIL_PLAYBOOKS`, `MicroAuditHook`, `DraftLLMOutput`, `GeneratedDraft`, `ClassifiedFeedback`, `ApprovedSendPayload`, `HITLReviewOutcome`, `sanitize_plain_body()`, `strip_trailing_signoff()`, `apply_programmatic_signoff()`, `filter_highlighted_phrases()`, `contains_slop_phrase()`, and `build_draft_preview_card()`.
+- **Problem-First Micro-Audit & Typed Drafter (`services/micro_audit.py`, `services/drafter.py`, `db/repositories.py`):** `MicroAuditService` inspects startup homepages/changelogs/GitHub via `CrawlerRouter` using the budget `router_model`; `ZeroSlopDrafterService` checks Layer 3 Ledger (`has_existing_outreach()`) to block duplicates, retrieves top 2 Layer 2 Proof Cards + exact `source_url`, applies Layer 1 `writing_rules` + `EmailTypeRepository` playbooks using the strong `drafter_model`, strips accidental HTML/closing tags, and appends saved `sign_off` deterministically in Python.
+- **Durable LangGraph HITL Graph & Channel Bridge (`agents/outreach_hitl.py`, `services/hitl_router.py`):** `build_outreach_hitl_graph()` models `draft_node → review_interrupt_node → classify_feedback_node` with explicit conditional edges to `apply_one_off_edit_node`, `update_global_rule_node`, `switch_email_type_node`, `toggle_resume_node`, `dispatch_send_node`, and `skip_lead_node` (zero `while True` around `interrupt()`), keyed by `thread_id = f"lead_{lead_id}"`. `OutreachHITLChannelBridge` connects `SlackAdapter`/`TelegramAdapter` button taps (`MessageIntakeService.set_action_handler`) and voice/text replies (`DebounceWorker`), editing draft cards in-place while keeping `plain_body` free of HTML tags.
 
 ---
 

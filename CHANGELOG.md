@@ -385,3 +385,62 @@ uv run mypy backend/app
 # 2. Run all unit + integration tests (including Part 6 discovery, waterfall, saturation & morning drop)
 uv run pytest -v
 ```
+
+
+---
+
+## [Part 7] — Zero-Slop Email Drafter, Auto-Highlighter & LangGraph HITL Approval Loop (2026-11-28)
+
+### 1. What Was Built
+- Extended model-tier and micro-audit configuration (`backend/app/core/config.py`, `.env.example`):
+  - Added `DRAFTER_MODEL` (`gpt-4o`, strong frontier copywriter), `ROUTER_MODEL` (`gpt-4o-mini`, budget micro-audit & HITL feedback router), `MICRO_AUDIT_MAX_PAGES`, and `MICRO_AUDIT_TIMEOUT_SECONDS`.
+- Created pure drafting domain contracts, sanitizers, and channel preview builder (`backend/app/domain/drafting.py`, exported in `backend/app/domain/__init__.py`):
+  - `HITLDecisionKind`, `HITLActionId` (compact action IDs fitting Telegram's 64-byte `callback_data` cap), `DEFAULT_EMAIL_PLAYBOOKS` (`founder_technical_pitch`, `short_audit`, `short_referral`, `product_beta_invite`, `b2b_partnership`), `MicroAuditHook`, `DraftLLMOutput`, `GeneratedDraft`, `ClassifiedFeedback`, `ApprovedSendPayload`, and `HITLReviewOutcome`.
+  - `sanitize_plain_body()`, `strip_trailing_signoff()`, `apply_programmatic_signoff()`, `filter_highlighted_phrases()`, `contains_slop_phrase()`, and `build_draft_preview_card()` preserving clean plain text in `OutboundCard.body` while forwarding `highlighted_phrases` to adapters.
+- Extended async repositories (`backend/app/db/repositories.py`):
+  - Added `EmailTypeRepository` (`ensure_system_playbooks()`, `upsert_workspace_playbook()`, `get_playbook()`, `list_playbooks()`).
+  - Extended `ApplicationLedgerRepository` with `get_lead_with_context()` (loading primary + verified company fallback contact), `has_existing_outreach()` (Layer 3 duplicate check), and `update_lead_status()`.
+- Built micro-audit hook generator and zero-slop drafter (`backend/app/services/micro_audit.py`, `backend/app/services/drafter.py`, `backend/app/services/__init__.py`):
+  - `MicroAuditService` inspects startup homepages/changelogs/GitHub via SSRF-guarded `CrawlerRouter` and extracts one verifiable opening observation using `router_model` (rejecting generic slop and falling back cleanly when sites are unreachable).
+  - `ZeroSlopDrafterService` enforces Layer 3 duplicate blocking (`DuplicateOutreachError`), retrieves top 2 Layer 2 Proof Cards + exact `source_url`s, applies Layer 1 `writing_rules` + active playbook via `drafter_model`, strips any accidental HTML/closing lines, and injects `sign_off` deterministically in Python.
+- Built durable LangGraph HITL approval graph and channel bridge (`backend/app/agents/outreach_hitl.py`, `backend/app/agents/__init__.py`, `backend/app/services/hitl_router.py`, `backend/app/services/debouncer.py`, `backend/app/main.py`, `backend/app/workers/__main__.py`):
+  - `HITLFeedbackClassifier` and `build_outreach_hitl_graph()` implementing `draft_node → review_interrupt_node → classify_feedback_node` with explicit conditional edges to `apply_one_off_edit_node`, `update_global_rule_node`, `switch_email_type_node`, `toggle_resume_node`, `dispatch_send_node`, and `skip_lead_node` (zero `while True` around `interrupt()`), keyed by `thread_id = f"lead_{lead_id}"`.
+  - `OutreachHITLService` (`start_review()`, `resume_review()`, `set_preview_message_id()`) and `OutreachHITLChannelBridge` + `RedisHITLSessionRegistry` wired into FastAPI `wire_hitl_services()` (`BUTTON_ACTION` webhook handling) and `DebounceWorker` (`handle_turn()`).
+- Added unit and integration tests:
+  - `tests/unit/test_drafting_domain_and_micro_audit.py`
+  - `tests/integration/test_drafter_and_hitl_loop.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** `OutreachHITLService.start_review()` starts a durable LangGraph thread (`thread_id = f"lead_{lead_id}"`). `draft_node` invokes `ZeroSlopDrafterService` (which checks Layer 3 Ledger, runs `MicroAuditService`, fetches top 2 Layer 2 Proof Cards + exact URLs, applies Layer 1 rules + `EmailTypeRepository` playbook, and appends `sign_off` programmatically) and passes the clean `OutboundCard` to `review_interrupt_node`. `review_interrupt_node` pauses cleanly via `interrupt(...)`; `OutreachHITLChannelBridge` posts the card to Slack (`*bold*`) or Telegram (`<b><u>...</u></b>`) and tracks the active lead pointer. When the user taps an inline button or replies by voice/text, `Command(resume=decision)` resumes the checkpoint through `classify_feedback_node`, routing via graph edges either back through `draft_node` (one-off edit, global rule save, or playbook switch), `toggle_resume_node → review_interrupt_node`, or terminally to `dispatch_send_node` / `skip_lead_node`.
+- **LLD:**
+  - `review_interrupt_node` is strictly side-effect-free so LangGraph's top-of-node replay on `Command(resume=...)` never duplicates outbound Slack/Telegram messages or crawls.
+  - `cached_hook` is persisted in `OutreachHITLState` so one-off edits, global rule updates, and playbook switches do not re-crawl the startup website.
+  - `HITLActionId` values (`hitl_send`, `hitl_co`, `hitl_pb`, `hitl_res`, `hitl_skip`) paired with 36-char lead UUIDs stay <= 46 UTF-8 bytes, respecting Telegram's 64-byte `callback_data` ceiling.
+- **Behind the Scenes:** Even if an upstream LLM ignores instructions and emits `<b>` tags, `**markdown**`, or a trailing `"Best,\nAlice"`, `apply_programmatic_signoff()` strips HTML/markdown and trailing closings before appending the user's canonical `sign_off`, while `filter_highlighted_phrases()` verifies every highlight span exists verbatim inside the final `plain_body`.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: Explicit LangGraph Graph-Edge Edit Loops vs. `while True` Around `interrupt()`**
+  - **Rationale:** When LangGraph resumes from a Postgres checkpoint (`AsyncPostgresSaver`), it replays the interrupted node from line 1. Wrapping `interrupt()` in a `while True` loop inside one node breaks replay indexing, risks duplicate side effects, and hides state transitions. Separating `draft_node`, `review_interrupt_node`, `classify_feedback_node`, and handler nodes with explicit edges guarantees deterministic checkpoint replay across process restarts.
+- **Decision B: Programmatic Sign-Off Injection & Plain-Text Adapter Separation vs. Prompt-Only Signing / Inline HTML**
+  - **Rationale:** Prompting an LLM to append a signature frequently causes double sign-offs or formatting drift, while storing HTML/Markdown tags in the draft body risks leaking `<b>` or `*bold*` markup into Gmail `plain_body`. Stripping formatting and appending `sign_off` in Python guarantees clean Gmail payloads while keeping `highlighted_phrases` native to Slack/Telegram cards.
+- **Decision C: Model-Tier Routing (`router_model` for Micro-Audit/Classification + `drafter_model` for Copy)**
+  - **Rationale:** Routing micro-audit extraction and HITL feedback intent classification to a fast budget model (`gpt-4o-mini`) while reserving the frontier model (`gpt-4o`) for final zero-slop copy preserves the 70–85% SaaS gross margin target without sacrificing email quality.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Single-Node `while True: decision = interrupt(...)` Approval Loop**
+  - **Why Rejected:** Violates LangGraph checkpoint replay semantics, causing non-deterministic resume behavior or duplicated API calls after server restarts.
+- **Alternative B: Storing Slack/Telegram Highlight Tags Directly in `plain_body`**
+  - **Why Rejected:** Leaks raw `<b><u>` or `*mrkdwn*` syntax into outgoing Gmail messages and forces brittle regex un-rendering before email dispatch.
+- **Alternative C: Using the Frontier Drafter Model for Feedback Classification & Page Extraction**
+  - **Why Rejected:** Unnecessarily increases per-lead token COGS and latency on interactive voice/button review turns where a fast budget classifier suffices.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Lint, format check, and strict mypy
+uv run ruff format --check backend tests
+uv run ruff check backend tests
+uv run mypy backend/app
+
+# 2. Run all unit + integration tests (including Part 7 drafter, micro-audit & durable HITL loop)
+uv run pytest -v
+```
