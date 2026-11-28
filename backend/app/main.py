@@ -11,11 +11,17 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from app.adapters.registry import AdapterRegistry
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
+from app.agents.profile_manager import AsyncSessionProvider
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
 from app.api.webhooks import webhooks_router
@@ -29,6 +35,7 @@ from app.core.logging import (
 )
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import MessageIntakeService, RedisDebounceBuffer
+from app.services.discovery_connectors import SharedDiscoveryService
 from app.services.pdf_parser import PDFParserService
 from app.services.stt import GroqWhisperSTTService
 
@@ -92,6 +99,27 @@ def wire_messaging_services(
         )
 
 
+def wire_discovery_services(
+    app: FastAPI,
+    *,
+    db_engine: AsyncEngine,
+    settings: Settings,
+    http_client: httpx.AsyncClient | None = None,
+) -> None:
+    """Attach Part 6 SharedDiscoveryService to app.state for Exa Monitor webhooks."""
+    if getattr(app.state, "discovery_service", None) is None:
+        session_factory = async_sessionmaker(
+            db_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        app.state.discovery_service = SharedDiscoveryService.from_settings(
+            settings,
+            session_provider=AsyncSessionProvider(session_factory=session_factory),
+            http_client=http_client,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize and gracefully dispose infrastructure pools on startup/shutdown."""
@@ -128,6 +156,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     wire_messaging_services(
         app,
         redis_client=redis_client,
+        settings=settings,
+        http_client=shared_http,
+    )
+    wire_discovery_services(
+        app,
+        db_engine=engine,
         settings=settings,
         http_client=shared_http,
     )

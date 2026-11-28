@@ -26,7 +26,10 @@ from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import RedisDebounceBuffer, TurnHandler
+from app.services.discovery_connectors import SharedDiscoveryService
+from app.services.matching import StartupMatchingService
 from app.workers.debounce_worker import DebounceWorker
+from app.workers.morning_drop_worker import MorningDropWorker
 from app.workers.recrawl_worker import WeeklyRecrawlWorker
 
 logger = get_logger(__name__)
@@ -203,18 +206,74 @@ async def _run_recrawl_worker() -> None:
         await db.dispose()
 
 
+async def _run_morning_drop_worker() -> None:
+    settings = get_settings()
+    configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
+
+    db = DatabaseManager.from_settings(settings)
+    redis_client = Redis.from_url(
+        settings.redis_url,
+        encoding="utf-8",
+        decode_responses=True,
+    )
+    http_client = httpx.AsyncClient(timeout=30.0)
+    persistence = LangGraphPersistenceManager.from_settings(
+        settings,
+        index_config=_build_proof_index_config(settings, http_client=http_client),
+    )
+
+    try:
+        await persistence.open(setup_tables=True)
+        if persistence.store is None:
+            raise RuntimeError("LangGraph AsyncPostgresStore failed to initialize.")
+
+        session_provider = AsyncSessionProvider(session_factory=db.session_factory)
+        memory_store = TenantMemoryStore(persistence.store)
+        discovery_service = SharedDiscoveryService.from_settings(
+            settings,
+            session_provider=session_provider,
+            http_client=http_client,
+        )
+        matching_service = StartupMatchingService.from_settings(
+            settings,
+            session_provider=session_provider,
+            memory_store=memory_store,
+            discovery_service=discovery_service,
+        )
+        worker = MorningDropWorker(
+            session_provider=session_provider,
+            matching_service=matching_service,
+            discovery_service=discovery_service,
+            redis_client=redis_client,
+            drop_hour_local=settings.morning_drop_hour_local,
+            drop_window_minutes=settings.morning_drop_window_minutes,
+            poll_interval_seconds=settings.morning_drop_poll_interval_seconds,
+        )
+
+        stop_event = asyncio.Event()
+        _install_signal_handlers(stop_event)
+        await worker.run_forever(stop_event)
+    finally:
+        await http_client.aclose()
+        await redis_client.aclose()
+        await persistence.close()
+        await db.dispose()
+
+
 def main() -> None:
     """CLI entrypoint for `python -m app.workers`."""
     parser = argparse.ArgumentParser(description="Outreach Agent background worker runner")
     parser.add_argument(
         "--mode",
-        choices=("debounce", "recrawl"),
+        choices=("debounce", "recrawl", "morning-drop"),
         default="debounce",
         help="Worker loop to execute (default: debounce)",
     )
     args = parser.parse_args()
     if args.mode == "recrawl":
         asyncio.run(_run_recrawl_worker())
+    elif args.mode == "morning-drop":
+        asyncio.run(_run_morning_drop_worker())
     else:
         asyncio.run(_run_debounce_worker())
 

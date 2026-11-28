@@ -1,20 +1,21 @@
-.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl gen-key
+.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl run-morning-drop gen-key
 
 help:
 	@echo "Available commands:"
-	@echo "  make install     Install dependencies with uv"
-	@echo "  make lint        Run ruff linter"
-	@echo "  make format      Format code with ruff"
-	@echo "  make typecheck   Run mypy strict type checks"
-	@echo "  make test        Run all pytest suites"
-	@echo "  make test-unit   Run unit tests only"
-	@echo "  make up          Start local Postgres (pgvector) and Redis"
-	@echo "  make down        Stop local infrastructure containers"
-	@echo "  make logs        Tail infrastructure container logs"
-	@echo "  make run-api     Start FastAPI dev server with reload"
-	@echo "  make run-worker  Start 4s debounce worker"
-	@echo "  make run-recrawl Start weekly link re-crawl worker"
-	@echo "  make gen-key     Generate a new Fernet encryption key"
+	@echo "  make install          Install dependencies with uv"
+	@echo "  make lint             Run ruff linter"
+	@echo "  make format           Format code with ruff"
+	@echo "  make typecheck        Run mypy strict type checks"
+	@echo "  make test             Run all pytest suites"
+	@echo "  make test-unit        Run unit tests only"
+	@echo "  make up               Start local Postgres (pgvector) and Redis"
+	@echo "  make down             Stop local infrastructure containers"
+	@echo "  make logs             Tail infrastructure container logs"
+	@echo "  make run-api          Start FastAPI dev server with reload"
+	@echo "  make run-worker       Start 4s debounce worker"
+	@echo "  make run-recrawl      Start weekly link re-crawl worker"
+	@echo "  make run-morning-drop Start timezone-aware Morning Drop worker"
+	@echo "  make gen-key          Generate a new Fernet encryption key"
 
 install:
 	uv sync --all-groups
@@ -55,6 +56,9 @@ run-worker:
 
 run-recrawl:
 	PYTHONPATH=backend uv run python -m app.workers --mode recrawl
+
+run-morning-drop:
+	PYTHONPATH=backend uv run python -m app.workers --mode morning-drop
 
 gen-key:
 	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

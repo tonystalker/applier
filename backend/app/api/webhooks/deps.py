@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request, status
 from app.adapters.registry import AdapterRegistry
 from app.services.channel_identity import ChannelIdentityStore
 from app.services.debouncer import MessageIntakeService
+from app.services.discovery_connectors import SharedDiscoveryService
 
 
 def get_adapter_registry(request: Request) -> AdapterRegistry:
@@ -38,5 +39,16 @@ def get_intake_service(request: Request) -> MessageIntakeService:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Message intake service is not initialized.",
+        )
+    return service
+
+
+def get_discovery_service(request: Request) -> SharedDiscoveryService:
+    """Return configured SharedDiscoveryService from app.state."""
+    service: SharedDiscoveryService | None = getattr(request.app.state, "discovery_service", None)
+    if service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Shared discovery service is not initialized.",
         )
     return service
