@@ -23,6 +23,7 @@ dependencies = [
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
     "pypdf>=7.2.0",
+    "python-multipart>=0.0.20",
     "redis>=5.2.0",
     "sqlalchemy[asyncio]>=2.0.36",
     "structlog>=24.4.0",

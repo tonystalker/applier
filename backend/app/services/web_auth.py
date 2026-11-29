@@ -1,0 +1,246 @@
+"""Signed stateless + revocable Web App session tokens & magic-link auth."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+from redis.asyncio import Redis
+
+from app.core.config import Settings, resolve_request_settings
+from app.core.logging import bind_request_context
+from app.core.security import RequestContext
+
+
+class SessionTokenClaims(BaseModel):
+    """Verified session claims extracted from Bearer header or HttpOnly cookie."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    jti: str = Field(min_length=8)
+    user_id: str = Field(min_length=1)
+    workspace_id: str = Field(min_length=1)
+    email: str = Field(min_length=3)
+    iat: int
+    exp: int
+
+
+class WebAuthError(RuntimeError):
+    """Raised when magic-link verification or session validation fails."""
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(encoded: str) -> bytes:
+    padding = "=" * (-len(encoded) % 4)
+    return base64.urlsafe_b64decode((encoded + padding).encode("ascii"))
+
+
+class WebSessionService:
+    """Issues and verifies HMAC-SHA256 signed session tokens with Redis revocation & OTPs."""
+
+    def __init__(
+        self,
+        *,
+        secret_key: str,
+        redis_client: Redis | None = None,
+        session_ttl_seconds: int = 604800,
+        magic_link_ttl_seconds: int = 900,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._secret = secret_key.encode("utf-8")
+        self._redis = redis_client
+        self._session_ttl = session_ttl_seconds
+        self._magic_ttl = magic_link_ttl_seconds
+        self._clock = clock or time.time
+        self._local_magic_codes: dict[str, tuple[str, str | None, int]] = {}
+        self._local_revoked: set[str] = set()
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        redis_client: Redis | None = None,
+    ) -> WebSessionService:
+        """Build WebSessionService from application Settings."""
+        return cls(
+            secret_key=settings.secret_key.get_secret_value(),
+            redis_client=redis_client,
+            session_ttl_seconds=settings.session_ttl_seconds,
+            magic_link_ttl_seconds=settings.magic_link_ttl_seconds,
+        )
+
+    async def create_magic_code(self, *, email: str, full_name: str | None = None) -> str:
+        """Issue a single-use 6-digit login code / magic token bound to email."""
+        normalized_email = email.strip().lower()
+        if "@" not in normalized_email or len(normalized_email) < 5:
+            raise WebAuthError("Valid email address is required.")
+        code = f"{secrets.randbelow(900000) + 100000}"
+        payload = json.dumps({"email": normalized_email, "full_name": full_name})
+        key = f"auth:magic:{normalized_email}:{code}"
+        if self._redis is not None:
+            await self._redis.set(key, payload, ex=self._magic_ttl)
+        else:
+            self._local_magic_codes[key] = (
+                normalized_email,
+                full_name,
+                int(self._clock()) + self._magic_ttl,
+            )
+        return code
+
+    async def consume_magic_code(
+        self,
+        *,
+        email: str,
+        code: str,
+    ) -> tuple[str, str | None] | None:
+        """Consume a single-use magic login code for email."""
+        normalized_email = email.strip().lower()
+        cleaned_code = code.strip()
+        if not normalized_email or not cleaned_code:
+            return None
+        key = f"auth:magic:{normalized_email}:{cleaned_code}"
+        if self._redis is not None:
+            raw = await self._redis.getdel(key)
+            if not raw:
+                return None
+            data: dict[str, Any] = json.loads(raw)
+            return str(data["email"]), data.get("full_name")
+
+        entry = self._local_magic_codes.pop(key, None)
+        if entry is None:
+            return None
+        stored_email, full_name, exp = entry
+        if int(self._clock()) > exp:
+            return None
+        return stored_email, full_name
+
+    def issue_session_token(
+        self,
+        *,
+        user_id: uuid.UUID | str,
+        workspace_id: uuid.UUID | str,
+        email: str,
+    ) -> tuple[str, SessionTokenClaims]:
+        """Sign an immutable session token carrying user_id and workspace_id."""
+        now = int(self._clock())
+        claims = SessionTokenClaims(
+            jti=uuid.uuid4().hex,
+            user_id=str(user_id),
+            workspace_id=str(workspace_id),
+            email=email.strip().lower(),
+            iat=now,
+            exp=now + self._session_ttl,
+        )
+        payload_b64 = _b64url_encode(claims.model_dump_json().encode("utf-8"))
+        sig = hmac.new(self._secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        sig_b64 = _b64url_encode(sig)
+        return f"{payload_b64}.{sig_b64}", claims
+
+    async def verify_session_token(self, token: str) -> SessionTokenClaims:
+        """Verify token signature, expiration, and Redis revocation list."""
+        cleaned = (token or "").strip()
+        if "." not in cleaned:
+            raise WebAuthError("Malformed session token.")
+        payload_b64, sig_b64 = cleaned.split(".", 1)
+        expected_sig = _b64url_encode(
+            hmac.new(self._secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        )
+        if not hmac.compare_digest(expected_sig, sig_b64):
+            raise WebAuthError("Invalid session token signature.")
+
+        try:
+            claims = SessionTokenClaims.model_validate_json(_b64url_decode(payload_b64))
+        except Exception as exc:
+            raise WebAuthError("Invalid session token claims.") from exc
+
+        if int(self._clock()) >= claims.exp:
+            raise WebAuthError("Session token has expired.")
+
+        if self._redis is not None:
+            revoked = await self._redis.get(f"auth:revoked:{claims.jti}")
+            if revoked:
+                raise WebAuthError("Session token has been revoked.")
+        elif claims.jti in self._local_revoked:
+            raise WebAuthError("Session token has been revoked.")
+
+        return claims
+
+    async def revoke_token(self, token: str) -> None:
+        """Revoke a session token until its natural expiration."""
+        try:
+            claims = await self.verify_session_token(token)
+        except WebAuthError:
+            return
+        ttl = max(60, claims.exp - int(self._clock()))
+        if self._redis is not None:
+            await self._redis.set(f"auth:revoked:{claims.jti}", "1", ex=ttl)
+        else:
+            self._local_revoked.add(claims.jti)
+
+
+def get_web_session_service(request: Request) -> WebSessionService:
+    """Return configured WebSessionService from app.state."""
+    svc: WebSessionService | None = getattr(request.app.state, "web_session_service", None)
+    if svc is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Web session service is not initialized.",
+        )
+    return svc
+
+
+def extract_bearer_or_cookie_token(request: Request, settings: Settings) -> str | None:
+    """Extract session token from Authorization: Bearer header or HttpOnly session cookie."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    cookie_val = request.cookies.get(settings.session_cookie_name)
+    if cookie_val and cookie_val.strip():
+        return cookie_val.strip()
+    return None
+
+
+async def get_authenticated_context(
+    request: Request,
+) -> RequestContext:
+    """Verify Web App session token and return strict tenant-isolated RequestContext."""
+    settings = resolve_request_settings(request.app.state)
+    token = extract_bearer_or_cookie_token(request, settings)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    sessions = get_web_session_service(request)
+    try:
+        claims = await sessions.verify_session_token(token)
+    except WebAuthError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    bind_request_context(user_id=claims.user_id, workspace_id=claims.workspace_id)
+    return RequestContext(
+        request_id=request_id,
+        user_id=claims.user_id,
+        workspace_id=claims.workspace_id,
+    )

@@ -159,12 +159,40 @@ class Settings(BaseSettings):
     slack_redirect_uri: str = "http://localhost:8000/api/v1/oauth/slack/callback"
     telegram_bot_token: SecretStr | None = None
     telegram_webhook_secret: SecretStr | None = None
+    telegram_bot_username: str | None = None
     sendblue_api_key: SecretStr | None = None
     sendblue_api_secret: SecretStr | None = None
+    sendblue_webhook_secret: SecretStr | None = None
+    sendblue_from_number: str | None = None
+    sendblue_base_url: str = "https://api.sendblue.co"
 
-    # --- Billing (Merchant of Record) ---
+    # --- Billing (Merchant of Record: Dodo Payments & Paddle) ---
+    billing_default_provider: Literal["dodo", "paddle"] = "dodo"
+    billing_success_url: str = "http://localhost:3000/?billing=success"
+    billing_cancel_url: str = "http://localhost:3000/?billing=cancelled"
     dodo_api_key: SecretStr | None = None
     dodo_webhook_secret: SecretStr | None = None
+    dodo_base_url: str = "https://live.dodopayments.com"
+    dodo_product_weekly_sprint: str | None = None
+    dodo_product_job_pro: str | None = None
+    dodo_product_growth: str | None = None
+    paddle_api_key: SecretStr | None = None
+    paddle_webhook_secret: SecretStr | None = None
+    paddle_base_url: str = "https://api.paddle.com"
+    paddle_price_weekly_sprint: str | None = None
+    paddle_price_job_pro: str | None = None
+    paddle_price_growth: str | None = None
+
+    # --- Web App Trust Front-Door & Production Hardening (Part 10) ---
+    frontend_url: str = "http://localhost:3000"
+    session_ttl_seconds: int = Field(default=604800, ge=300, le=2592000)
+    session_cookie_name: str = "outreach_session"
+    magic_link_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = Field(default=120, ge=10, le=10000)
+    rate_limit_auth_requests_per_minute: int = Field(default=20, ge=5, le=1000)
+    rate_limit_webhook_requests_per_minute: int = Field(default=240, ge=10, le=20000)
+    max_webhook_body_bytes: int = Field(default=1_048_576, ge=4096, le=10_485_760)
 
     @property
     def use_json_logs(self) -> bool:
@@ -228,3 +256,11 @@ def get_settings() -> Settings:
 def clear_settings_cache() -> None:
     """Reset cached settings (primarily for test isolation)."""
     get_settings.cache_clear()
+
+
+def resolve_request_settings(app_state: object) -> Settings:
+    """Resolve app-scoped Settings from app.state if present, falling back to get_settings()."""
+    state_settings = getattr(app_state, "settings", None)
+    if isinstance(state_settings, Settings):
+        return state_settings
+    return get_settings()

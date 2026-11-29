@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from langchain_openai import OpenAIEmbeddings
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.store.base import BaseStore
@@ -24,16 +25,24 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.adapters.registry import AdapterRegistry
+from app.adapters.sendblue import SendblueAdapter
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
 from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
-from app.api import google_oauth_router
+from app.api import auth_router, dashboard_router, google_oauth_router
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
 from app.api.webhooks import webhooks_router
 from app.core.config import Settings, get_settings
 from app.core.crypto import TokenCipher
+from app.core.hardening import (
+    FixedWindowRateLimiter,
+    apply_security_headers,
+    check_webhook_content_length,
+    resolve_client_identifier,
+    resolve_rate_limit_bucket,
+)
 from app.core.logging import (
     bind_request_context,
     clear_request_context,
@@ -41,7 +50,9 @@ from app.core.logging import (
     get_logger,
 )
 from app.db.repositories import WorkspaceRepository
+from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
+from app.services.billing import BillingService, RedisBillingStore
 from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import ActionHandler, MessageIntakeService, RedisDebounceBuffer
@@ -55,6 +66,7 @@ from app.services.pdf_parser import PDFParserService
 from app.services.reply_prep import ReplyBriefActionHandler, ReplyPrepService
 from app.services.send_queue import JitteredSendQueueService
 from app.services.stt import GroqWhisperSTTService
+from app.services.web_auth import WebSessionService
 
 logger = get_logger(__name__)
 
@@ -95,6 +107,7 @@ def wire_messaging_services(
         registry = AdapterRegistry()
         registry.register(SlackAdapter.from_settings(settings, http_client=http_client))
         registry.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+        registry.register(SendblueAdapter.from_settings(settings, http_client=http_client))
         app.state.adapter_registry = registry
 
     if getattr(app.state, "identity_store", None) is None:
@@ -163,6 +176,50 @@ def wire_gmail_oauth_services(
         app.state.google_oauth_service = GoogleOAuthService.from_settings(
             settings, http_client=http_client
         )
+
+
+def wire_web_and_billing_services(
+    app: FastAPI,
+    *,
+    db_engine: AsyncEngine,
+    redis_client: Redis,
+    settings: Settings,
+    raw_store: BaseStore | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> None:
+    """Attach Part 10 WebSessionService, BillingService, and TenantMemoryStore to app.state."""
+    wire_gmail_oauth_services(
+        app,
+        db_engine=db_engine,
+        redis_client=redis_client,
+        settings=settings,
+        http_client=http_client,
+    )
+    session_provider: AsyncSessionProvider = app.state.session_provider
+
+    if getattr(app.state, "web_session_service", None) is None:
+        app.state.web_session_service = WebSessionService.from_settings(
+            settings,
+            redis_client=redis_client,
+        )
+    if getattr(app.state, "billing_store", None) is None:
+        app.state.billing_store = RedisBillingStore(redis_client)
+    if getattr(app.state, "billing_service", None) is None:
+        app.state.billing_service = BillingService(
+            session_provider=session_provider,
+            store=app.state.billing_store,
+            settings=settings,
+            http_client=http_client,
+        )
+    if raw_store is not None and getattr(app.state, "tenant_memory_store", None) is None:
+        memory_store = TenantMemoryStore(raw_store)
+        app.state.tenant_memory_store = memory_store
+        if getattr(app.state, "link_ingestion_pipeline", None) is None:
+            app.state.link_ingestion_pipeline = LinkIngestionPipeline.from_settings(
+                settings,
+                memory_store=memory_store,
+                http_client=http_client,
+            )
 
 
 def wire_gmail_dispatch_services(
@@ -250,6 +307,7 @@ def wire_gmail_dispatch_services(
     app.state.calendar_service = calendar_service
     app.state.reply_prep_service = reply_prep_service
     app.state.reply_brief_handler = reply_brief_handler
+    app.state.tenant_memory_store = memory_store
 
     intake: MessageIntakeService | None = getattr(app.state, "intake_service", None)
     if intake is not None:
@@ -413,6 +471,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings=settings,
         http_client=shared_http,
     )
+    wire_web_and_billing_services(
+        app,
+        db_engine=engine,
+        redis_client=redis_client,
+        settings=settings,
+        http_client=shared_http,
+    )
 
     lg_persistence: LangGraphPersistenceManager | None = None
     if settings.app_env != "test":
@@ -423,6 +488,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             await lg_persistence.open(setup_tables=True)
             if lg_persistence.store is not None and lg_persistence.checkpointer is not None:
+                wire_web_and_billing_services(
+                    app,
+                    db_engine=engine,
+                    redis_client=redis_client,
+                    settings=settings,
+                    raw_store=lg_persistence.store,
+                    http_client=shared_http,
+                )
                 wire_hitl_services(
                     app,
                     db_engine=engine,
@@ -461,6 +534,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
+    rate_limiter = FixedWindowRateLimiter(
+        redis_getter=lambda: getattr(application.state, "redis_client", None)
+    )
+    application.state.rate_limiter = rate_limiter
 
     application.add_middleware(
         CORSMiddleware,
@@ -483,13 +560,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path=request.url.path,
         )
         try:
+            oversized = check_webhook_content_length(request, resolved_settings)
+            if oversized is not None:
+                oversized.headers["X-Request-ID"] = request_id
+                apply_security_headers(oversized, request=request, settings=resolved_settings)
+                return oversized
+
+            rate_headers: dict[str, str] = {}
+            if resolved_settings.rate_limit_enabled:
+                bucket_info = resolve_rate_limit_bucket(request.url.path, resolved_settings)
+                if bucket_info is not None:
+                    bucket, limit = bucket_info
+                    client_id = resolve_client_identifier(request)
+                    rl = await rate_limiter.check(bucket, client_id, limit=limit)
+                    rate_headers["X-RateLimit-Limit"] = str(rl.limit)
+                    rate_headers["X-RateLimit-Remaining"] = str(rl.remaining)
+                    if not rl.allowed:
+                        blocked = JSONResponse(
+                            status_code=429,
+                            content={"detail": "Rate limit exceeded. Please retry shortly."},
+                            headers={
+                                **rate_headers,
+                                "Retry-After": str(rl.retry_after_seconds),
+                                "X-Request-ID": request_id,
+                            },
+                        )
+                        apply_security_headers(blocked, request=request, settings=resolved_settings)
+                        return blocked
+
             response = await call_next(request)
+            for hdr_key, hdr_val in rate_headers.items():
+                response.headers.setdefault(hdr_key, hdr_val)
         finally:
             clear_request_context()
         response.headers["X-Request-ID"] = request_id
+        apply_security_headers(response, request=request, settings=resolved_settings)
         return response
 
     application.include_router(health_router)
+    application.include_router(auth_router)
+    application.include_router(dashboard_router)
     application.include_router(google_oauth_router)
     application.include_router(webhooks_router)
     return application

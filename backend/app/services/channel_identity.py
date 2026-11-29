@@ -128,6 +128,33 @@ class ChannelIdentityStore(ABC):
         """Return the user's preferred outbound chat destination, if linked."""
         return None
 
+    async def create_verify_code(
+        self,
+        channel: ChannelType,
+        *,
+        tenant_id: str,
+        workspace_id: str | None = None,
+        code: str,
+        ttl_seconds: int = 900,
+    ) -> str:
+        """Store a short-lived inbound verification code for linking a channel."""
+        raise NotImplementedError
+
+    async def consume_verify_code(
+        self,
+        channel: ChannelType,
+        code: str,
+    ) -> tuple[str, str | None] | None:
+        """Consume a single-use channel verification code, returning (tenant_id, workspace_id)."""
+        raise NotImplementedError
+
+    async def list_connected_channels(
+        self,
+        tenant_id: str,
+    ) -> dict[ChannelType, str]:
+        """Return a mapping of connected ChannelType -> external chat/handle summary."""
+        return {}
+
 
 def _binding_key(
     channel: ChannelType,
@@ -182,6 +209,11 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
         )
         await self._redis.set(exact_key, payload)
         await self._redis.set(chat_key, payload)
+        await self._redis.hset(
+            f"channel:connected:{binding.tenant_id}",
+            binding.channel.value,
+            binding.external_chat_id,
+        )
         await self.set_preferred_chat(
             PreferredChat(
                 tenant_id=binding.tenant_id,
@@ -215,6 +247,11 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             external_user_id=external_user_id,
         )
         await self._redis.set(key, binding.model_dump_json())
+        await self._redis.hset(
+            f"channel:connected:{tenant_id}",
+            channel.value,
+            external_team_id,
+        )
 
     async def resolve_tenant(
         self,
@@ -346,6 +383,52 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             return None
         return PreferredChat.model_validate_json(raw)
 
+    async def create_verify_code(
+        self,
+        channel: ChannelType,
+        *,
+        tenant_id: str,
+        workspace_id: str | None = None,
+        code: str,
+        ttl_seconds: int = 900,
+    ) -> str:
+        normalized = code.strip().upper()
+        payload = json.dumps({"tenant_id": tenant_id, "workspace_id": workspace_id})
+        await self._redis.set(
+            f"channel:verify:{channel.value}:{normalized}",
+            payload,
+            ex=ttl_seconds,
+        )
+        return normalized
+
+    async def consume_verify_code(
+        self,
+        channel: ChannelType,
+        code: str,
+    ) -> tuple[str, str | None] | None:
+        normalized = code.strip().upper()
+        if not normalized:
+            return None
+        raw = await self._redis.getdel(f"channel:verify:{channel.value}:{normalized}")
+        if not raw:
+            return None
+        data: dict[str, Any] = json.loads(raw)
+        tenant_id = str(data["tenant_id"])
+        workspace_id = data.get("workspace_id")
+        return tenant_id, (str(workspace_id) if workspace_id is not None else None)
+
+    async def list_connected_channels(self, tenant_id: str) -> dict[ChannelType, str]:
+        raw_map = await self._redis.hgetall(f"channel:connected:{tenant_id}")
+        connected: dict[ChannelType, str] = {}
+        for k, v in raw_map.items():
+            key_str = k.decode("utf-8") if isinstance(k, bytes) else str(k)
+            val_str = v.decode("utf-8") if isinstance(v, bytes) else str(v)
+            try:
+                connected[ChannelType(key_str)] = val_str
+            except ValueError:
+                continue
+        return connected
+
 
 class InMemoryChannelIdentityStore(ChannelIdentityStore):
     """In-memory identity store for isolated unit tests (still encrypts Slack tokens)."""
@@ -356,6 +439,8 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
         self._slack_installs: dict[str, SlackWorkspaceInstall] = {}
         self._oauth_states: dict[str, tuple[str, str | None]] = {}
         self._preferred_chats: dict[tuple[str, str | None], PreferredChat] = {}
+        self._verify_codes: dict[tuple[ChannelType, str], tuple[str, str | None]] = {}
+        self._connected_channels: dict[str, dict[ChannelType, str]] = {}
 
     async def bind_channel_user(self, binding: TenantBinding) -> None:
         self._bindings[
@@ -373,6 +458,9 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
                 external_chat_id=binding.external_chat_id,
             )
         ] = binding
+        self._connected_channels.setdefault(binding.tenant_id, {})[binding.channel] = (
+            binding.external_chat_id
+        )
         await self.set_preferred_chat(
             PreferredChat(
                 tenant_id=binding.tenant_id,
@@ -406,6 +494,7 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
             external_user_id=external_user_id,
             external_chat_id="*",
         )
+        self._connected_channels.setdefault(tenant_id, {})[channel] = external_team_id
 
     async def resolve_tenant(
         self,
@@ -504,3 +593,28 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
             if ws_pref is not None:
                 return ws_pref
         return self._preferred_chats.get((tenant_id, None))
+
+    async def create_verify_code(
+        self,
+        channel: ChannelType,
+        *,
+        tenant_id: str,
+        workspace_id: str | None = None,
+        code: str,
+        ttl_seconds: int = 900,
+    ) -> str:
+        del ttl_seconds
+        normalized = code.strip().upper()
+        self._verify_codes[(channel, normalized)] = (tenant_id, workspace_id)
+        return normalized
+
+    async def consume_verify_code(
+        self,
+        channel: ChannelType,
+        code: str,
+    ) -> tuple[str, str | None] | None:
+        normalized = code.strip().upper()
+        return self._verify_codes.pop((channel, normalized), None)
+
+    async def list_connected_channels(self, tenant_id: str) -> dict[ChannelType, str]:
+        return dict(self._connected_channels.get(tenant_id, {}))

@@ -17,7 +17,8 @@ from app.api.webhooks.deps import (
 )
 from app.core.logging import bind_request_context, get_logger
 from app.domain.channels import ChannelType, InboundEventKind
-from app.services.channel_identity import ChannelIdentityStore
+from app.domain.saas import extract_verify_code
+from app.services.channel_identity import ChannelIdentityStore, TenantBinding
 from app.services.debouncer import MessageIntakeService
 
 router = APIRouter(tags=["telegram"])
@@ -78,6 +79,45 @@ async def telegram_webhook(
     chat_id, external_user_id = _extract_telegram_ids(payload)
     if not chat_id:
         return {"status": "ignored"}
+
+    raw_message = payload.get("message")
+    if isinstance(raw_message, dict):
+        raw_text = str(raw_message.get("text") or "").strip()
+        if raw_text.startswith("/start"):
+            code = extract_verify_code(raw_text.removeprefix("/start").strip())
+            if code:
+                consumed = await identity_store.consume_verify_code(ChannelType.TELEGRAM, code)
+                if consumed is not None:
+                    tenant_id, workspace_id = consumed
+                    await identity_store.bind_channel_user(
+                        TenantBinding(
+                            tenant_id=tenant_id,
+                            workspace_id=workspace_id,
+                            channel=ChannelType.TELEGRAM,
+                            external_user_id=external_user_id or chat_id,
+                            external_chat_id=chat_id,
+                        )
+                    )
+                    bind_request_context(user_id=tenant_id, workspace_id=workspace_id)
+                    try:
+                        await adapter.send_text(
+                            chat_id,
+                            (
+                                "Connected! Your Telegram copilot is linked. Drop a voice note, "
+                                "resume PDF, or portfolio link anytime."
+                            ),
+                        )
+                    except ChannelAdapterError as exc:
+                        logger.warning(
+                            "telegram_verify_welcome_failed",
+                            error_type=type(exc).__name__,
+                        )
+                    return {
+                        "status": "verified",
+                        "channel": ChannelType.TELEGRAM.value,
+                        "tenant_id": tenant_id,
+                        "workspace_id": workspace_id,
+                    }
 
     binding = await identity_store.resolve_tenant(
         ChannelType.TELEGRAM,

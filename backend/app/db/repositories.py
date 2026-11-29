@@ -31,6 +31,7 @@ from app.db.models import (
 from app.domain.agent import ApplicationRecordSummary
 from app.domain.discovery import is_generic_company_email
 from app.domain.drafting import DEFAULT_EMAIL_PLAYBOOKS, resolve_default_playbook
+from app.domain.email_dispatch import PLAN_DAILY_SEND_CAPS
 from app.domain.enums import (
     EmailThreadStatus,
     EmployeeBand,
@@ -42,6 +43,7 @@ from app.domain.enums import (
     WorkspaceMode,
 )
 from app.domain.memory import EmailTypeConfig
+from app.domain.saas import DashboardAnalyticsSummary, LedgerRowView
 
 
 class TenantAccessError(PermissionError):
@@ -170,8 +172,10 @@ class WorkspaceRepository:
         mode: WorkspaceMode | None = None,
         daily_cap: int | None = None,
         timezone: str | None = None,
+        warmup_enabled: bool | None = None,
+        name: str | None = None,
     ) -> Workspace:
-        """Update workspace mode, daily_cap, or timezone strictly for the owning user."""
+        """Update workspace mode, daily_cap, timezone, warmup_enabled, or name for owner."""
         workspace = await self.get_workspace(user_id, workspace_id)
         if mode is not None:
             workspace.mode = mode.value
@@ -179,8 +183,72 @@ class WorkspaceRepository:
             workspace.daily_cap = daily_cap
         if timezone is not None:
             workspace.timezone = timezone
+        if warmup_enabled is not None:
+            workspace.warmup_enabled = warmup_enabled
+        if name is not None and name.strip():
+            workspace.name = name.strip()[:120]
         await self._session.flush()
         return workspace
+
+    async def get_user_by_id(self, user_id: uuid.UUID) -> User | None:
+        """Return active or inactive User by primary key."""
+        return await self._session.scalar(select(User).where(User.id == user_id))
+
+    async def get_user_by_email(self, email: str) -> User | None:
+        """Return User by normalized email address."""
+        normalized = email.strip().lower()
+        return await self._session.scalar(select(User).where(func.lower(User.email) == normalized))
+
+    async def get_or_create_user_by_email(
+        self,
+        *,
+        email: str,
+        full_name: str | None = None,
+        plan_tier: PlanTier = PlanTier.FREE,
+        mode: WorkspaceMode = WorkspaceMode.JOB_HUNT,
+        timezone: str = "UTC",
+    ) -> tuple[User, Workspace, bool]:
+        """Look up existing user+default workspace by email or create them atomically."""
+        normalized = email.strip().lower()
+        existing_user = await self.get_user_by_email(normalized)
+        if existing_user is not None:
+            if full_name and not existing_user.full_name:
+                existing_user.full_name = full_name.strip()[:200]
+                await self._session.flush()
+            workspace = await self.get_default_workspace(existing_user.id)
+            return existing_user, workspace, False
+
+        user, workspace = await self.create_user_with_default_workspace(
+            email=normalized,
+            full_name=full_name.strip()[:200] if full_name else None,
+            plan_tier=plan_tier,
+            mode=mode,
+            timezone=timezone,
+        )
+        return user, workspace, True
+
+    async def update_user_plan_tier(
+        self,
+        user_id: uuid.UUID,
+        plan_tier: PlanTier,
+        *,
+        sync_workspace_cap: bool = True,
+    ) -> User:
+        """Update user's PlanTier entitlement and optionally sync workspace daily_cap."""
+        user = await self.get_user_by_id(user_id)
+        if user is None:
+            raise TenantAccessError("Authenticated user not found.")
+        user.plan_tier = plan_tier.value
+        if sync_workspace_cap:
+            tier_cap = PLAN_DAILY_SEND_CAPS[plan_tier]
+            workspaces = await self.list_user_workspaces(user_id)
+            for ws in workspaces:
+                if tier_cap == 0:
+                    ws.daily_cap = 0
+                elif ws.daily_cap <= 0 or ws.daily_cap > tier_cap or ws.daily_cap < tier_cap:
+                    ws.daily_cap = tier_cap
+        await self._session.flush()
+        return user
 
     async def get_workspace_with_user(
         self,
@@ -618,6 +686,28 @@ class EmailTypeRepository:
                 merged[cfg.slug] = cfg
 
         return list(merged.values())
+
+    async def deactivate_workspace_playbook(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        slug: str,
+    ) -> bool:
+        """Deactivate a workspace-specific custom playbook (system playbooks remain intact)."""
+        await self._assert_workspace_owner(user_id, workspace_id)
+        cleaned = slug.strip().lower()
+        stmt = select(EmailType).where(
+            EmailType.workspace_id == workspace_id,
+            EmailType.slug == cleaned,
+            EmailType.is_system.is_(False),
+        )
+        row = await self._session.scalar(stmt)
+        if row is None:
+            return False
+        row.is_active = False
+        await self._session.flush()
+        return True
 
 
 class SharedStartupRepository:
@@ -1839,3 +1929,152 @@ class ApplicationLedgerRepository:
             scored.sort(key=lambda item: item[0], reverse=True)
 
         return [item[1] for item in scored[:bounded_limit]]
+
+    async def get_dashboard_ledger_and_analytics(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        status_filter: str | None = None,
+        search: str | None = None,
+        limit: int = 100,
+    ) -> tuple[list[LedgerRowView], DashboardAnalyticsSummary]:
+        """Return live tenant-scoped Application Ledger rows and reply analytics."""
+        bounded_limit = max(1, min(limit, 500))
+        leads_stmt = (
+            select(Lead, SharedStartup, SharedContact)
+            .join(SharedStartup, Lead.startup_id == SharedStartup.id)
+            .outerjoin(SharedContact, Lead.contact_id == SharedContact.id)
+            .where(
+                Lead.user_id == user_id,
+                Lead.workspace_id == workspace_id,
+            )
+            .order_by(Lead.updated_at.desc(), Lead.created_at.desc())
+        )
+        lead_rows = (await self._session.execute(leads_stmt)).all()
+
+        threads_stmt = (
+            select(EmailThread)
+            .options(selectinload(EmailThread.sent_emails))
+            .where(
+                EmailThread.user_id == user_id,
+                EmailThread.workspace_id == workspace_id,
+            )
+        )
+        thread_list = list((await self._session.scalars(threads_stmt)).all())
+        threads_by_lead: dict[uuid.UUID, EmailThread] = {t.lead_id: t for t in thread_list}
+
+        total_leads = len(lead_rows)
+        draft_ready_count = 0
+        retrying_contact_count = 0
+        sent_count = 0
+        active_threads = 0
+        replied_count = 0
+        user_handling_count = 0
+        ooo_paused_count = 0
+        bounced_count = 0
+        completed_count = 0
+
+        for t in thread_list:
+            if t.status == EmailThreadStatus.ACTIVE.value:
+                active_threads += 1
+            elif t.status == EmailThreadStatus.REPLIED.value:
+                replied_count += 1
+            elif t.status == EmailThreadStatus.USER_HANDLING.value:
+                user_handling_count += 1
+            elif t.status == EmailThreadStatus.OOO_PAUSED.value:
+                ooo_paused_count += 1
+            elif t.status == EmailThreadStatus.BOUNCED.value:
+                bounced_count += 1
+            elif t.status == EmailThreadStatus.COMPLETED.value:
+                completed_count += 1
+
+        normalized_status = status_filter.strip().upper() if status_filter else None
+        normalized_search = search.strip().lower() if search and search.strip() else None
+
+        views: list[LedgerRowView] = []
+        for lead, startup, contact in lead_rows:
+            if lead.status == LeadStatus.DRAFT_READY.value:
+                draft_ready_count += 1
+            elif lead.status == LeadStatus.RETRYING_CONTACT.value:
+                retrying_contact_count += 1
+            elif lead.status == LeadStatus.SENT.value:
+                sent_count += 1
+
+            thread = threads_by_lead.get(lead.id)
+            ordered_sent = (
+                sorted(thread.sent_emails, key=lambda item: (item.sequence_step, item.sent_at))
+                if thread is not None
+                else []
+            )
+            first_sent = ordered_sent[0] if ordered_sent else None
+
+            if normalized_status:
+                thread_match = thread is not None and thread.status == normalized_status
+                lead_match = lead.status == normalized_status
+                if not (thread_match or lead_match):
+                    continue
+
+            if normalized_search:
+                haystack = " ".join(
+                    part
+                    for part in (
+                        startup.company_name,
+                        startup.domain,
+                        contact.full_name if contact else "",
+                        contact.contact_email if contact else "",
+                        thread.subject if thread else "",
+                    )
+                    if part
+                ).lower()
+                if normalized_search not in haystack:
+                    continue
+
+            if len(views) < bounded_limit:
+                views.append(
+                    LedgerRowView(
+                        lead_id=str(lead.id),
+                        thread_id=str(thread.id) if thread else None,
+                        startup_id=str(startup.id),
+                        company_name=startup.company_name,
+                        domain=startup.domain,
+                        website_url=startup.website_url,
+                        contact_name=contact.full_name if contact else None,
+                        contact_email=(
+                            thread.contact_email
+                            if thread is not None
+                            else (contact.contact_email if contact else None)
+                        ),
+                        email_source=contact.email_source if contact else None,
+                        lead_status=lead.status,
+                        thread_status=thread.status if thread else None,
+                        subject=thread.subject if thread else None,
+                        followup_step=thread.followup_step if thread else 0,
+                        next_followup_at=thread.next_followup_at if thread else None,
+                        sent_at=first_sent.sent_at if first_sent else None,
+                        updated_at=thread.updated_at if thread else lead.updated_at,
+                        match_score=round(float(lead.match_score), 4),
+                        match_reason=lead.match_reason,
+                    )
+                )
+
+        engaged_denominator = len(thread_list)
+        reply_rate_pct = (
+            round((replied_count / engaged_denominator) * 100.0, 1)
+            if engaged_denominator > 0
+            else 0.0
+        )
+        analytics = DashboardAnalyticsSummary(
+            total_leads=total_leads,
+            draft_ready_count=draft_ready_count,
+            retrying_contact_count=retrying_contact_count,
+            sent_count=sent_count,
+            active_threads=active_threads,
+            replied_count=replied_count,
+            user_handling_count=user_handling_count,
+            ooo_paused_count=ooo_paused_count,
+            bounced_count=bounced_count,
+            completed_count=completed_count,
+            reply_rate_pct=reply_rate_pct,
+        )
+        return views, analytics

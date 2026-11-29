@@ -1,0 +1,203 @@
+"""Web App Trust Front-Door authentication routes (magic-link / OTP + signed session)."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.agents.profile_manager import AsyncSessionProvider
+from app.core.config import Settings, resolve_request_settings
+from app.core.logging import bind_request_context, get_logger
+from app.core.security import RequestContext
+from app.db.repositories import EmailTypeRepository, WorkspaceRepository
+from app.domain.billing import get_plan_entitlement
+from app.domain.enums import PlanTier
+from app.services.web_auth import (
+    WebAuthError,
+    WebSessionService,
+    extract_bearer_or_cookie_token,
+    get_authenticated_context,
+    get_web_session_service,
+)
+
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+logger = get_logger(__name__)
+
+
+class MagicLinkRequest(BaseModel):
+    """Request payload to issue a 6-digit single-use sign-in code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=5, max_length=320)
+    full_name: str | None = Field(default=None, max_length=200)
+
+
+class VerifyCodeRequest(BaseModel):
+    """Request payload exchanging an email + 6-digit magic code for a session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=5, max_length=320)
+    code: str = Field(min_length=4, max_length=16)
+
+
+def _get_app_settings(request: Request) -> Settings:
+    return resolve_request_settings(request.app.state)
+
+
+def _get_session_provider(request: Request) -> AsyncSessionProvider:
+    provider: AsyncSessionProvider | None = getattr(request.app.state, "session_provider", None)
+    if provider is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database session provider is not initialized.",
+        )
+    return provider
+
+
+@router.post("/magic-link")
+async def request_magic_link(
+    body: MagicLinkRequest,
+    sessions: WebSessionService = Depends(get_web_session_service),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, Any]:
+    """Issue a single-use 6-digit sign-in code (returning dev_code only in dev/test)."""
+    try:
+        code = await sessions.create_magic_code(email=body.email, full_name=body.full_name)
+    except WebAuthError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    logger.info("auth_magic_code_issued", email=body.email.strip().lower())
+    resp: dict[str, Any] = {
+        "status": "sent",
+        "expires_in_seconds": settings.magic_link_ttl_seconds,
+    }
+    if settings.app_env in {"development", "test"}:
+        resp["dev_code"] = code
+    return resp
+
+
+@router.post("/verify")
+async def verify_magic_code(
+    body: VerifyCodeRequest,
+    response: Response,
+    sessions: WebSessionService = Depends(get_web_session_service),
+    session_provider: AsyncSessionProvider = Depends(_get_session_provider),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, Any]:
+    """Verify 6-digit code, provision/load user + workspace, and set signed session."""
+    consumed = await sessions.consume_magic_code(email=body.email, code=body.code)
+    if consumed is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired verification code.",
+        )
+
+    verified_email, full_name = consumed
+    async with session_provider.acquire() as db_session:
+        ws_repo = WorkspaceRepository(db_session)
+        user, workspace, created = await ws_repo.get_or_create_user_by_email(
+            email=verified_email,
+            full_name=full_name,
+        )
+        await EmailTypeRepository(db_session).ensure_system_playbooks()
+        user_id_str = str(user.id)
+        ws_id_str = str(workspace.id)
+        user_email = user.email or verified_email
+        user_name = user.full_name
+        plan_tier = PlanTier(user.plan_tier)
+        ws_name = workspace.name
+        ws_mode = workspace.mode
+
+    token, claims = sessions.issue_session_token(
+        user_id=user_id_str,
+        workspace_id=ws_id_str,
+        email=user_email,
+    )
+    bind_request_context(user_id=user_id_str, workspace_id=ws_id_str)
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=token,
+        max_age=settings.session_ttl_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=settings.app_env in {"staging", "production"},
+        path="/",
+    )
+    logger.info("auth_session_created", user_id=user_id_str, created=created)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": claims.exp,
+        "created_account": created,
+        "user": {
+            "id": user_id_str,
+            "email": user_email,
+            "full_name": user_name,
+            "plan_tier": plan_tier.value,
+        },
+        "workspace": {
+            "id": ws_id_str,
+            "name": ws_name,
+            "mode": ws_mode,
+        },
+    }
+
+
+@router.post("/logout")
+async def logout(
+    request: Request,
+    response: Response,
+    sessions: WebSessionService = Depends(get_web_session_service),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, str]:
+    """Revoke active session token and clear session cookie."""
+    token = extract_bearer_or_cookie_token(request, settings)
+    if token:
+        await sessions.revoke_token(token)
+    response.delete_cookie(key=settings.session_cookie_name, path="/")
+    return {"status": "logged_out"}
+
+
+@router.get("/me")
+async def get_me(
+    ctx: RequestContext = Depends(get_authenticated_context),
+    session_provider: AsyncSessionProvider = Depends(_get_session_provider),
+) -> dict[str, Any]:
+    """Return authenticated user, active workspace, and plan entitlement."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    user_uuid = uuid.UUID(ctx.user_id)
+    ws_uuid = uuid.UUID(ctx.workspace_id)
+    async with session_provider.acquire() as db_session:
+        workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
+            user_uuid, ws_uuid
+        )
+        tier = PlanTier(user.plan_tier)
+        entitlement = get_plan_entitlement(tier)
+        return {
+            "user": {
+                "id": str(user.id),
+                "email": user.email,
+                "full_name": user.full_name,
+                "plan_tier": tier.value,
+            },
+            "workspace": {
+                "id": str(workspace.id),
+                "name": workspace.name,
+                "mode": workspace.mode,
+                "timezone": workspace.timezone,
+                "daily_cap": workspace.daily_cap,
+                "warmup_enabled": workspace.warmup_enabled,
+                "warmup_started_at": (
+                    workspace.warmup_started_at.isoformat() if workspace.warmup_started_at else None
+                ),
+            },
+            "entitlement": entitlement.model_dump(mode="json"),
+        }
