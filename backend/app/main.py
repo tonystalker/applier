@@ -52,7 +52,7 @@ from app.core.logging import (
 from app.db.repositories import WorkspaceRepository
 from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
-from app.services.billing import BillingService, RedisBillingStore
+from app.services.billing import BillingService, SqlRedisBillingStore
 from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import ActionHandler, MessageIntakeService, RedisDebounceBuffer
@@ -203,7 +203,10 @@ def wire_web_and_billing_services(
             redis_client=redis_client,
         )
     if getattr(app.state, "billing_store", None) is None:
-        app.state.billing_store = RedisBillingStore(redis_client)
+        app.state.billing_store = SqlRedisBillingStore(
+            session_provider=session_provider,
+            redis_client=redis_client,
+        )
     if getattr(app.state, "billing_service", None) is None:
         app.state.billing_service = BillingService(
             session_provider=session_provider,

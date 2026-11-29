@@ -140,6 +140,7 @@ describe("TrustDashboard", () => {
           email_source: "https://acme.ai/about",
           lead_status: "SENT",
           thread_status: "REPLIED",
+          email_type_slug: "founder_technical_pitch",
           subject: "Go KV storage",
           followup_step: 1,
           next_followup_at: null,
@@ -161,6 +162,15 @@ describe("TrustDashboard", () => {
         bounced_count: 0,
         completed_count: 0,
         reply_rate_pct: 100.0,
+        playbook_breakdown: [
+          {
+            slug: "founder_technical_pitch",
+            name: "Founder Technical Pitch",
+            sent_count: 1,
+            reply_count: 1,
+            reply_rate_pct: 100.0,
+          },
+        ],
       },
       warmup: mockOverview.warmup,
     });
@@ -316,7 +326,9 @@ describe("TrustDashboard", () => {
     // Ledger & Analytics tab
     fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
     expect(screen.getByText("Acme AI")).toBeInTheDocument();
-    expect(screen.getByText("100%")).toBeInTheDocument();
+    expect(screen.getAllByText("100%").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Playbook A/B Reply Analytics")).toBeInTheDocument();
+    expect(screen.getByText("Founder Technical Pitch")).toBeInTheDocument();
 
     // Daily Copilot Channel -> Sendblue Verify code
     fireEvent.click(screen.getByRole("button", { name: "Daily Copilot Channel" }));

@@ -645,26 +645,27 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
   - Creates `billing_subscriptions` table: `id UUID PK`, `user_id → users.id CASCADE`, `provider VARCHAR(32)`, `customer_id VARCHAR(160)`, `subscription_id VARCHAR(160)`, `plan_tier VARCHAR(32)`, `status VARCHAR(32)`, `current_period_end TIMESTAMPTZ`, `cancel_at_period_end BOOLEAN`, `created_at`/`updated_at` server-defaulted TIMESTAMPTZ; unique constraint `(user_id, provider)`; indexes on `(provider, customer_id)` and `(provider, subscription_id)`.
   - Creates `billing_webhook_events` table: `id UUID PK`, `provider VARCHAR(32)`, `event_id VARCHAR(255)`, `event_type VARCHAR(120)`, `user_id → users.id SET NULL`, `status VARCHAR(32)`, `processed_at TIMESTAMPTZ`, `created_at`/`updated_at` server-defaulted TIMESTAMPTZ; unique constraint `(provider, event_id)`.
   - Full `downgrade()` teardown: drops indexes and tables in reverse dependency order.
-- **A/B Playbook Analytics live data** (`backend/app/db/repositories.py` → `ApplicationLedgerRepository.get_dashboard_ledger_and_analytics()`):
-  - `email_threads.email_type_slug` is now populated by `record_sent_email()` (already wired in Part 8/10) so new outbound sends are tagged at thread creation.
-  - The analytics loop groups `thread_list` by `email_type_slug`, counting `sent_count` (threads per slug) and `reply_count` (REPLIED status threads per slug), yielding live `PlaybookAnalyticsRow` entries in `DashboardAnalyticsSummary.playbook_breakdown`. Previously this always returned `[]` because the column was missing from the Part 2 schema.
-- **`SqlRedisBillingStore`** (new class in `backend/app/services/billing.py`):
-  - SQL-primary durable `BillingStore` implementation wrapping both `AsyncSessionProvider` (for `BillingRepository`) and `Redis`.
+- **A/B Playbook Analytics end-to-end** (`backend/app/services/send_queue.py`, `backend/app/db/repositories.py`, `frontend/`):
+  - `JitteredSendQueueService.enqueue_approved_send()` and `dispatch_job()` propagate `ApprovedSendPayload.email_type_slug` into `QueuedEmailJob` and `ApplicationLedgerRepository.record_sent_email()`, populating `email_threads.email_type_slug` and `sent_emails.email_type_slug` on outbound sends (with follow-ups inheriting the thread's slug).
+  - `ApplicationLedgerRepository.get_dashboard_ledger_and_analytics()` groups `thread_list` by `email_type_slug`, counting `sent_count` and `reply_count` per slug, yielding live `PlaybookAnalyticsRow` entries in `DashboardAnalyticsSummary.playbook_breakdown` sorted by `(-reply_rate_pct, -sent_count, slug)`.
+  - `frontend/src/lib/types.ts` and `frontend/src/components/LedgerAnalytics.tsx` render the **Playbook A/B Reply Analytics** breakdown cards in the Web App Trust Front-Door.
+- **`SqlRedisBillingStore` & FastAPI Wiring** (`backend/app/services/billing.py`, `backend/app/main.py`):
+  - `wire_web_and_billing_services()` (`backend/app/main.py`) now wires `SqlRedisBillingStore(session_provider=session_provider, redis_client=redis_client)` as the default runtime `BillingStore`.
   - `save_subscription()`: writes to PostgreSQL via `BillingRepository.upsert_subscription()` first, then populates Redis cache keys (`billing:sub:{user_id}`, `billing:cust:...`, `billing:sub_idx:...`).
-  - `get_subscription()`: reads from Redis cache; on miss queries SQL via `BillingRepository.get_subscription()` and repopulates cache — survives a Redis wipe.
-  - `claim_webhook_event()`: Redis `SET NX` for atomic speed + SQL `BillingRepository.claim_webhook_event()` for durable idempotency; on SQL duplicate the Redis key is deleted to maintain consistency.
+  - `get_subscription()`: reads from Redis cache; on miss queries SQL via `BillingRepository.get_subscription()` (normalizing UTC timestamps on SQLite/Postgres) and repopulates all Redis subscription/index keys — survives a Redis wipe.
+  - `claim_webhook_event()` / `mark_webhook_event()`: Redis `SET NX` for atomic speed + SQL `BillingRepository.claim_webhook_event()` for durable idempotency (keeping Redis dedup warm on SQL replay hits and rolling back Redis on transient SQL errors), plus `BillingService.process_webhook()` audit status updates (`processed`, `ignored_unmatched_user`, `ignored_user_missing`).
   - `release_webhook_event()`: deletes both Redis key and SQL row on transient failure.
   - `resolve_user_id()`: reads Redis indexes first; falls through to `BillingRepository.resolve_user_id()` and repopulates Redis on hit.
-- **Updated ORM models** (`backend/app/db/models.py`): `BillingSubscription` and `BillingWebhookEventLog` classes (already existed, now backed by migration `0002`); `User.billing_subscriptions` relationship added.
-- **Updated tests** (`tests/unit/test_alembic_migration.py`):
-  - `test_all_part11_tables_registered_on_metadata()` asserts `billing_subscriptions` and `billing_webhook_events` are present in `Base.metadata`.
-  - `test_alembic_initial_migration_is_discoverable()` updated to assert head is `20261129_0002`.
-  - `test_alembic_part11_migration_is_discoverable()` asserts migration file exists, contains `email_type_slug`, both billing table names, and correct `down_revision`.
+- **Updated ORM models** (`backend/app/db/models.py`): `BillingSubscription` and `BillingWebhookEventLog` backed by migration `0002`; `User.billing_subscriptions` relationship added.
+- **Tests** (`tests/unit/test_alembic_migration.py`, `tests/integration/test_part11_persistence.py`, `frontend/tests/TrustDashboard.test.tsx`):
+  - `tests/unit/test_alembic_migration.py` asserts head `20261129_0002`, `billing_subscriptions`/`billing_webhook_events` tables, and `email_type_slug` columns on `email_threads` and `sent_emails`.
+  - `tests/integration/test_part11_persistence.py` verifies `SqlRedisBillingStore` + FastAPI billing webhooks across full Redis wipes (`flushall()`), `email_type_slug` propagation through `JitteredSendQueueService`, and live `/api/v1/dashboard/ledger` `playbook_breakdown` analytics.
+  - `frontend/tests/TrustDashboard.test.tsx` verifies Playbook A/B Reply Analytics UI rendering.
 
 ### 2. High-Level & Low-Level Design Summary
 - **HLD:** Migration `20261129_0002` is strictly additive (`ALTER TABLE ... ADD COLUMN` + `CREATE TABLE`). The `email_type_slug` column tags every outbound email thread and individual sent-email with the playbook slug used, enabling the analytics dashboard to show per-slug sent/reply rates without any application-layer changes. `BillingSubscription` / `BillingWebhookEventLog` PostgreSQL tables make subscription state durable beyond Redis TTLs.
 - **LLD:**
-  - `SqlRedisBillingStore` reads from Redis (sub-millisecond) and falls through to SQL on miss; writes to SQL first (ACID), then Redis (eventual). `claim_webhook_event` uses a double-check protocol: Redis `SET NX` acquires a fast lock, SQL `INSERT` or existing check provides durable dedup, with Redis key removal on SQL conflict to stay consistent.
+  - `SqlRedisBillingStore` reads from Redis (sub-millisecond) and falls through to SQL on miss; writes to SQL first (ACID), then Redis (eventual). `claim_webhook_event` uses a double-check protocol: Redis `SET NX` acquires a fast lock, SQL `INSERT` or existing check provides durable dedup (keeping the Redis key warm on SQL duplicate hits and rolling back Redis on transient SQL failures).
   - `BillingRepository` (already in `repositories.py`) exposes `upsert_subscription()`, `get_subscription()`, `claim_webhook_event()`, `release_webhook_event()`, `mark_webhook_event()`, and `resolve_user_id()` — all scoped to `BillingSubscription` / `BillingWebhookEventLog` ORM models with async SQLAlchemy.
 
 ### 3. Architectural Decisions — Why We Built It This Way
@@ -685,7 +686,7 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 
 ### 5. Verification & How to Review / Test
 ```bash
-# 1. Backend lint, format check, strict mypy, full pytest suite (151 tests, 0 failures)
+# 1. Backend lint, format check, strict mypy, full pytest suite (154 tests, 0 failures)
 uv run ruff format --check backend tests
 uv run ruff check backend tests
 uv run mypy backend/app
@@ -698,6 +699,6 @@ uv run python scripts/casa_security_check.py
 uv run alembic history
 uv run alembic upgrade head   # requires live PostgreSQL
 
-# 4. Frontend typecheck, lint, Vitest unit tests, and Next.js production build (unchanged)
+# 4. Frontend typecheck, lint, Vitest unit tests, and Next.js production build
 cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 ```

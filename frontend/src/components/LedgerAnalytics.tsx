@@ -24,6 +24,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
   const { analytics, warmup, rows } = ledger;
+  const playbookBreakdown = analytics.playbook_breakdown ?? [];
 
   async function handleFilterSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -75,6 +76,41 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
           </div>
         </div>
       </div>
+
+      {playbookBreakdown.length > 0 && (
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Playbook A/B Reply Analytics
+            </h2>
+            <p className="text-sm text-slate-600">
+              Per-playbook reply performance across sent outreach threads.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {playbookBreakdown.map((pb) => (
+              <div
+                key={pb.slug}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 truncate">{pb.name}</div>
+                  <div className="text-xs text-slate-500 font-mono truncate">{pb.slug}</div>
+                  <div className="text-xs text-slate-600 mt-1">
+                    {pb.reply_count} replies / {pb.sent_count} sent
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-lg font-bold text-emerald-600">
+                    {pb.reply_rate_pct}%
+                  </div>
+                  <div className="text-[11px] text-slate-500">reply rate</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">

@@ -430,6 +430,7 @@ class JitteredSendQueueService:
                 company_name=payload.company_name,
                 recipient_email=payload.recipient_email,
                 target_kind=payload.target_kind,
+                email_type_slug=payload.email_type_slug,
                 subject=payload.subject,
                 plain_body=payload.plain_body,
                 proof_ids_used=list(payload.proof_ids_used),
@@ -728,6 +729,7 @@ class JitteredSendQueueService:
                 proof_points_used=list(job.proof_ids_used),
                 next_followup_at=next_followup_at,
                 has_resume_attachment=attachment_bytes is not None,
+                email_type_slug=job.email_type_slug,
                 sent_at=sent_at,
             )
 

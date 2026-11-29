@@ -118,6 +118,7 @@ export interface LedgerRow {
   email_source: string | null;
   lead_status: string;
   thread_status: string | null;
+  email_type_slug?: string | null;
   subject: string | null;
   followup_step: number;
   next_followup_at: string | null;
@@ -125,6 +126,14 @@ export interface LedgerRow {
   updated_at: string;
   match_score: number;
   match_reason: string;
+}
+
+export interface PlaybookAnalyticsRow {
+  slug: string;
+  name: string;
+  sent_count: number;
+  reply_count: number;
+  reply_rate_pct: number;
 }
 
 export interface DashboardAnalyticsSummary {
@@ -139,6 +148,7 @@ export interface DashboardAnalyticsSummary {
   bounced_count: number;
   completed_count: number;
   reply_rate_pct: number;
+  playbook_breakdown?: PlaybookAnalyticsRow[];
 }
 
 export interface LedgerResponse {

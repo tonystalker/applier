@@ -37,8 +37,10 @@ def test_all_part2_tables_registered_on_metadata() -> None:
 
 
 def test_all_part11_tables_registered_on_metadata() -> None:
-    """SQLAlchemy Base.metadata includes the Part 11 billing tables."""
+    """SQLAlchemy Base.metadata includes the Part 11 billing tables and analytics columns."""
     assert EXPECTED_PART11_TABLES.issubset(set(Base.metadata.tables.keys()))
+    assert "email_type_slug" in Base.metadata.tables["email_threads"].columns
+    assert "email_type_slug" in Base.metadata.tables["sent_emails"].columns
 
 
 def test_alembic_initial_migration_is_discoverable() -> None:

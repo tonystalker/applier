@@ -2258,7 +2258,14 @@ class BillingRepository:
         return row
 
     @staticmethod
-    def _to_record(row: BillingSubscription) -> BillingSubscriptionRecord:
+    def _normalize_utc(dt: datetime | None) -> datetime | None:
+        if dt is None:
+            return None
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+    @classmethod
+    def _to_record(cls, row: BillingSubscription) -> BillingSubscriptionRecord:
+        updated_at = cls._normalize_utc(row.updated_at) or datetime.now(UTC)
         return BillingSubscriptionRecord(
             user_id=str(row.user_id),
             provider=BillingProvider(row.provider),
@@ -2266,9 +2273,9 @@ class BillingRepository:
             subscription_id=row.subscription_id,
             plan_tier=PlanTier(row.plan_tier),
             status=SubscriptionStatus(row.status),
-            current_period_end=row.current_period_end,
+            current_period_end=cls._normalize_utc(row.current_period_end),
             cancel_at_period_end=row.cancel_at_period_end,
-            updated_at=row.updated_at,
+            updated_at=updated_at,
         )
 
     async def get_subscription(

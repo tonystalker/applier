@@ -324,6 +324,19 @@ class BillingStore(ABC):
         del provider, event_id
         return None
 
+    async def mark_webhook_event(
+        self,
+        provider: BillingProvider,
+        event_id: str,
+        *,
+        event_type: str,
+        user_id: uuid.UUID | None,
+        status: str,
+    ) -> None:
+        """Update durable audit metadata on a claimed webhook event."""
+        del provider, event_id, event_type, user_id, status
+        return None
+
     @abstractmethod
     async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
         """Persist subscription record and customer/subscription lookup indexes."""
@@ -422,14 +435,16 @@ class SqlRedisBillingStore(BillingStore):
         if not acquired:
             return False
         # Mirror claim to SQL for durable dedup (survives Redis wipe).
-        async with self._sessions.acquire() as session:
-            repo = BillingRepository(session)
-            claimed = await repo.claim_webhook_event(provider, event_id)
-            if not claimed:
-                # SQL already had it — release the Redis key to stay consistent.
-                await self._redis.delete(key)
-                return False
-        return True
+        try:
+            async with self._sessions.acquire() as session:
+                repo = BillingRepository(session)
+                claimed = await repo.claim_webhook_event(provider, event_id)
+        except Exception:
+            await self._redis.delete(key)
+            raise
+        # If SQL already processed this event (e.g., after a Redis wipe),
+        # keep the Redis dedup key populated so subsequent replays short-circuit in Redis.
+        return claimed
 
     async def release_webhook_event(self, provider: BillingProvider, event_id: str) -> None:
         """Release Redis dedup key and SQL row on transient failure."""
@@ -437,15 +452,30 @@ class SqlRedisBillingStore(BillingStore):
         async with self._sessions.acquire() as session:
             await BillingRepository(session).release_webhook_event(provider, event_id)
 
+    async def mark_webhook_event(
+        self,
+        provider: BillingProvider,
+        event_id: str,
+        *,
+        event_type: str,
+        user_id: uuid.UUID | None,
+        status: str,
+    ) -> None:
+        """Persist webhook outcome metadata on the SQL audit row."""
+        async with self._sessions.acquire() as session:
+            await BillingRepository(session).mark_webhook_event(
+                provider,
+                event_id,
+                event_type=event_type,
+                user_id=user_id,
+                status=status,
+            )
+
     # ------------------------------------------------------------------
     # Subscription persistence — SQL primary, Redis cache
     # ------------------------------------------------------------------
 
-    async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
-        """Write subscription to PostgreSQL (durable) then populate Redis cache."""
-        async with self._sessions.acquire() as session:
-            await BillingRepository(session).upsert_subscription(record)
-        # Populate Redis cache after SQL commit.
+    async def _cache_subscription(self, record: BillingSubscriptionRecord) -> None:
         await self._redis.set(f"billing:sub:{record.user_id}", record.model_dump_json())
         if record.customer_id:
             await self._redis.set(
@@ -457,6 +487,12 @@ class SqlRedisBillingStore(BillingStore):
                 f"billing:sub_idx:{record.provider.value}:{record.subscription_id}",
                 record.user_id,
             )
+
+    async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
+        """Write subscription to PostgreSQL (durable) then populate Redis cache."""
+        async with self._sessions.acquire() as session:
+            await BillingRepository(session).upsert_subscription(record)
+        await self._cache_subscription(record)
 
     async def get_subscription(self, user_id: str) -> BillingSubscriptionRecord | None:
         """Read from Redis cache; fall through to SQL on cache miss."""
@@ -471,7 +507,7 @@ class SqlRedisBillingStore(BillingStore):
         async with self._sessions.acquire() as session:
             record = await BillingRepository(session).get_subscription(user_uuid)
         if record is not None:
-            await self._redis.set(f"billing:sub:{user_id}", record.model_dump_json())
+            await self._cache_subscription(record)
         return record
 
     async def resolve_user_id(
@@ -588,6 +624,13 @@ class BillingService:
                         provider=event.provider.value,
                         event_id=event.event_id,
                     )
+                    await self._store.mark_webhook_event(
+                        event.provider,
+                        event.event_id,
+                        event_type=event.event_type,
+                        user_id=None,
+                        status="ignored_unmatched_user",
+                    )
                     return BillingWebhookResult(
                         status="ignored_unmatched_user",
                         provider=event.provider,
@@ -596,6 +639,13 @@ class BillingService:
 
                 existing_user = await repo.get_user_by_id(user_uuid)
                 if existing_user is None:
+                    await self._store.mark_webhook_event(
+                        event.provider,
+                        event.event_id,
+                        event_type=event.event_type,
+                        user_id=None,
+                        status="ignored_user_missing",
+                    )
                     return BillingWebhookResult(
                         status="ignored_user_missing",
                         provider=event.provider,
@@ -631,6 +681,13 @@ class BillingService:
             updated_at=self._clock(),
         )
         await self._store.save_subscription(record)
+        await self._store.mark_webhook_event(
+            event.provider,
+            event.event_id,
+            event_type=event.event_type,
+            user_id=user_uuid,
+            status="processed",
+        )
         logger.info(
             "billing_subscription_synced",
             provider=event.provider.value,
