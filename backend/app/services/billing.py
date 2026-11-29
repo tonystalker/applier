@@ -19,7 +19,7 @@ from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.security import verify_hmac_sha256
-from app.db.repositories import WorkspaceRepository
+from app.db.repositories import BillingRepository, WorkspaceRepository
 from app.domain.billing import (
     BillingProvider,
     BillingSubscriptionRecord,
@@ -391,6 +391,122 @@ class RedisBillingStore(BillingStore):
             raw = await self._redis.get(f"billing:cust:{provider.value}:{customer_id}")
             if raw:
                 return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        return None
+
+
+class SqlRedisBillingStore(BillingStore):
+    """SQL-primary durable billing store with Redis as a fast read-through cache.
+
+    Writes subscription records to PostgreSQL first (durable), then mirrors them
+    to Redis for low-latency reads.  On cache miss, falls back to SQL so records
+    survive a Redis wipe.  Webhook deduplication uses Redis for speed with SQL as
+    the authoritative idempotency log.
+    """
+
+    def __init__(
+        self,
+        session_provider: AsyncSessionProvider,
+        redis_client: Redis,
+    ) -> None:
+        self._sessions = session_provider
+        self._redis = redis_client
+
+    # ------------------------------------------------------------------
+    # Webhook deduplication — Redis for atomic speed, SQL for durability
+    # ------------------------------------------------------------------
+
+    async def claim_webhook_event(self, provider: BillingProvider, event_id: str) -> bool:
+        """Atomically claim via Redis SET NX; also persist claim to SQL for durability."""
+        key = f"billing:dedup:{provider.value}:{event_id}"
+        acquired = await self._redis.set(key, "1", nx=True, ex=_DEDUP_TTL_SECONDS)
+        if not acquired:
+            return False
+        # Mirror claim to SQL for durable dedup (survives Redis wipe).
+        async with self._sessions.acquire() as session:
+            repo = BillingRepository(session)
+            claimed = await repo.claim_webhook_event(provider, event_id)
+            if not claimed:
+                # SQL already had it — release the Redis key to stay consistent.
+                await self._redis.delete(key)
+                return False
+        return True
+
+    async def release_webhook_event(self, provider: BillingProvider, event_id: str) -> None:
+        """Release Redis dedup key and SQL row on transient failure."""
+        await self._redis.delete(f"billing:dedup:{provider.value}:{event_id}")
+        async with self._sessions.acquire() as session:
+            await BillingRepository(session).release_webhook_event(provider, event_id)
+
+    # ------------------------------------------------------------------
+    # Subscription persistence — SQL primary, Redis cache
+    # ------------------------------------------------------------------
+
+    async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
+        """Write subscription to PostgreSQL (durable) then populate Redis cache."""
+        async with self._sessions.acquire() as session:
+            await BillingRepository(session).upsert_subscription(record)
+        # Populate Redis cache after SQL commit.
+        await self._redis.set(f"billing:sub:{record.user_id}", record.model_dump_json())
+        if record.customer_id:
+            await self._redis.set(
+                f"billing:cust:{record.provider.value}:{record.customer_id}",
+                record.user_id,
+            )
+        if record.subscription_id:
+            await self._redis.set(
+                f"billing:sub_idx:{record.provider.value}:{record.subscription_id}",
+                record.user_id,
+            )
+
+    async def get_subscription(self, user_id: str) -> BillingSubscriptionRecord | None:
+        """Read from Redis cache; fall through to SQL on cache miss."""
+        raw = await self._redis.get(f"billing:sub:{user_id}")
+        if raw:
+            return BillingSubscriptionRecord.model_validate_json(raw)
+        # Cache miss — query SQL and repopulate cache.
+        try:
+            user_uuid = uuid.UUID(user_id)
+        except ValueError:
+            return None
+        async with self._sessions.acquire() as session:
+            record = await BillingRepository(session).get_subscription(user_uuid)
+        if record is not None:
+            await self._redis.set(f"billing:sub:{user_id}", record.model_dump_json())
+        return record
+
+    async def resolve_user_id(
+        self,
+        provider: BillingProvider,
+        *,
+        customer_id: str | None = None,
+        subscription_id: str | None = None,
+    ) -> str | None:
+        """Resolve user_id from Redis indexes; fall through to SQL on miss."""
+        if subscription_id:
+            raw = await self._redis.get(f"billing:sub_idx:{provider.value}:{subscription_id}")
+            if raw:
+                return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        if customer_id:
+            raw = await self._redis.get(f"billing:cust:{provider.value}:{customer_id}")
+            if raw:
+                return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        # Fall through to SQL.
+        async with self._sessions.acquire() as session:
+            matched = await BillingRepository(session).resolve_user_id(
+                provider,
+                customer_id=customer_id,
+                subscription_id=subscription_id,
+            )
+        if matched is not None:
+            uid_str = str(matched)
+            # Repopulate Redis indexes.
+            if subscription_id:
+                await self._redis.set(
+                    f"billing:sub_idx:{provider.value}:{subscription_id}", uid_str
+                )
+            if customer_id:
+                await self._redis.set(f"billing:cust:{provider.value}:{customer_id}", uid_str)
+            return uid_str
         return None
 
 
