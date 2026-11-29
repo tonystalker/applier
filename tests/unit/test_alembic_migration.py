@@ -24,10 +24,21 @@ EXPECTED_TABLES = {
     "founder_saturation_log",
 }
 
+# Tables added in migration 20261129_0002
+EXPECTED_PART11_TABLES = {
+    "billing_subscriptions",
+    "billing_webhook_events",
+}
+
 
 def test_all_part2_tables_registered_on_metadata() -> None:
     """SQLAlchemy Base.metadata includes every required multi-tenant table."""
     assert EXPECTED_TABLES.issubset(set(Base.metadata.tables.keys()))
+
+
+def test_all_part11_tables_registered_on_metadata() -> None:
+    """SQLAlchemy Base.metadata includes the Part 11 billing tables."""
+    assert EXPECTED_PART11_TABLES.issubset(set(Base.metadata.tables.keys()))
 
 
 def test_alembic_initial_migration_is_discoverable() -> None:
@@ -38,7 +49,8 @@ def test_alembic_initial_migration_is_discoverable() -> None:
 
     scripts = ScriptDirectory.from_config(cfg)
     heads = scripts.get_heads()
-    assert heads == ["20261128_0001"]
+    # Migration 20261129_0002 adds playbook analytics columns and billing tables.
+    assert heads == ["20261129_0002"]
 
     migration_file = (
         repo_root
@@ -51,3 +63,25 @@ def test_alembic_initial_migration_is_discoverable() -> None:
     assert "CREATE EXTENSION IF NOT EXISTS vector" in source
     for table_name in EXPECTED_TABLES:
         assert f'"{table_name}"' in source
+
+
+def test_alembic_part11_migration_is_discoverable() -> None:
+    """Migration 20261129_0002 adds email_type_slug columns and durable billing tables."""
+    repo_root = Path(__file__).resolve().parents[2]
+    migration_file = (
+        repo_root
+        / "backend"
+        / "alembic"
+        / "versions"
+        / "20261129_0002_playbook_analytics_and_billing_tables.py"
+    )
+    assert migration_file.exists(), "Part 11 migration file must exist"
+    source = migration_file.read_text(encoding="utf-8")
+    # Additive columns for A/B playbook analytics
+    assert "email_type_slug" in source
+    assert "email_threads" in source
+    assert "sent_emails" in source
+    # Durable billing tables
+    assert "billing_subscriptions" in source
+    assert "billing_webhook_events" in source
+    assert 'down_revision: str | Sequence[str] | None = "20261128_0001"' in source
