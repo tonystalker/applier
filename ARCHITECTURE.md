@@ -42,7 +42,7 @@ applier/
 │       ├── main.py                             # FastAPI entrypoint, lifespan wiring, request-ID middleware
 │       ├── core/                               # config.py, logging.py, crypto.py, security.py
 │       ├── domain/                             # Pure models: enums, memory, channels, crawler, agent,
-│       │                                       # discovery, drafting, email_dispatch
+│       │                                       # discovery, drafting, email_dispatch, inbox_watcher
 │       ├── db/                                 # base.py, session.py, models.py, repositories.py
 │       ├── memory/                             # store.py, crawlers.py, distiller.py, pipeline.py
 │       ├── agents/                             # context.py, profile_manager.py, tools.py,
@@ -51,10 +51,12 @@ applier/
 │       │                                       # query_generator.py, discovery_connectors.py,
 │       │                                       # contact_waterfall.py, matching.py, micro_audit.py,
 │       │                                       # drafter.py, hitl_router.py, gmail_oauth.py,
-│       │                                       # gmail_sender.py, send_queue.py, followup_engine.py
+│       │                                       # gmail_sender.py, send_queue.py, followup_engine.py,
+│       │                                       # calendar_service.py, reply_prep.py, inbox_watcher.py
 │       ├── adapters/                           # base.py, registry.py, slack.py, telegram.py
 │       ├── workers/                            # __main__.py, debounce_worker.py, recrawl_worker.py,
-│       │                                       # morning_drop_worker.py, send_queue_worker.py, followup_worker.py
+│       │                                       # morning_drop_worker.py, send_queue_worker.py,
+│       │                                       # followup_worker.py, inbox_watcher_worker.py
 │       └── api/                                # health.py, oauth_google.py, webhooks/{slack,telegram,exa}.py
 ├── frontend/                                   # Next.js / React trust front-door (planned Part 10)
 └── tests/
@@ -66,7 +68,7 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–8)
+## 3. High-Level System Topology (Parts 1–9)
 
 ```mermaid
 flowchart LR
@@ -96,6 +98,12 @@ flowchart LR
     FollowUpWorker["FollowUpWorker (--mode followup)"] -->|"Day +3/+7/+12 ACTIVE Threads"| FollowUp["FollowUpEngineService (Unused Proofs)"]
     FollowUp -->|"followup_auto_send=True"| SendQueue
     FollowUp -->|"followup_auto_send=False (HITL)"| Adapters
+    InboxWatcherWorker["InboxWatcherWorker (--mode inbox-watcher)"] -->|"history.list + threads.get"| InboxWatcher["GmailInboxWatcherService"]
+    InboxWatcher -->|"FOUNDER_REPLY -> Prep Brief + Calendar"| ReplyPrep["ReplyPrepService + GoogleCalendarService"]
+    ReplyPrep -->|"Instant Brief + 2 Reply Drafts"| Adapters
+    InboxWatcher -->|"USER_MANUAL_REPLY / OOO_PAUSED"| SendQueue
+    InboxWatcher -->|"BOUNCED -> Global Invalidate + Co-Founder"| Waterfall
+    InboxWatcher -->|"Day +5 Unreplied -> 2-Line DM Card"| Adapters
     Drafter -->|"Homepage / Changelog / Repo"| Crawler
     Drafter -->|"Layer 1/2/3"| Repos
     HITL -->|"OutboundCard (Plain Body + Highlights)"| Adapters
@@ -161,6 +169,11 @@ flowchart LR
 - **Warm-Up Rate Limiter & Jittered Queue (`services/send_queue.py`, `workers/send_queue_worker.py`):** `WarmupRateLimiter` enforces Day 1–3 (`3/day`), Day 4–7 (`7/day`), and Week 2+ (`min(plan_cap, workspace.daily_cap)`, blocking `FREE` tier at `0/day`) across both sent and queued-today reservations in workspace local timezone. `JitteredSendQueueService` randomizes send timestamps by 4–12 minutes in Redis (`send_queue:due` ZSET + atomic `WATCH`/`MULTI`/`EXEC` claiming) and `SendQueueWorker` (`--mode send-queue` / `make run-send-queue`) dispatches due jobs while recording `EmailThread` + `SentEmail` and scheduling Day +3 / +7 / +12 follow-ups.
 - **Just-in-Time 3 / 4 / 5-Day Follow-Up Engine (`services/followup_engine.py`, `workers/followup_worker.py`):** `FollowUpWorker` (`--mode followup` / `make run-followup`) scans `ACTIVE` threads due at Day +3, +7 (+4d), and +12 (+5d), pulls chronological `SentEmail` history and filters Layer 2 Proof Cards to unused proofs (`proof_id NOT IN proof_points_used[]`), generates a concise 2–3 line reply (`Subject: Re:`, `In-Reply-To`, `References`, programmatic `sign_off`), and routes through either `JitteredSendQueueService` (`followup_auto_send=True`) or Slack/Telegram HITL approval cards (`FollowUpApprovalHandler`).
 
+### 3.8 4-Case Gmail Inbox Watcher, Reply Prep Briefs & Social Fallback (Part 9)
+- **Domain Contracts (`domain/inbox_watcher.py`):** `InboxEventCase` (`FOUNDER_REPLY`, `USER_MANUAL_REPLY`, `OOO_PAUSED`, `BOUNCED`), `ReplySentiment`, `ReplyBriefActionId` (`rep_send_1`, `rep_send_2`), `InboxMessageSnapshot`, `InboxClassificationResult`, `CalendarSlot`, `ReplyPrepBrief`, `SocialFallbackDM`, `InboxWatcherRunSummary`, `is_bounce_message()`, `is_ooo_auto_reply()`, `extract_ooo_return_date()` (ISO, numeric US/EU, month-name, date ranges, relative durations/weekdays, and Dec→Jan year rollover), `classify_inbox_message_deterministic()`, `compute_free_calendar_slots()`, `build_reply_prep_card()`, and `build_social_fallback_card()`.
+- **Gmail Polling, Google Calendar & Reply Prep (`services/gmail_sender.py`, `services/calendar_service.py`, `services/reply_prep.py`):** `GmailAPIClient` adds `get_profile()`, `list_history()` (with HTTP 404 expired-`historyId` recovery), `get_thread(fmt="full")`, and `parse_gmail_message()` (decoding nested MIME + `message/delivery-status` DSN parts). `GoogleCalendarService` queries `calendar/v3/freeBusy` when authorized (falling back cleanly to suggested business-hour slots when Calendar scope is absent). `ReplyPrepService` builds 60-second Reply Prep Briefs (company/funding summary, founder context, 3 likely questions, and 2 one-tap reply drafts wired through `ReplyBriefActionHandler` in `OutreachHITLChannelBridge`) plus 2-line LinkedIn/X DM cards.
+- **4-Case State Machine & Social Fallback Worker (`services/inbox_watcher.py`, `workers/inbox_watcher_worker.py`):** `GmailInboxWatcherService` (`--mode inbox-watcher` / `make run-inbox-watcher`) monitors `ACTIVE` and `OOO_PAUSED` threads: (1) `FOUNDER_REPLY` marks `REPLIED`, cancels queued follow-ups in Redis & SQL, and pushes the instant Reply Prep Brief; (2) `USER_MANUAL_REPLY` detects the user's own Gmail address outside `sent_emails`, marks `USER_HANDLING`, and cancels follow-ups; (3) `OOO_PAUSED` extracts the return date, pauses until `return_date + 1 day`, and auto-resumes when due; (4) `BOUNCED` globally flags `shared_contacts.is_bounced=True`, resolves an unsaturated verified co-founder via `ContactWaterfallService`, and triggers a fresh HITL approval card. For `ACTIVE` threads unreplied after Follow-Up #1 + `social_fallback_delay_days`, pushes a 2-line LinkedIn/X DM card with a direct profile URL button (`url=...`) once per thread.
+
 ---
 
 ## 4. Local Quickstart (15-Minute Onboarding)
@@ -195,6 +208,7 @@ flowchart LR
    uv run python -m app.workers --mode morning-drop
    uv run python -m app.workers --mode send-queue
    uv run python -m app.workers --mode followup
+   uv run python -m app.workers --mode inbox-watcher
    uv run python -m app.workers --mode recrawl
    ```
    Then verify `http://localhost:8000/health` and `http://localhost:8000/ready`.
@@ -203,7 +217,6 @@ flowchart LR
 
 ## 5. Build Progress & Remaining Roadmap
 
-- **Implemented (Parts 1–8):** Core foundation, PostgreSQL + `pgvector` schema & 3-layer memory, Slack & Telegram adapters with 4s Redis debouncer + Groq Whisper STT + `pypdf`, multi-source link crawler & Proof-Card distiller + weekly re-crawl, conversational LangGraph onboarding & Rules-That-Replace agent, dual-mode startup discovery + verified-only contact waterfall + 14-day anti-saturation + Morning Drop worker, zero-slop drafter + micro-audit + durable LangGraph HITL approval loop, and minimal-scope Google OAuth2 + warm-up jittered Gmail dispatcher + Day +3/+7/+12 follow-up engine.
-- **Planned (Parts 9–10):**
-  - **Part 9:** 4-case Gmail inbox watcher (`FOUNDER_REPLY`, `USER_MANUAL_REPLY`, `OOO_PAUSED`, `BOUNCED`), 60-second Reply Prep Briefs + Google Calendar slots, and manual-send social DM fallback cards.
+- **Implemented (Parts 1–9):** Core foundation, PostgreSQL + `pgvector` schema & 3-layer memory, Slack & Telegram adapters with 4s Redis debouncer + Groq Whisper STT + `pypdf`, multi-source link crawler & Proof-Card distiller + weekly re-crawl, conversational LangGraph onboarding & Rules-That-Replace agent, dual-mode startup discovery + verified-only contact waterfall + 14-day anti-saturation + Morning Drop worker, zero-slop drafter + micro-audit + durable LangGraph HITL approval loop, minimal-scope Google OAuth2 + warm-up jittered Gmail dispatcher + Day +3/+7/+12 follow-up engine, and the 4-case Gmail inbox watcher + 60-second Reply Prep Briefs + Google Calendar free slots + manual-send Social Fallback DMs.
+- **Planned (Part 10):**
   - **Part 10:** Next.js Trust Front-Door (`frontend/`), Sendblue (iMessage/RCS/SMS) adapter, Merchant of Record billing webhooks (Dodo/Paddle), and Google CASA Tier 2 production hardening.

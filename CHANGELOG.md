@@ -505,3 +505,64 @@ uv run mypy backend/app
 # 2. Run all unit + integration tests (including Part 8 OAuth2, MIME, warm-up jitter & follow-ups)
 uv run pytest -v
 ```
+
+
+---
+
+## [Part 9] — The 4-Case Gmail Inbox Watcher, Reply Prep Briefs & Social Fallback (2026-11-29)
+
+### 1. What Was Built
+- Extended application settings and environment documentation (`backend/app/core/config.py`, `.env.example`, `backend/app/api/oauth_google.py`, `backend/app/services/gmail_oauth.py`):
+  - Added `CALENDAR_API_BASE_URL`, `GOOGLE_CALENDAR_SCOPES`, `INBOX_WATCHER_POLL_INTERVAL_SECONDS`, `SOCIAL_FALLBACK_DELAY_DAYS`, `OOO_DEFAULT_PAUSE_DAYS`, `REPLY_PREP_SLOT_COUNT`, and `REPLY_PREP_LOOKAHEAD_DAYS`.
+  - Added optional `include_calendar: bool = Query(default=False)` to `GET /api/v1/oauth/google/authorize` so users can opt into `calendar.readonly` while keeping default Gmail-only OAuth minimal.
+- Created pure Part 9 domain contracts, classifiers, OOO date parser, and card builders (`backend/app/domain/inbox_watcher.py`, exported in `backend/app/domain/__init__.py`):
+  - `InboxEventCase`, `ReplySentiment`, `ReplyBriefActionId`, `InboxMessageSnapshot`, `InboxClassificationResult`, `CalendarSlot`, `ReplyDraftSuggestion`, `ReplyPrepBrief`, `SocialFallbackDM`, `InboxWatcherRunSummary`.
+  - `is_bounce_message()`, `is_ooo_auto_reply()`, `extract_ooo_return_date()` (handling ISO, numeric US/EU, month-name/day-month ordinals, date ranges, relative durations/weekdays, and Dec→Jan year rollover), `compute_ooo_followup_at()`, `classify_inbox_message_deterministic()`, `compute_free_calendar_slots()`, `normalize_linkedin_profile_url()`, `normalize_x_profile_url()`, `build_reply_prep_card()`, `build_social_fallback_card()`, and `build_bounce_no_replacement_card()`.
+- Extended Gmail client, repositories, send queue, follow-up engine, and HITL checkpoint lookup:
+  - `backend/app/services/gmail_sender.py` — `GmailHistoryExpiredError`, `get_profile()`, `list_history()`, `get_thread(..., fmt="full")`, and `parse_gmail_message()` (decoding nested MIME and `message/delivery-status` DSN parts).
+  - `backend/app/db/repositories.py` — `list_monitored_threads()`, `mark_thread_replied()`, `mark_thread_user_handling()`, `mark_thread_ooo_paused()`, `resume_ooo_thread()`, `mark_thread_bounced()`, `update_thread_last_checked()`, `prepare_lead_for_bounce_recovery()`, `list_social_fallback_candidates()`, `OOO_PAUSED` inclusion in `list_due_followup_threads()`, and `BOUNCED`-aware `has_existing_outreach()` + `record_sent_email()` replacement reset.
+  - `backend/app/services/send_queue.py` — `cancel_pending_followups_for_thread()` and recipient-scoped initial idempotency key (`initial:{lead_id}:{recipient_email}`) supporting bounce recovery onto co-founders.
+  - `backend/app/services/followup_engine.py` & `backend/app/agents/outreach_hitl.py` — automatic `OOO_PAUSED` resumption when `next_followup_at <= now` and `lead.langgraph_thread_id` honoring fresh bounce-recovery checkpoints.
+- Built Google Calendar FreeBusy, 60-Second Reply Prep Brief, 4-Case Inbox Watcher, and Background Worker (`backend/app/services/`, `backend/app/workers/`, `backend/app/main.py`, `Makefile`):
+  - `backend/app/services/calendar_service.py` — `GoogleCalendarService` querying `/calendar/v3/freeBusy` with automatic token refresh and safe fallback to suggested business-hour slots when Calendar OAuth is absent.
+  - `backend/app/services/reply_prep.py` — `ReplyPrepService` (60-second Reply Prep Briefs + 2-line Social Fallback DMs) and `ReplyBriefActionHandler` (one-tap `rep_send_1` / `rep_send_2` replies wired into `OutreachHITLChannelBridge`).
+  - `backend/app/services/inbox_watcher.py` — `GmailInboxWatcherService` handling `FOUNDER_REPLY`, `USER_MANUAL_REPLY`, `OOO_PAUSED`, `BOUNCED` (global invalidation + co-founder waterfall lookup + replacement HITL approval card), OOO resume, and 2-line Manual-Send Social Fallback DM cards.
+  - `backend/app/workers/inbox_watcher_worker.py`, `backend/app/workers/__main__.py`, `Makefile` — `InboxWatcherWorker` (`--mode inbox-watcher` / `make run-inbox-watcher`).
+- Added unit and integration tests:
+  - `tests/unit/test_inbox_watcher_domain.py`
+  - `tests/integration/test_inbox_watcher_and_reply_prep.py`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** `InboxWatcherWorker` polls every 5 minutes via `GmailInboxWatcherService`. For each active user, it queries `gmail.users.history.list` using a Redis-cached `historyId` (falling back to `threads.get(format="full")` on cold start or HTTP 404 expiry) and inspects messages newer than `EmailThread.last_checked_msg_id` not present in `sent_emails`. Events dispatch deterministically (with `router_model` fallback on ambiguous messages) to the 4 case handlers: `FOUNDER_REPLY` transitions to `REPLIED`, cancels queued follow-ups, queries `GoogleCalendarService` + `ReplyPrepService`, and pushes a 60-Second Reply Prep Brief card with 2 one-tap reply drafts; `USER_MANUAL_REPLY` transitions to `USER_HANDLING` and stops follow-ups; `OOO_PAUSED` extracts the return date and reschedules to `return_date + 1 day`; `BOUNCED` globally invalidates `shared_contacts`, looks up an unsaturated co-founder via `ContactWaterfallService`, and triggers a fresh HITL approval card. Unreplied `ACTIVE` threads past Follow-Up #1 + `social_fallback_delay_days` emit a 2-line LinkedIn/X DM card with a 1-tap profile URL button.
+- **LLD:**
+  - `classify_inbox_message_deterministic()` evaluates `BOUNCED` (DSN/mailer-daemon/`X-Failed-Recipients`) -> `USER_MANUAL_REPLY` (sender matches user Gmail & absent from `sent_emails`) -> `OOO_PAUSED` (`Auto-Submitted`/`X-Auto-Response-Suppress`/`Precedence` + OOO phrases) before optional LLM fallback.
+  - `extract_ooo_return_date()` prioritizes return cues (`back`, `until`, `through`, `to`) and end-of-range dates while rolling December→January dates forward cleanly.
+  - `cancel_pending_followups_for_thread()` atomically removes queued `followup:{thread_id}:{step}` jobs from Redis `send_queue:due` and deletes `followup:hitl_pending` keys in addition to clearing SQL `next_followup_at`.
+- **Behind the Scenes:** Because `leads` enforces `UNIQUE(workspace_id, startup_id)` and `email_threads.lead_id` is unique, bounce recovery updates `Lead.contact_id` to the newly verified co-founder with a fresh `Lead.langgraph_thread_id = f"lead_{lead_id}:bounce:{hex}"` and allows `record_sent_email()` to reset a `BOUNCED` `EmailThread` onto the new contact while preserving immutable pre-bounce `SentEmail` audit rows.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: `USER_MANUAL_REPLY` Detection (`From == user_email` AND `message_id NOT IN sent_emails`)**
+  - **Rationale:** If a user replies manually from Gmail on their phone and the agent keeps sending automated Day +3/+7/+12 bumps, the user looks robotic and trust is immediately destroyed. Detecting manual replies via `sent_emails` ledger exclusion lets the agent step out of the way (`USER_HANDLING`) instantaneously.
+- **Decision B: Manual-Send 2-Line Social DM Cards (`CardActionButton(url=...)`) vs. Automated LinkedIn Scraping / Browser Bots**
+  - **Rationale:** Automated LinkedIn/X scraping or headless browser DM bots violate platform ToS and get customer social accounts permanently banned. Pushing a ready-to-paste 2-line DM with a 1-tap profile URL achieves multi-channel lift with zero ban risk or Playwright maintenance overhead.
+- **Decision C: `history.list` Cursor Polling (+ `threads.get` Fallback) vs. Gmail Pub/Sub `users.watch` Renewals in v1**
+  - **Rationale:** Gmail Pub/Sub `users.watch` requires a GCP project, Cloud Pub/Sub topic, IAM bindings, and a mandatory 7-day watch-renewal cron per user. Polling `history.list` every 5–10 minutes is stateless, zero-GCP-ops, naturally respects rate limits by skipping untouched threads, and handles cold starts/404 expiry with `threads.get`.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Continuing Follow-Ups Until an Explicit Unsubscribe or Bounce**
+  - **Why Rejected:** Sends awkward automated bumps after a user has already taken over the conversation manually or while a founder is out of office, harming user credibility and reply rates.
+- **Alternative B: Headless Browser / Cookie-Based LinkedIn Auto-DM Bots**
+  - **Why Rejected:** High probability of LinkedIn account suspension for paying users, brittle DOM selectors, and elevated infrastructure COGS.
+- **Alternative C: Mandatory Google Calendar OAuth Scope During Initial Gmail Connect**
+  - **Why Rejected:** Requesting Calendar scopes upfront increases OAuth consent drop-off and CASA review surface; making Calendar optional (`include_calendar=True`) with graceful fallback to suggested business-hour slots guarantees every `FOUNDER_REPLY` alert fires immediately.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Lint, format check, and strict mypy
+uv run ruff format --check backend tests
+uv run ruff check backend tests
+uv run mypy backend/app
+
+# 2. Run all unit + integration tests (including Part 9 4-case watcher, OOO edge cases, bounce recovery & social fallback)
+uv run pytest -v
+```
