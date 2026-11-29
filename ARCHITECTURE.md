@@ -67,7 +67,7 @@ applier/
 │                                               # webhooks/{slack,telegram,sendblue,billing,exa}.py
 ├── frontend/                                   # Next.js 15 / React 19 / TypeScript Trust Front-Door
 │   ├── src/app/                                # layout.tsx, globals.css, page.tsx
-│   ├── src/components/                         # AuthGate, OnboardingView, PlaybookEditor,
+│   ├── src/components/                         # LandingPage, AuthGate, OnboardingView, PlaybookEditor,
 │   │                                           # LedgerAnalytics, ChannelSelector, BillingPanel, TrustDashboard
 │   ├── src/lib/                                # api.ts, types.ts
 │   └── tests/                                  # TrustDashboard.test.tsx (Vitest + RTL)

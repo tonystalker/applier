@@ -2,10 +2,90 @@
 
 :root {
   color-scheme: light;
+  --canvas-white: #ffffff;
+  --canvas-stone: #f5f4f1;
+  --canvas-obsidian: #080a0f;
+  --canvas-contrast: #0b0b0c;
+  --surface-obsidian: #121519;
+  --surface-slate: #192232;
+  --border-hairline: #ececec;
+  --border-obsidian: #344054;
+  --ink-primary: #0b0b0c;
+  --ink-muted: #5c5c66;
+  --accent-cobalt-top: #548bff;
+  --accent-cobalt-bottom: #3064f2;
+  --accent-lavender: #b8c5ff;
+  --accent-gold: #f5c46b;
+  --accent-peach: #ffd0c4;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background-color: #f8fafc;
-  color: #0f172a;
+  font-family: "Inter", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--canvas-white);
+  color: var(--ink-primary);
+  text-rendering: optimizeLegibility;
+}
+
+.font-editorial {
+  font-family: "Instrument Serif", "Newsreader", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.font-display {
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-cobalt {
+  background-image: linear-gradient(180deg, #548bff 0%, #3064f2 100%);
+  border: 1px solid rgba(91, 124, 255, 0.45);
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.22) inset,
+    0 10px 24px -6px rgba(48, 100, 242, 0.45);
+  transition: transform 150ms ease, filter 150ms ease, box-shadow 150ms ease;
+}
+
+.btn-cobalt:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.28) inset,
+    0 14px 28px -6px rgba(48, 100, 242, 0.55);
+}
+
+.btn-cobalt:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.obsidian-card {
+  background-color: #121519;
+  border: 1px solid #344054;
+  border-radius: 20px;
+}
+
+.obsidian-card-elevated {
+  background: linear-gradient(180deg, #192232 0%, #121519 100%);
+  border: 1px solid #344054;
+  border-radius: 20px;
+}
+
+.imessage-blue {
+  background: linear-gradient(180deg, #62bffb 0%, #3aa5f6 100%);
+}
+
+/* Smooth <details> marker removal */
+details.editorial-faq > summary {
+  list-style: none;
+}
+
+details.editorial-faq > summary::-webkit-details-marker {
+  display: none;
 }

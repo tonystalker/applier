@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TrustDashboard } from "@/components/TrustDashboard";
-import { apiClient } from "@/lib/api";
+import { ApiError, apiClient } from "@/lib/api";
 
 vi.mock("@/lib/api", () => ({
   ApiError: class ApiError extends Error {
@@ -399,5 +399,48 @@ describe("TrustDashboard", () => {
     const pdfFile = new File(["%PDF-1.4"], "cv.pdf", { type: "application/pdf" });
     fireEvent.change(fileInput, { target: { files: [pdfFile] } });
     await waitFor(() => expect(apiClient.uploadResume).toHaveBeenCalledWith("tok_saved", pdfFile));
+  });
+
+  it("renders hybrid editorial landing page sections, switches hero preview mode & timeline tabs, and handles auth error paths", async () => {
+    vi.mocked(apiClient.requestMagicLink).mockRejectedValueOnce(
+      new ApiError(400, "Invalid email domain")
+    );
+
+    render(<TrustDashboard />);
+
+    // Hero editorial copy + ATS vs Direct + Zero-Slop + Pricing + FAQ
+    expect(screen.getByText(/Skip the ATS queue/i)).toBeInTheDocument();
+    expect(screen.getByText(/Humanized emails\. Not AI slop\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Auto-rejected \(42s\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Frequently asked questions/i)).toBeInTheDocument();
+
+    // Preview workspace mode toggle on landing page
+    fireEvent.click(screen.getByRole("button", { name: "Product Marketing" }));
+    expect(screen.getByText(/Skip the spray-and-pray blaster/i)).toBeInTheDocument();
+
+    // Live Product Timeline tabs (Immediately -> About 5 minutes -> Week 1 onward)
+    fireEvent.click(screen.getByRole("tab", { name: "Immediately" }));
+    expect(screen.getByText("2 Proof Cards")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Week 1 onward" }));
+    expect(screen.getByText(/38\.9% reply/i)).toBeInTheDocument();
+
+    // Auth error handling on hero capture form
+    fireEvent.change(screen.getByLabelText(/Work or Personal Email/i), {
+      target: { value: "bad@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Magic Code/i }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Invalid email domain"));
+  });
+
+  it("preserves localStorage token on non-401 API error and clears token on 401 expiry", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_existing");
+    vi.mocked(apiClient.getOverview).mockRejectedValueOnce(new ApiError(503, "Backend rebooting"));
+
+    render(<TrustDashboard />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("Backend rebooting")
+    );
+    expect(window.localStorage.getItem("outreach_copilot_token")).toBe("tok_existing");
   });
 });

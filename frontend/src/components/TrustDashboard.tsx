@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { LogOut, ShieldCheck } from "lucide-react";
+import { LogOut, ShieldCheck, Sparkles } from "lucide-react";
 import { ApiError, apiClient } from "@/lib/api";
 import type {
   BillingSummaryResponse,
@@ -13,9 +13,9 @@ import type {
   ProofCard,
   VerifyAuthResponse,
 } from "@/lib/types";
-import { AuthGate } from "./AuthGate";
 import { BillingPanel } from "./BillingPanel";
 import { ChannelSelector } from "./ChannelSelector";
+import { LandingPage } from "./LandingPage";
 import { LedgerAnalytics } from "./LedgerAnalytics";
 import { OnboardingView } from "./OnboardingView";
 import { PlaybookEditor } from "./PlaybookEditor";
@@ -104,23 +104,14 @@ export function TrustDashboard() {
 
   if (!hydrated) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
+      <div className="min-h-screen bg-[#f5f4f1] flex items-center justify-center text-sm text-[#5c5c66]">
         Loading workspace...
       </div>
     );
   }
 
   if (!token || !overview) {
-    return (
-      <div>
-        {loadError && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs text-amber-900">
-            {loadError}
-          </div>
-        )}
-        <AuthGate onAuthenticated={handleAuthenticated} />
-      </div>
-    );
+    return <LandingPage onAuthenticated={handleAuthenticated} loadError={loadError} />;
   }
 
   const tabs: { key: TabKey; label: string }[] = [
@@ -131,47 +122,63 @@ export function TrustDashboard() {
     { key: "billing", label: "Plan & Billing" },
   ];
 
+  const usedToday = overview.warmup.sent_today + overview.warmup.queued_today;
+  const limitToday = overview.warmup.effective_daily_limit;
+
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
+    <div className="min-h-screen bg-[#f5f4f1] text-[#0b0b0c]">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#ececec]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-lg font-bold text-slate-900">Outreach Copilot</span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
-                <ShieldCheck className="w-3.5 h-3.5" />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="h-7 w-7 rounded-lg bg-[#080a0f] text-white inline-flex items-center justify-center">
+                <ShieldCheck className="w-4 h-4 text-[#b8c5ff]" />
+              </span>
+              <span className="text-lg font-bold tracking-tight text-[#0b0b0c]">
+                Outreach Copilot
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#e6f4ea] border border-[#137333]/15 text-[#137333] text-xs font-semibold">
                 {overview.workspace.mode === "JOB_HUNT" ? "Job Hunt" : "Product Marketing"}
               </span>
-              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                  overview.user.plan_tier === "FREE"
+                    ? "bg-[#f5f4f1] text-[#5c5c66] border border-[#ececec]"
+                    : "bg-[#080a0f] text-[#f5c46b] border border-[#344054]"
+                }`}
+              >
                 {overview.user.plan_tier}
               </span>
             </div>
-            <div className="text-xs text-slate-500 mt-0.5">
-              {overview.user.email} • Daily quota: {overview.warmup.sent_today + overview.warmup.queued_today}/
-              {overview.warmup.effective_daily_limit}
+            <div className="text-xs text-[#5c5c66] mt-1 tabular-nums">
+              {overview.user.email} • Daily quota: {usedToday}/{limitToday} • Warm-up Day{" "}
+              {overview.warmup.warmup_day}
             </div>
           </div>
 
           <button
             type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#dcdad4] bg-white px-3.5 py-2 text-xs font-semibold text-[#0b0b0c] hover:bg-[#f5f4f1] self-start sm:self-auto transition cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign Out
           </button>
         </div>
 
-        <nav className="max-w-6xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto" aria-label="Dashboard sections">
+        <nav
+          className="max-w-6xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto"
+          aria-label="Dashboard sections"
+        >
           {tabs.map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => setActiveTab(tab.key)}
-              className={`px-4 py-2.5 text-sm font-semibold border-b-2 whitespace-nowrap transition ${
+              className={`px-4 py-2.5 text-sm font-semibold border-b-2 whitespace-nowrap transition cursor-pointer ${
                 activeTab === tab.key
-                  ? "border-indigo-600 text-indigo-700"
-                  : "border-transparent text-slate-600 hover:text-slate-900"
+                  ? "border-[#3064f2] text-[#0b0b0c]"
+                  : "border-transparent text-[#5c5c66] hover:text-[#0b0b0c]"
               }`}
             >
               {tab.label}
@@ -180,12 +187,55 @@ export function TrustDashboard() {
         </nav>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7 space-y-6">
+        {/* Obsidian Live Workspace Telemetry Strip */}
+        <section className="obsidian-card text-white px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="h-9 w-9 rounded-xl bg-[#192232] border border-[#344054] inline-flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-[#b8c5ff]" />
+            </span>
+            <div>
+              <div className="text-xs font-mono uppercase tracking-wider text-[#b8c5ff]">
+                Trust Front-Door • Active Guardrails
+              </div>
+              <div className="text-sm font-medium text-white">
+                {overview.gmail.connected
+                  ? `Sending via ${overview.gmail.account_email}`
+                  : "Connect Gmail to activate warm-up dispatch"}{" "}
+                • Copilot: <span className="text-[#f5c46b]">{overview.preferred_channel.toUpperCase()}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+            <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
+              <span className="text-slate-400">Active playbook: </span>
+              <span className="font-mono text-[#b8c5ff]">
+                {overview.profile.active_email_type_slug}
+              </span>
+            </div>
+            <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
+              <span className="text-slate-400">Proofs: </span>
+              <span className="font-semibold text-white">{proofCards.length}</span>
+            </div>
+            <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
+              <span className="text-slate-400">Remaining today: </span>
+              <span className="font-semibold text-[#f5c46b]">
+                {overview.warmup.remaining_today}
+              </span>
+            </div>
+          </div>
+        </section>
+
         {loadError && (
-          <div role="alert" className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+          <div
+            role="alert"
+            className="rounded-2xl bg-[#feefc3] border border-[#8a5300]/20 px-4 py-3 text-sm text-[#8a5300]"
+          >
             {loadError}
           </div>
         )}
+
         {activeTab === "onboarding" && (
           <OnboardingView
             token={token}

@@ -703,3 +703,14 @@ uv run alembic upgrade head   # requires live PostgreSQL
 # 4. Frontend typecheck, lint, Vitest unit tests, and Next.js production build
 cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 ```
+
+---
+
+## [Frontend Boost] — Hybrid Editorial Marketing Landing Page & Redesigned Trust Dashboard (2026-11-29)
+
+### 1. What Was Built
+- Added a full Marketing Trust Landing Page (`frontend/src/components/LandingPage.tsx`) served at `/` for unauthenticated visitors while preserving direct inline magic-code OTP entry via `AuthGate.tsx` (`variant="hero"`).
+- Upgraded the visual system (`frontend/src/app/globals.css`, `frontend/src/app/layout.tsx`) to a hybrid editorial palette: white (`#ffffff`) and warm-stone (`#f5f4f1`) editorial sections paired with obsidian (`#080a0f` / `#121519` / `#192232`) dark product scenes, electric cobalt CTAs (`#548bff` -> `#3064f2`), lavender (`#b8c5ff`) & warm gold (`#f5c46b`) highlights, peach editorial underlines (`#ffd0c4`), and semantic badges (`#e6f4ea`/`#137333`, `#feefc3`/`#8a5300`, `#fdecea`/`#b3261e`).
+- Built landing-page sections: fixed editorial navbar, single-input hero pill capture with live `Job Hunt` / `Product Marketing` preview switcher, metrics proof strip, ATS `Auto-rejected` vs. Founder Direct Gmail comparison, 4-step iMessage/Sendblue bubble workflow, interactive obsidian product timeline (`Immediately` -> `About 5 minutes` -> `Week 1 onward` with `Needs you` counter), dark `"Humanized emails. Not AI slop."` compose critique + 3 Gmail OAuth safety promises, 3-column comparison table, channels strip, 4-tier pricing split (`FREE`, `WEEKLY_SPRINT`, `JOB_PRO`, `GROWTH`), `<details>` FAQ accordion, and dark editorial footer.
+- Redesigned all authenticated workspace components (`TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `LedgerAnalytics.tsx`, `ChannelSelector.tsx`, `BillingPanel.tsx`) to share the same hybrid editorial + obsidian-cobalt design language without altering backend API contracts (`api.ts`, `types.ts`).
+- Extended `frontend/tests/TrustDashboard.test.tsx` to cover landing page sections, hero mode preview toggle, timeline tab switching, auth error paths, and non-401 session preservation.
