@@ -18,7 +18,11 @@ from app.core.logging import get_logger
 from app.db.models import EmailThread, SentEmail, SharedContact, SharedStartup
 from app.db.repositories import ApplicationLedgerRepository, TenantAccessError
 from app.domain.channels import NormalizedInboundEvent, OutboundCard
-from app.domain.drafting import apply_programmatic_signoff, sanitize_plain_body
+from app.domain.drafting import (
+    apply_programmatic_signoff,
+    filter_highlighted_phrases,
+    sanitize_plain_body,
+)
 from app.domain.email_dispatch import (
     build_references_header,
     format_reply_subject,
@@ -56,23 +60,23 @@ _REPLY_PREP_SYSTEM_PROMPT = """You generate a crisp 60-Second Reply Prep Brief w
 prospect replies to cold outreach.
 
 Return ONLY valid JSON:
-{{
+{
   "sentiment": "POSITIVE" | "NEUTRAL" | "REJECTION",
   "company_summary": "<1-2 concise sentences on what the company builds>",
   "latest_news_or_funding": "<1 concise sentence on latest funding/launch/signal>",
   "founder_context": "<1 concise sentence on founder role and any public posts/links>",
   "likely_questions": ["<q1>", "<q2>", "<q3>"],
   "suggested_replies": [
-    {{
+    {
       "label": "<short label e.g. Book 15-min Intro>",
       "plain_body": "<concise 2-4 line plain-text reply including free calendar slots, NO sign-off>"
-    }},
-    {{
+    },
+    {
       "label": "<short label e.g. Async Context + Slots>",
       "plain_body": "<concise 2-4 line plain-text reply including free calendar slots, NO sign-off>"
-    }}
+    }
   ]
-}}
+}
 
 Rules:
 - Keep every field concrete and scannable in under 60 seconds.
@@ -82,9 +86,18 @@ _SOCIAL_DM_SYSTEM_PROMPT = """Write a crisp 2-line LinkedIn or X DM follow-up af
 cold email and Follow-Up #1.
 
 Return ONLY valid JSON:
-{{
+{
   "dm_text": "<exactly 1-2 short conversational lines, plain text, no hashtags or emojis spam>"
-}}"""
+}"""
+
+
+class _ReplyDraftLLMItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=120)
+    plain_body: str = Field(min_length=5, max_length=2000)
+    subject: str | None = None
+    highlighted_phrases: list[str] = Field(default_factory=list)
 
 
 class _ReplyPrepLLMOutput(BaseModel):
@@ -95,7 +108,7 @@ class _ReplyPrepLLMOutput(BaseModel):
     latest_news_or_funding: str = Field(min_length=3, max_length=400)
     founder_context: str = Field(min_length=3, max_length=400)
     likely_questions: list[str] = Field(min_length=1, max_length=3)
-    suggested_replies: list[ReplyDraftSuggestion] = Field(min_length=1, max_length=2)
+    suggested_replies: list[_ReplyDraftLLMItem] = Field(min_length=1, max_length=2)
 
 
 class _SocialDMLLMOutput(BaseModel):
@@ -422,7 +435,13 @@ class ReplyPrepService:
                         label=s.label,
                         subject=reply_subject,
                         plain_body=signed_body,
-                        highlighted_phrases=[slot.display_label for slot in free_slots[:3]],
+                        highlighted_phrases=filter_highlighted_phrases(
+                            signed_body,
+                            [
+                                *s.highlighted_phrases,
+                                *(slot.display_label for slot in free_slots[:3]),
+                            ],
+                        ),
                     )
                 )
             if not suggestions:
@@ -609,7 +628,10 @@ class ReplyBriefActionHandler:
             user_uuid = uuid.UUID(event.tenant_id)
         except ValueError:
             return None
+        if draft_idx not in (1, 2):
+            return None
 
+        reply_thread_id = event.thread_id or event.message_id
         key = _pending_reply_key(str(thread_uuid), draft_idx)
         raw_pending = await self._redis.get(key)
         if not raw_pending:
@@ -617,8 +639,7 @@ class ReplyBriefActionHandler:
                 card_id=f"rep_expired_{thread_uuid}_{draft_idx}",
                 channel=event.channel,
                 chat_id=event.chat_id,
-                thread_id=event.thread_id,
-                target_message_id=event.message_id,
+                thread_id=reply_thread_id,
                 external_team_id=event.external_team_id,
                 title="Reply Draft Expired",
                 body="This suggested reply draft has expired. Please reply directly in Gmail.",
@@ -650,8 +671,7 @@ class ReplyBriefActionHandler:
                 card_id=f"rep_err_{thread_uuid}_{draft_idx}",
                 channel=event.channel,
                 chat_id=event.chat_id,
-                thread_id=event.thread_id,
-                target_message_id=event.message_id,
+                thread_id=reply_thread_id,
                 external_team_id=event.external_team_id,
                 title=f"Reply Send Failed: {pending.company_name}",
                 body=f"Could not send reply to {pending.recipient_email}: {exc}",
@@ -672,8 +692,7 @@ class ReplyBriefActionHandler:
             card_id=f"rep_sent_{thread_uuid}_{draft_idx}",
             channel=event.channel,
             chat_id=event.chat_id,
-            thread_id=event.thread_id,
-            target_message_id=event.message_id,
+            thread_id=reply_thread_id,
             external_team_id=event.external_team_id,
             title=f"Reply Sent: {pending.company_name}",
             body=(

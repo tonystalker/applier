@@ -1419,6 +1419,8 @@ class ApplicationLedgerRepository:
         )
         if thread.status == EmailThreadStatus.OOO_PAUSED.value:
             thread.status = EmailThreadStatus.ACTIVE.value
+            if thread.followup_step >= 3:
+                thread.next_followup_at = None
             await self._session.flush()
         return thread
 
@@ -1511,6 +1513,7 @@ class ApplicationLedgerRepository:
                     and_(
                         SentEmail.sequence_step == 1,
                         SentEmail.sent_at <= cutoff,
+                        SentEmail.recipient_email == EmailThread.contact_email,
                     )
                 ),
             )

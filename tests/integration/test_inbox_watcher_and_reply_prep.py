@@ -57,7 +57,7 @@ from app.services.contact_waterfall import ContactWaterfallService
 from app.services.drafter import ZeroSlopDrafterService
 from app.services.followup_engine import FollowUpEngineService
 from app.services.gmail_oauth import GoogleOAuthService
-from app.services.gmail_sender import GmailAPIClient
+from app.services.gmail_sender import GmailAPIClient, GmailHistoryExpiredError
 from app.services.hitl_router import InMemoryHITLSessionRegistry, OutreachHITLChannelBridge
 from app.services.inbox_watcher import GmailInboxWatcherService
 from app.services.micro_audit import MicroAuditService
@@ -591,6 +591,8 @@ async def test_case1_founder_reply_cancels_followups_prep_brief_calendar_and_one
         )
         assert reply_card is not None
         assert "Reply Sent" in reply_card.title
+        assert reply_card.target_message_id is None
+        assert reply_card.thread_id == "501"
         assert len(sent_gmail_payloads) == 1
         assert sent_gmail_payloads[0]["threadId"] == "gm_th_1"
         raw_bytes = base64.urlsafe_b64decode(sent_gmail_payloads[0]["raw"] + "==")
@@ -1467,3 +1469,582 @@ async def test_ooo_missing_date_fallback_and_bounce_no_secondary_contact(
         assert len(tg_cards) == 1
         assert "Bounce Alert" in tg_cards[0]["text"]
         assert "alice@acmedb.dev" in tg_cards[0]["text"]
+
+
+class _StubJSONClient:
+    def __init__(self, responses: list[str]) -> None:
+        self._responses = list(responses)
+        self.calls: list[tuple[str, str]] = []
+
+    async def complete_json(self, *, system_prompt: str, user_prompt: str) -> str:
+        self.calls.append((system_prompt, user_prompt))
+        if not self._responses:
+            return "{}"
+        return self._responses.pop(0)
+
+
+@pytest.mark.asyncio
+async def test_llm_reply_prep_brief_and_ambiguous_ooo_classifier(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 12, 4, 18, 0, tzinfo=UTC)
+    clock = _MutableClock(now)
+    seeded = await _seed_active_thread(session_factory, now=now, with_calendar_scope=False)
+    provider: AsyncSessionProvider = seeded["provider"]
+    cipher: TokenCipher = seeded["cipher"]
+    memory: TenantMemoryStore = seeded["memory"]
+    user = seeded["user"]
+    ws = seeded["workspace"]
+    thread = seeded["thread"]
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    identity_store = InMemoryChannelIdentityStore(cipher)
+    await identity_store.bind_channel_user(
+        TenantBinding(
+            channel=ChannelType.TELEGRAM,
+            external_chat_id="321",
+            external_user_id="321",
+            tenant_id=str(user.id),
+            workspace_id=str(ws.id),
+        )
+    )
+    tg_cards: list[dict[str, Any]] = []
+    mode_flag = {"step": "ooo"}
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.telegram.org" in url:
+            tg_cards.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 901}})
+        if "/gmail/v1/users/me/profile" in url:
+            return httpx.Response(
+                200, json={"emailAddress": "candidate@gmail.com", "historyId": "700"}
+            )
+        if "/gmail/v1/users/me/history" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "historyId": "702",
+                    "history": [
+                        {"messagesAdded": [{"message": {"id": "gm_msg_2", "threadId": "gm_th_1"}}]}
+                    ],
+                },
+            )
+        if "/gmail/v1/users/me/threads/gm_th_1" in url:
+            if mode_flag["step"] == "ooo":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "gm_th_1",
+                        "messages": [
+                            {
+                                "id": "gm_sent_0",
+                                "threadId": "gm_th_1",
+                                "payload": {
+                                    "headers": [{"name": "From", "value": "candidate@gmail.com"}]
+                                },
+                            },
+                            {
+                                "id": "gm_ambig_ooo",
+                                "threadId": "gm_th_1",
+                                "internalDate": str(int(now.timestamp() * 1000)),
+                                "payload": {
+                                    "mimeType": "text/plain",
+                                    "headers": [
+                                        {"name": "From", "value": "alice@acmedb.dev"},
+                                        {"name": "Subject", "value": "Re: AcmeDB"},
+                                    ],
+                                    "body": {
+                                        "data": _b64url(
+                                            "Traveling off-grid in Patagonia, slow to check inbox."
+                                        )
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gm_th_1",
+                    "messages": [
+                        {
+                            "id": "gm_sent_0",
+                            "threadId": "gm_th_1",
+                            "payload": {
+                                "headers": [{"name": "From", "value": "candidate@gmail.com"}]
+                            },
+                        },
+                        {
+                            "id": "gm_ambig_ooo",
+                            "threadId": "gm_th_1",
+                            "payload": {"headers": [{"name": "From", "value": "alice@acmedb.dev"}]},
+                        },
+                        {
+                            "id": "gm_real_rep",
+                            "threadId": "gm_th_1",
+                            "internalDate": str(int((now + timedelta(days=15)).timestamp() * 1000)),
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [
+                                    {"name": "From", "value": "alice@acmedb.dev"},
+                                    {"name": "Subject", "value": "Re: AcmeDB"},
+                                    {"name": "Message-ID", "value": "<real-rep@acmedb.dev>"},
+                                ],
+                                "body": {
+                                    "data": _b64url(
+                                        "Back now — really liked your Bitcask repo. Free to chat?"
+                                    )
+                                },
+                            },
+                        },
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected HTTP call: {request.method} {url}")
+
+    # LLM responses:
+    # 1) Ambiguous OOO without RFC headers -> OOO_PAUSED with ISO return date 2026-12-18
+    # 2) Real reply classifier -> FOUNDER_REPLY
+    # 3) ReplyPrepService LLM JSON matching _REPLY_PREP_SYSTEM_PROMPT (NO `subject` field!)
+    watcher_llm = _StubJSONClient(
+        [
+            json.dumps(
+                {
+                    "case": "OOO_PAUSED",
+                    "ooo_return_date_iso": "2026-12-18",
+                    "reason": "traveling_off_grid",
+                }
+            ),
+            json.dumps({"case": "FOUNDER_REPLY", "ooo_return_date_iso": None, "reason": "reply"}),
+        ]
+    )
+    reply_llm = _StubJSONClient(
+        [
+            json.dumps(
+                {
+                    "sentiment": "POSITIVE",
+                    "company_summary": "AcmeDB builds a distributed Rust vector database.",
+                    "latest_news_or_funding": "Closed $4M Seed led by Sequoia.",
+                    "founder_context": "Alice Founder (CEO) recently wrote about Raft snapshots.",
+                    "likely_questions": [
+                        "How did you handle crash recovery in Bitcask?",
+                        "What Rust async runtime are you most comfortable with?",
+                        "When can you start?",
+                    ],
+                    "suggested_replies": [
+                        {
+                            "label": "LLM Slot Pitch",
+                            "plain_body": (
+                                "Hi Alice,\n\n"
+                                "Glad to connect! Does Mon Dec 7, 10:00 AM EST work "
+                                "for a 15-min call?"
+                            ),
+                        }
+                    ],
+                }
+            )
+        ]
+    )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_transport)) as http_client:
+        oauth_svc = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/cb",
+            http_client=http_client,
+        )
+        gmail_client = GmailAPIClient(
+            session_provider=provider,
+            cipher=cipher,
+            oauth_service=oauth_svc,
+            http_client=http_client,
+            clock=clock,
+        )
+        send_queue = JitteredSendQueueService(
+            session_provider=provider,
+            redis_client=fake_redis,
+            gmail_client=gmail_client,
+            memory_store=memory,
+            cipher=cipher,
+            clock=clock,
+        )
+        adapters = AdapterRegistry()
+        adapters.register(
+            TelegramAdapter(bot_token="tg_tok", webhook_secret="tg_sec", http_client=http_client)
+        )
+        reply_prep = ReplyPrepService(
+            calendar_service=GoogleCalendarService(
+                session_provider=provider,
+                cipher=cipher,
+                oauth_service=oauth_svc,
+                http_client=http_client,
+                clock=clock,
+            ),
+            llm_client=reply_llm,
+        )
+        watcher = GmailInboxWatcherService(
+            session_provider=provider,
+            memory_store=memory,
+            gmail_client=gmail_client,
+            send_queue=send_queue,
+            reply_prep=reply_prep,
+            contact_waterfall=ContactWaterfallService(),
+            cipher=cipher,
+            redis_client=fake_redis,
+            adapters=adapters,
+            identity_store=identity_store,
+            llm_client=watcher_llm,
+            clock=clock,
+        )
+
+        # 1. Ambiguous OOO caught by LLM -> paused until Dec 19
+        s1 = await watcher.run_once(now=now + timedelta(minutes=5))
+        assert s1.ooo_paused == 1
+        async with provider.acquire() as session:
+            reloaded, _, _ = await ApplicationLedgerRepository(session).get_thread_with_history(
+                user_id=user.id, workspace_id=ws.id, thread_id=thread.id
+            )
+            assert reloaded.status == EmailThreadStatus.OOO_PAUSED.value
+            assert reloaded.next_followup_at is not None
+            assert reloaded.next_followup_at.date().isoformat() == "2026-12-19"
+
+        # 2. Real reply arrives -> LLM brief JSON validates WITHOUT `subject` & appends sign-off
+        mode_flag["step"] = "reply"
+        s2 = await watcher.run_once(now=now + timedelta(days=15))
+        assert s2.founder_replies == 1
+        assert len(tg_cards) == 1
+        assert "LLM Slot Pitch" in tg_cards[0]["text"]
+        assert "How did you handle crash recovery in Bitcask?" in tg_cards[0]["text"]
+        assert "Candidate Dev" in tg_cards[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_deferred_history_id_on_error_and_trashed_msg_and_manual_after_reply(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    clock = _MutableClock(now)
+    seeded = await _seed_active_thread(session_factory, now=now, with_calendar_scope=False)
+    provider: AsyncSessionProvider = seeded["provider"]
+    cipher: TokenCipher = seeded["cipher"]
+    memory: TenantMemoryStore = seeded["memory"]
+    user = seeded["user"]
+    ws = seeded["workspace"]
+    thread = seeded["thread"]
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    hkey = f"inbox_watcher:history_id:{user.id}:candidate@gmail.com"
+    await fake_redis.set(hkey, "100")
+
+    state = {"fail_thread": True}
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/gmail/v1/users/me/history" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "historyId": "105",
+                    "history": [
+                        {"messagesAdded": [{"message": {"id": "gm_rep_1", "threadId": "gm_th_1"}}]}
+                    ],
+                },
+            )
+        if "/gmail/v1/users/me/threads/gm_th_1" in url:
+            if state["fail_thread"]:
+                return httpx.Response(503, json={"error": {"message": "temporary error"}})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "gm_th_1",
+                    "messages": [
+                        # Trashed last_checked_msg_id ("gm_sent_0"): must still slice past it.
+                        {
+                            "id": "gm_sent_0",
+                            "threadId": "gm_th_1",
+                            "labelIds": ["TRASH"],
+                            "payload": {
+                                "headers": [{"name": "From", "value": "candidate@gmail.com"}]
+                            },
+                        },
+                        # Founder replied, then user manually replied right after in same window.
+                        {
+                            "id": "gm_rep_1",
+                            "threadId": "gm_th_1",
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [{"name": "From", "value": "alice@acmedb.dev"}],
+                                "body": {"data": _b64url("Sounds good, let's chat!")},
+                            },
+                        },
+                        {
+                            "id": "gm_manual_after",
+                            "threadId": "gm_th_1",
+                            "payload": {
+                                "mimeType": "text/plain",
+                                "headers": [
+                                    {"name": "From", "value": "candidate@gmail.com"},
+                                    {"name": "Message-ID", "value": "<manual-after@gmail.com>"},
+                                ],
+                                "body": {"data": _b64url("Great! Just sent a calendar invite.")},
+                            },
+                        },
+                    ],
+                },
+            )
+        raise AssertionError(f"Unexpected HTTP call: {request.method} {url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_transport)) as http_client:
+        oauth_svc = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/cb",
+            http_client=http_client,
+        )
+        gmail_client = GmailAPIClient(
+            session_provider=provider,
+            cipher=cipher,
+            oauth_service=oauth_svc,
+            http_client=http_client,
+            clock=clock,
+        )
+        send_queue = JitteredSendQueueService(
+            session_provider=provider,
+            redis_client=fake_redis,
+            gmail_client=gmail_client,
+            memory_store=memory,
+            cipher=cipher,
+            clock=clock,
+        )
+        watcher = GmailInboxWatcherService(
+            session_provider=provider,
+            memory_store=memory,
+            gmail_client=gmail_client,
+            send_queue=send_queue,
+            reply_prep=ReplyPrepService(
+                calendar_service=GoogleCalendarService(
+                    session_provider=provider,
+                    cipher=cipher,
+                    oauth_service=oauth_svc,
+                    http_client=http_client,
+                    clock=clock,
+                )
+            ),
+            contact_waterfall=ContactWaterfallService(),
+            cipher=cipher,
+            redis_client=fake_redis,
+            clock=clock,
+        )
+
+        # Poll 1 fails with 503 -> historyId MUST NOT advance past "100"!
+        s1 = await watcher.run_once(now=now + timedelta(minutes=5))
+        assert s1.errors == 1
+        assert await fake_redis.get(hkey) == "100"
+
+        # Poll 2 succeeds -> advances historyId to "105" and detects manual takeover after reply
+        state["fail_thread"] = False
+        s2 = await watcher.run_once(now=now + timedelta(minutes=10))
+        assert s2.errors == 0
+        assert s2.manual_takeovers == 1
+        assert s2.founder_replies == 0
+        assert await fake_redis.get(hkey) == "105"
+        async with provider.acquire() as session:
+            reloaded, _, _ = await ApplicationLedgerRepository(session).get_thread_with_history(
+                user_id=user.id, workspace_id=ws.id, thread_id=thread.id
+            )
+            assert reloaded.status == EmailThreadStatus.USER_HANDLING.value
+            assert reloaded.last_checked_msg_id == "gm_manual_after"
+
+
+@pytest.mark.asyncio
+async def test_bounce_recovery_isolates_followup_references_and_social_fallback(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    clock = _MutableClock(now)
+    seeded = await _seed_active_thread(session_factory, now=now, with_calendar_scope=False)
+    provider: AsyncSessionProvider = seeded["provider"]
+    cipher: TokenCipher = seeded["cipher"]
+    memory: TenantMemoryStore = seeded["memory"]
+    user = seeded["user"]
+    ws = seeded["workspace"]
+    startup = seeded["startup"]
+    lead = seeded["lead"]
+    thread = seeded["thread"]
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    # Simulate Alice receiving Follow-Up #1 at Day +3, THEN bouncing, then recovering to Bob.
+    async with provider.acquire() as session:
+        ledger = ApplicationLedgerRepository(session)
+        startup_repo = SharedStartupRepository(session)
+        await ledger.record_sent_email(
+            user_id=user.id,
+            workspace_id=ws.id,
+            lead_id=lead.id,
+            startup_id=startup.id,
+            contact_email="alice@acmedb.dev",
+            gmail_thread_id="gm_th_1",
+            gmail_message_id="gm_alice_fup1",
+            rfc_message_id_header="<alice-fup1@gmail.com>",
+            subject="Re: Rust storage engine",
+            plain_body="Alice bump",
+            proof_points_used=["gh_raft"],
+            next_followup_at=now + timedelta(days=7),
+            sent_at=now + timedelta(days=3),
+        )
+        await ledger.mark_thread_bounced(
+            user_id=user.id,
+            workspace_id=ws.id,
+            thread_id=thread.id,
+            last_checked_msg_id="gm_bounce_alice",
+        )
+        await startup_repo.mark_contact_bounced("alice@acmedb.dev")
+        bob = await startup_repo.upsert_contact(
+            startup_id=startup.id,
+            full_name="Bob CoFounder",
+            role_title="CTO",
+            contact_email="bob@acmedb.dev",
+            email_source="https://acmedb.dev/team",
+            verification_status=VerificationStatus.VERIFIED,
+            linkedin_url="https://linkedin.com/in/bob-cofounder",
+        )
+        await ledger.prepare_lead_for_bounce_recovery(
+            user_id=user.id,
+            workspace_id=ws.id,
+            lead_id=lead.id,
+            new_contact_id=bob.id,
+            new_langgraph_thread_id=f"lead_{lead.id}:bounce:test",
+        )
+        bob_init_at = now + timedelta(days=6)
+        await ledger.record_sent_email(
+            user_id=user.id,
+            workspace_id=ws.id,
+            lead_id=lead.id,
+            startup_id=startup.id,
+            contact_email="bob@acmedb.dev",
+            gmail_thread_id="gm_th_bob",
+            gmail_message_id="gm_bob_0",
+            rfc_message_id_header="<bob-0@gmail.com>",
+            subject="Rust storage for AcmeDB",
+            plain_body="Hi Bob, initial note",
+            proof_points_used=["gh_bitcask"],
+            next_followup_at=bob_init_at + timedelta(days=3),
+            sent_at=bob_init_at,
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={}))
+    ) as http_client:
+        oauth_svc = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/cb",
+            http_client=http_client,
+        )
+        gmail_client = GmailAPIClient(
+            session_provider=provider,
+            cipher=cipher,
+            oauth_service=oauth_svc,
+            http_client=http_client,
+            clock=clock,
+        )
+        send_queue = JitteredSendQueueService(
+            session_provider=provider,
+            redis_client=fake_redis,
+            gmail_client=gmail_client,
+            memory_store=memory,
+            cipher=cipher,
+            clock=clock,
+        )
+        fup_engine = FollowUpEngineService(
+            session_provider=provider,
+            memory_store=memory,
+            send_queue=send_queue,
+            redis_client=fake_redis,
+            clock=clock,
+        )
+
+        # Follow-Up #1 for Bob must NOT include Alice's <sent-0@gmail.com> in References!
+        bob_fup1 = await fup_engine.generate_for_thread(
+            user_id=user.id,
+            workspace_id=ws.id,
+            thread_id=thread.id,
+        )
+        assert bob_fup1.recipient_email == "bob@acmedb.dev"
+        assert "<bob-0@gmail.com>" in bob_fup1.references_header
+        assert "<sent-0@gmail.com>" not in bob_fup1.references_header
+        assert "<alice-fup1@gmail.com>" not in bob_fup1.references_header
+
+        # Record Bob's Follow-Up #1 at Day +9 -> Social Fallback MUST NOT trigger on Day +9
+        # (even though Alice's Step 1 was at Day +3 <= Day +7)!
+        bob_fup1_at = bob_init_at + timedelta(days=3)
+        async with provider.acquire() as session:
+            ledger = ApplicationLedgerRepository(session)
+            await ledger.record_sent_email(
+                user_id=user.id,
+                workspace_id=ws.id,
+                lead_id=lead.id,
+                startup_id=startup.id,
+                contact_email="bob@acmedb.dev",
+                gmail_thread_id="gm_th_bob",
+                gmail_message_id="gm_bob_1",
+                rfc_message_id_header="<bob-1@gmail.com>",
+                subject=bob_fup1.subject,
+                plain_body=bob_fup1.plain_body,
+                proof_points_used=["gh_raft"],
+                next_followup_at=bob_fup1_at + timedelta(days=4),
+                sent_at=bob_fup1_at,
+            )
+            assert await ledger.list_social_fallback_candidates(now=bob_fup1_at, delay_days=2) == []
+            due_later = await ledger.list_social_fallback_candidates(
+                now=bob_fup1_at + timedelta(days=2),
+                delay_days=2,
+            )
+            assert len(due_later) == 1
+            assert due_later[0][0].contact_email == "bob@acmedb.dev"
+
+
+@pytest.mark.asyncio
+async def test_list_history_pagination_overflow_raises_history_expired(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    seeded = await _seed_active_thread(session_factory, now=now, with_calendar_scope=False)
+    provider: AsyncSessionProvider = seeded["provider"]
+    cipher: TokenCipher = seeded["cipher"]
+    user = seeded["user"]
+
+    def _transport(request: httpx.Request) -> httpx.Response:
+        if "/gmail/v1/users/me/history" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "historyId": "999",
+                    "nextPageToken": "page_next",
+                    "history": [],
+                },
+            )
+        raise AssertionError(f"Unexpected HTTP call: {request.method} {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_transport)) as http_client:
+        oauth_svc = GoogleOAuthService(
+            client_id="cid",
+            client_secret="csec",
+            redirect_uri="http://localhost:8000/cb",
+            http_client=http_client,
+        )
+        gmail_client = GmailAPIClient(
+            session_provider=provider,
+            cipher=cipher,
+            oauth_service=oauth_svc,
+            http_client=http_client,
+        )
+        with pytest.raises(GmailHistoryExpiredError):
+            await gmail_client.list_history(
+                user_id=user.id,
+                start_history_id="100",
+                max_pages=2,
+            )

@@ -167,6 +167,66 @@ def test_ooo_return_date_parsing_edge_cases() -> None:
     assert extract_ooo_return_date("Currently out with limited email.", reference_dt=ref) is None
     assert compute_ooo_followup_at(d_range).date().isoformat() == "2026-12-18"
 
+    # 8. Compact month-day ranges ("Dec 10-17"), non-date hyphens ("9-5"), quoted & bare weekdays
+    d_compact_range = extract_ooo_return_date(
+        "I am out of office Dec 10-17 and will reply then.",
+        reference_dt=ref,
+    )
+    assert d_compact_range is not None and d_compact_range.date().isoformat() == "2026-12-17"
+
+    assert (
+        extract_ooo_return_date(
+            "Out of office today; normal office hours 9-5 resume soon.",
+            reference_dt=ref,
+        )
+        is None
+    )
+
+    quoted_ooo = (
+        "I am currently out of office with limited email access.\n\n"
+        "On Tue, Dec 1, 2026 at 10:00 AM Candidate <candidate@gmail.com> wrote:\n"
+        "> Hi Alice, quick note."
+    )
+    assert extract_ooo_return_date(quoted_ooo, reference_dt=ref) is None
+
+    assert (
+        extract_ooo_return_date(
+            "Currently out of office with limited email. Have a great Friday!",
+            reference_dt=ref,
+        )
+        is None
+    )
+
+    d_cue_weekday = extract_ooo_return_date(
+        "Thanks for emailing on Tuesday. I am away and back Monday.",
+        reference_dt=ref,
+    )
+    assert d_cue_weekday is not None and d_cue_weekday.date().isoformat() == "2026-12-07"
+
+    d_tomorrow = extract_ooo_return_date("Out until tomorrow.", reference_dt=ref)
+    assert d_tomorrow is not None and d_tomorrow.date().isoformat() == "2026-12-02"
+
+
+def test_bounce_excludes_sender_email_from_failed_emails() -> None:
+    msg = InboxMessageSnapshot(
+        gmail_message_id="gm_b_self",
+        gmail_thread_id="t_self",
+        sender_email="mailer-daemon@googlemail.com",
+        subject="Delivery Status Notification (Failure)",
+        headers={"Content-Type": "multipart/report; report-type=delivery-status"},
+        plain_body="550 5.1.1 Address not found: bad@acme.ai (sent by user@gmail.com)",
+    )
+    res = classify_inbox_message_deterministic(
+        msg,
+        user_gmail_address="user@gmail.com",
+        known_sent_message_ids=set(),
+        known_sent_rfc_ids=set(),
+    )
+    assert res is not None
+    assert res.case == InboxEventCase.BOUNCED
+    assert "bad@acme.ai" in res.failed_emails
+    assert "user@gmail.com" not in res.failed_emails
+
 
 def test_deterministic_4_case_classifier_manual_reply_vs_sent_ledger() -> None:
     # Manual reply by user (NOT in sent_emails) -> USER_MANUAL_REPLY
@@ -325,11 +385,7 @@ def test_calendar_slots_and_card_builders() -> None:
         ),
     )
     social_card = build_social_fallback_card(dm, channel=ChannelType.SLACK, chat_id="C123")
-    assert (
-        len(social_card.dm_text.splitlines())
-        if hasattr(social_card, "dm_text")
-        else len(social_card.body.splitlines()) == 2
-    )
+    assert len(social_card.body.splitlines()) == 2
     assert social_card.buttons[0].url == "https://linkedin.com/in/alice"
     assert social_card.buttons[1].url == "https://x.com/alice_dev"
 

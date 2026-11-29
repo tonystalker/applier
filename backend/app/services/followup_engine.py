@@ -370,15 +370,20 @@ class FollowUpEngineService:
             startup=startup,
         )
 
+        active_contact = thread.contact_email.strip().lower()
+        contact_history = [
+            item for item in history if item.recipient_email.strip().lower() == active_contact
+        ] or history
+
         next_step = thread.followup_step + 1
         last_msg_id = thread.last_message_id_header or (
-            history[-1].rfc_message_id_header if history else None
+            contact_history[-1].rfc_message_id_header if contact_history else None
         )
         if not last_msg_id:
             last_msg_id = generate_rfc_message_id(thread.contact_email)
 
         prior_msg_ids = [
-            item.rfc_message_id_header for item in history if item.rfc_message_id_header
+            item.rfc_message_id_header for item in contact_history if item.rfc_message_id_header
         ]
         references = build_references_header(prior_msg_ids, last_msg_id) or last_msg_id
         reply_subject = format_reply_subject(thread.subject)
@@ -388,7 +393,7 @@ class FollowUpEngineService:
             user_prompt = self._build_user_prompt(
                 thread=thread,
                 startup=startup,
-                history=history,
+                history=contact_history,
                 profile=profile,
                 rules=merged_rules,
                 next_step=next_step,

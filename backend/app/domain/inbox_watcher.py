@@ -110,6 +110,11 @@ _MONTH_NAMES_RE = "|".join(sorted(_MONTH_MAP.keys(), key=len, reverse=True))
 _WEEKDAY_NAMES_RE = "|".join(sorted(_WEEKDAY_MAP.keys(), key=len, reverse=True))
 
 _ISO_DATE_RE = re.compile(r"\b(?P<year>20\d{2})[-/](?P<month>\d{1,2})[-/](?P<day>\d{1,2})\b")
+_MONTH_DAY_RANGE_RE = re.compile(
+    rf"\b(?P<month>{_MONTH_NAMES_RE})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\s*[-\u2013\u2014]\s*"
+    rf"(?P<end_day>\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(?P<year>20\d{{2}}))?\b",
+    re.IGNORECASE,
+)
 _MONTH_DAY_RE = re.compile(
     rf"\b(?P<month>{_MONTH_NAMES_RE})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?"
     rf"(?:\s*,?\s*(?P<year>20\d{{2}}))?\b",
@@ -121,7 +126,7 @@ _DAY_MONTH_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMERIC_DATE_RE = re.compile(
-    r"\b(?P<a>\d{1,2})[./-](?P<b>\d{1,2})(?:[./-](?P<year>20\d{2}|\d{2}))?\b"
+    r"\b(?P<a>\d{1,2})(?P<sep>[./-])(?P<b>\d{1,2})(?:[./-](?P<year>20\d{2}|\d{2}))?\b"
 )
 _RETURN_CUE_RE = re.compile(
     r"(?:\bback(?:\s+in\s+(?:the\s+)?office)?|\breturn(?:ing)?|\buntil|\bthru|\bthrough|"
@@ -133,10 +138,12 @@ _RELATIVE_DURATION_RE = re.compile(
     re.IGNORECASE,
 )
 _WEEKDAY_RETURN_RE = re.compile(
-    rf"\b(?:(?:back|returning|available|until|through|thru|on)\s+)?"
+    rf"\b(?:(?P<cue>back|returning|return|available|until|through|thru|resume|on)\s+)?"
     rf"(?P<modifier>this|next)?\s*(?P<weekday>{_WEEKDAY_NAMES_RE})\b",
     re.IGNORECASE,
 )
+_QUOTED_ATTRIBUTION_RE = re.compile(r"^On\s+.+\bwrote:\s*$", re.IGNORECASE)
+_ORIGINAL_MSG_RE = re.compile(r"^-{2,}\s*Original Message\s*-{2,}\s*$", re.IGNORECASE)
 
 
 class InboxEventCase(StrEnum):
@@ -450,6 +457,19 @@ def _to_return_datetime(resolved_date: date, tz: ZoneInfo) -> datetime:
     return local_dt.astimezone(UTC)
 
 
+def _strip_quoted_reply_sections(text: str) -> str:
+    """Drop quoted original message threads so attribution dates don't pollute OOO parsing."""
+    kept: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if _QUOTED_ATTRIBUTION_RE.match(stripped) or _ORIGINAL_MSG_RE.match(stripped):
+            break
+        if stripped.startswith(">"):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
 def extract_ooo_return_date(
     text: str,
     *,
@@ -457,24 +477,26 @@ def extract_ooo_return_date(
     timezone_name: str = "UTC",
 ) -> datetime | None:
     """Extract a recipient's OOO return date from email text, handling year rollover & ranges."""
-    cleaned = sanitize_plain_body(text or "")
-    if not cleaned:
+    cleaned_raw = sanitize_plain_body(text or "")
+    if not cleaned_raw:
         return None
+    cleaned = _strip_quoted_reply_sections(cleaned_raw) or cleaned_raw
 
     tz = _resolve_tz(timezone_name)
     ref_utc = _ensure_utc(reference_dt)
     ref_local_date = ref_utc.astimezone(tz).date()
 
-    if re.search(r"\bback\s+tomorrow\b", cleaned, re.IGNORECASE):
+    if re.search(r"\b(?:back|returning|until|through|thru)\s+tomorrow\b", cleaned, re.IGNORECASE):
         return _to_return_datetime(ref_local_date + timedelta(days=1), tz)
 
     candidates: list[tuple[int, int, date]] = []
+    month_range_spans: list[tuple[int, int]] = []
 
-    def _add_candidate(start_idx: int, parsed: date | None) -> None:
+    def _add_candidate(start_idx: int, parsed: date | None, *, bonus: int = 0) -> None:
         if parsed is None:
             return
         prefix = cleaned[max(0, start_idx - 40) : start_idx]
-        score = 1 if _RETURN_CUE_RE.search(prefix) else 0
+        score = (1 if _RETURN_CUE_RE.search(prefix) else 0) + bonus
         # For ranges like "from Dec 10 to Dec 17", the later match with a cue wins.
         candidates.append((score, start_idx, parsed))
 
@@ -482,7 +504,20 @@ def extract_ooo_return_date(
         d = _safe_date(int(match.group("year")), int(match.group("month")), int(match.group("day")))
         _add_candidate(match.start(), d)
 
+    for match in _MONTH_DAY_RANGE_RE.finditer(cleaned):
+        month_range_spans.append((match.start(), match.end()))
+        month = _MONTH_MAP[match.group("month").lower()]
+        end_day = int(match.group("end_day"))
+        raw_year = match.group("year")
+        if raw_year:
+            d = _safe_date(int(raw_year), month, end_day)
+        else:
+            d = _roll_year_forward(month, end_day, ref_local_date)
+        _add_candidate(match.end(), d, bonus=1)
+
     for match in _MONTH_DAY_RE.finditer(cleaned):
+        if any(s <= match.start() < e for s, e in month_range_spans):
+            continue
         month = _MONTH_MAP[match.group("month").lower()]
         day = int(match.group("day"))
         raw_year = match.group("year")
@@ -493,6 +528,8 @@ def extract_ooo_return_date(
         _add_candidate(match.start(), d)
 
     for match in _DAY_MONTH_RE.finditer(cleaned):
+        if any(s <= match.start() < e for s, e in month_range_spans):
+            continue
         month = _MONTH_MAP[match.group("month").lower()]
         day = int(match.group("day"))
         raw_year = match.group("year")
@@ -503,8 +540,13 @@ def extract_ooo_return_date(
         _add_candidate(match.start(), d)
 
     for match in _NUMERIC_DATE_RE.finditer(cleaned):
-        # Avoid matching inside an already-matched ISO date like 2026-12-14.
+        # Avoid matching inside an already-matched ISO date (2026-12-14) or month range (Dec 10-17).
         if match.start() >= 2 and cleaned[match.start() - 1] in {"-", "/"}:
+            continue
+        if any(s <= match.start() < e for s, e in month_range_spans):
+            continue
+        # Avoid false positives like "9-5" or "1-2 weeks" when hyphenated without a year.
+        if match.group("sep") == "-" and not match.group("year"):
             continue
         d = _resolve_numeric_date(
             int(match.group("a")),
@@ -526,8 +568,11 @@ def extract_ooo_return_date(
         days = count * 7 if unit.startswith("week") else count
         return _to_return_datetime(ref_local_date + timedelta(days=days), tz)
 
-    wk_match = _WEEKDAY_RETURN_RE.search(cleaned)
-    if wk_match:
+    wk_candidates: list[tuple[int, int, date]] = []
+    for wk_match in _WEEKDAY_RETURN_RE.finditer(cleaned):
+        has_cue = bool(wk_match.group("cue") or wk_match.group("modifier"))
+        if not has_cue:
+            continue
         target_wd = _WEEKDAY_MAP[wk_match.group("weekday").lower()]
         modifier = (wk_match.group("modifier") or "").lower()
         delta = (target_wd - ref_local_date.weekday()) % 7
@@ -535,7 +580,18 @@ def extract_ooo_return_date(
             delta = 7
         elif modifier == "next" and delta <= 3:
             delta += 7
-        return _to_return_datetime(ref_local_date + timedelta(days=delta), tz)
+        cue_word = (wk_match.group("cue") or "").lower()
+        score = (
+            2
+            if cue_word
+            in {"back", "returning", "return", "until", "through", "thru", "resume", "available"}
+            else 1
+        )
+        wk_candidates.append((score, wk_match.start(), ref_local_date + timedelta(days=delta)))
+
+    if wk_candidates:
+        wk_candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return _to_return_datetime(wk_candidates[0][2], tz)
 
     return None
 
@@ -574,18 +630,19 @@ def classify_inbox_message_deterministic(
     timezone_name: str = "UTC",
 ) -> InboxClassificationResult | None:
     """Run deterministic 4-case classification; returns None only if ambiguous for LLM."""
+    user_addr = user_gmail_address.strip().lower()
     bounced, failed_emails, bounce_reason = is_bounce_message(msg)
     if bounced:
+        filtered_failed = [e for e in failed_emails if e != user_addr]
         return InboxClassificationResult(
             case=InboxEventCase.BOUNCED,
             reason=bounce_reason,
-            failed_emails=failed_emails,
+            failed_emails=filtered_failed,
             confidence=0.99,
             used_llm=False,
         )
 
     sender = msg.sender_email.strip().lower()
-    user_addr = user_gmail_address.strip().lower()
     if (
         user_addr
         and sender == user_addr

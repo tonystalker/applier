@@ -80,11 +80,11 @@ into one of 3 categories:
 - "BOUNCED": A delivery failure / bounce / address-not-found notification.
 
 Return ONLY valid JSON:
-{{
+{
   "case": "FOUNDER_REPLY" | "OOO_PAUSED" | "BOUNCED",
   "ooo_return_date_iso": "<YYYY-MM-DD if OOO return date is stated, else null>",
   "reason": "<short explanation>"
-}}"""
+}"""
 
 
 @runtime_checkable
@@ -135,8 +135,8 @@ def _thread_lock_key(thread_id: str) -> str:
     return f"inbox_watcher:lock:{thread_id}"
 
 
-def _social_sent_key(thread_id: str) -> str:
-    return f"social_fallback:sent:{thread_id}"
+def _social_sent_key(thread_id: str, contact_email: str) -> str:
+    return f"social_fallback:sent:{thread_id}:{contact_email.strip().lower()}"
 
 
 class GmailInboxWatcherService:
@@ -182,7 +182,7 @@ class GmailInboxWatcherService:
         self._social_fallback_delay_days = social_fallback_delay_days
         self._ooo_default_pause_days = ooo_default_pause_days
         self._clock = clock or (lambda: datetime.now(UTC))
-        self._in_memory_social_sent: set[str] = set()
+        self._in_memory_social_sent: set[tuple[str, str]] = set()
 
     @classmethod
     def from_settings(
@@ -347,10 +347,29 @@ class GmailInboxWatcherService:
         if not isinstance(raw_messages, list) or not raw_messages:
             return [], None
 
+        dict_messages = [m for m in raw_messages if isinstance(m, dict)]
+        if not dict_messages:
+            return [], None
+
+        # Slice after last_checked_msg_id on raw messages BEFORE filtering DRAFT/TRASH
+        # so trashing a previously checked message never replays earlier thread messages.
+        sliced_raw = dict_messages
+        if last_checked_msg_id:
+            for idx, raw_msg in enumerate(dict_messages):
+                if str(raw_msg.get("id") or "").strip() == last_checked_msg_id:
+                    sliced_raw = dict_messages[idx + 1 :]
+                    break
+
+        all_valid_ids = [
+            str(m.get("id") or "").strip()
+            for m in dict_messages
+            if not ({"DRAFT", "TRASH"} & {str(lbl).upper() for lbl in (m.get("labelIds") or [])})
+            and str(m.get("id") or "").strip()
+        ]
+        latest_msg_id = all_valid_ids[-1] if all_valid_ids else last_checked_msg_id
+
         snapshots: list[InboxMessageSnapshot] = []
-        for raw_msg in raw_messages:
-            if not isinstance(raw_msg, dict):
-                continue
+        for raw_msg in sliced_raw:
             labels = {str(lbl).upper() for lbl in (raw_msg.get("labelIds") or [])}
             if "DRAFT" in labels or "TRASH" in labels:
                 continue
@@ -360,19 +379,11 @@ class GmailInboxWatcherService:
                 continue
 
         if not snapshots:
-            return [], None
-
-        latest_msg_id = snapshots[-1].gmail_message_id
-        candidate_slice = snapshots
-        if last_checked_msg_id:
-            for idx, snap in enumerate(snapshots):
-                if snap.gmail_message_id == last_checked_msg_id:
-                    candidate_slice = snapshots[idx + 1 :]
-                    break
+            return [], latest_msg_id
 
         unseen = [
             snap
-            for snap in candidate_slice
+            for snap in snapshots
             if not is_known_sent_message(
                 snap,
                 known_sent_message_ids=known_sent_message_ids,
@@ -497,12 +508,16 @@ class GmailInboxWatcherService:
         )
 
         if self._reply_brief_handler is not None:
+            active_contact = thread.contact_email.strip().lower()
+            contact_history = [
+                item for item in history if item.recipient_email.strip().lower() == active_contact
+            ] or history
             await self._reply_brief_handler.store_brief_drafts(
                 user_id=thread.user_id,
                 workspace_id=thread.workspace_id,
                 brief=brief,
                 inbound_msg=inbound_msg,
-                history=history,
+                history=contact_history,
             )
 
         await self._push_card(
@@ -605,6 +620,7 @@ class GmailInboxWatcherService:
         new_contact: SharedContact | None = None
         new_lg_thread_id = f"lead_{lead.id}:bounce:{uuid.uuid4().hex[:8]}"
 
+        # Commit bounce invalidation first so external waterfall failures cannot roll it back.
         async with self._sessions.acquire() as session:
             ledger = ApplicationLedgerRepository(session)
             startup_repo = SharedStartupRepository(session)
@@ -618,8 +634,16 @@ class GmailInboxWatcherService:
             for bounced_addr in bounced_emails:
                 await startup_repo.mark_contact_bounced(bounced_addr)
 
-            # Refresh startup so contacts reflect the newly marked bounced flags.
             refreshed_startup = await startup_repo.get_startup_by_id(startup.id) or startup
+
+        await self._send_queue.cancel_pending_followups_for_thread(
+            str(thread.id),
+            reason="bounced",
+        )
+
+        async with self._sessions.acquire() as session:
+            ledger = ApplicationLedgerRepository(session)
+            startup_repo = SharedStartupRepository(session)
             new_contact = await self._resolve_bounce_replacement_contact(
                 startup_repo=startup_repo,
                 startup=refreshed_startup,
@@ -637,11 +661,6 @@ class GmailInboxWatcherService:
                     new_contact_id=new_contact.id,
                     new_langgraph_thread_id=new_lg_thread_id,
                 )
-
-        await self._send_queue.cancel_pending_followups_for_thread(
-            str(thread.id),
-            reason="bounced",
-        )
 
         if new_contact is not None and self._draft_presenter is not None and self._identity_store:
             preferred = await self._identity_store.get_preferred_chat(
@@ -702,10 +721,12 @@ class GmailInboxWatcherService:
 
         for thread, lead, startup, _ws, _user in candidates:
             tid = str(thread.id)
+            contact_email = thread.contact_email.strip().lower()
+            skey = _social_sent_key(tid, contact_email)
             if self._redis is not None:
-                if await self._redis.exists(_social_sent_key(tid)):
+                if await self._redis.exists(skey):
                     continue
-            elif tid in self._in_memory_social_sent:
+            elif (tid, contact_email) in self._in_memory_social_sent:
                 continue
 
             contact = self._match_contact(
@@ -745,11 +766,9 @@ class GmailInboxWatcherService:
                 )
                 if delivered:
                     if self._redis is not None:
-                        await self._redis.set(
-                            _social_sent_key(tid), "1", ex=_SOCIAL_SENT_TTL_SECONDS
-                        )
+                        await self._redis.set(skey, "1", ex=_SOCIAL_SENT_TTL_SECONDS)
                     else:
-                        self._in_memory_social_sent.add(tid)
+                        self._in_memory_social_sent.add((tid, contact_email))
                     sent_count += 1
             except Exception as exc:
                 error_count += 1
@@ -786,6 +805,8 @@ class GmailInboxWatcherService:
                 continue
 
             touched_threads: set[str] | None = None
+            pending_history_id: str | None = None
+            hkey: str | None = None
             if self._redis is not None:
                 hkey = _history_key(str(user_uuid), account_email)
                 stored_history_id = await self._redis.get(hkey)
@@ -798,7 +819,7 @@ class GmailInboxWatcherService:
                         )
                         summary.history_syncs += 1
                         if latest_hist:
-                            await self._redis.set(hkey, latest_hist, ex=_HISTORY_ID_TTL_SECONDS)
+                            pending_history_id = latest_hist
                     except GmailHistoryExpiredError:
                         touched_threads = None
                         try:
@@ -807,7 +828,7 @@ class GmailInboxWatcherService:
                                 account_email=account_email,
                             )
                             if fresh_hist:
-                                await self._redis.set(hkey, fresh_hist, ex=_HISTORY_ID_TTL_SECONDS)
+                                pending_history_id = fresh_hist
                         except GmailSenderError:
                             pass
                     except (GmailCredentialsMissingError, GmailAuthRevokedError, GmailSenderError):
@@ -819,10 +840,11 @@ class GmailInboxWatcherService:
                             account_email=account_email,
                         )
                         if fresh_hist:
-                            await self._redis.set(hkey, fresh_hist, ex=_HISTORY_ID_TTL_SECONDS)
+                            pending_history_id = fresh_hist
                     except GmailSenderError:
                         pass
 
+            user_had_incomplete_poll = False
             for thread, lead, startup, workspace, _user in user_rows:
                 tid = str(thread.id)
                 lock_key = _thread_lock_key(tid)
@@ -831,6 +853,8 @@ class GmailInboxWatcherService:
                         lock_key, "1", nx=True, ex=_THREAD_LOCK_TTL_SECONDS
                     )
                     if not acquired:
+                        if touched_threads is None or thread.gmail_thread_id in touched_threads:
+                            user_had_incomplete_poll = True
                         continue
 
                 bind_request_context(
@@ -928,7 +952,9 @@ class GmailInboxWatcherService:
                         classified_pairs.append((msg, det))
 
                     # Prioritize highest-signal event in the batch:
-                    # FOUNDER_REPLY > BOUNCED > USER_MANUAL_REPLY > OOO_PAUSED
+                    # FOUNDER_REPLY > BOUNCED > USER_MANUAL_REPLY > OOO_PAUSED,
+                    # except if USER_MANUAL_REPLY arrived chronologically AFTER FOUNDER_REPLY
+                    # (meaning the user already manually replied to the founder).
                     priority = {
                         InboxEventCase.FOUNDER_REPLY: 4,
                         InboxEventCase.BOUNCED: 3,
@@ -939,6 +965,19 @@ class GmailInboxWatcherService:
                         classified_pairs,
                         key=lambda item: priority[item[1].case],
                     )
+                    if winning_cls.case == InboxEventCase.FOUNDER_REPLY:
+                        last_founder_idx = max(
+                            i
+                            for i, (_, c) in enumerate(classified_pairs)
+                            if c.case == InboxEventCase.FOUNDER_REPLY
+                        )
+                        manual_indices = [
+                            i
+                            for i, (_, c) in enumerate(classified_pairs)
+                            if c.case == InboxEventCase.USER_MANUAL_REPLY
+                        ]
+                        if manual_indices and max(manual_indices) > last_founder_idx:
+                            winning_msg, winning_cls = classified_pairs[max(manual_indices)]
 
                     if winning_cls.case == InboxEventCase.FOUNDER_REPLY:
                         contact = self._match_contact(
@@ -992,6 +1031,7 @@ class GmailInboxWatcherService:
                     GmailAuthRevokedError,
                     GmailSenderError,
                 ) as exc:
+                    user_had_incomplete_poll = True
                     summary.errors += 1
                     logger.warning(
                         "inbox_watcher_gmail_error",
@@ -999,6 +1039,7 @@ class GmailInboxWatcherService:
                         error_type=type(exc).__name__,
                     )
                 except Exception as exc:
+                    user_had_incomplete_poll = True
                     summary.errors += 1
                     logger.exception(
                         "inbox_watcher_thread_error",
@@ -1009,6 +1050,14 @@ class GmailInboxWatcherService:
                     if self._redis is not None:
                         await self._redis.delete(lock_key)
                     clear_request_context()
+
+            if (
+                self._redis is not None
+                and hkey is not None
+                and pending_history_id is not None
+                and not user_had_incomplete_poll
+            ):
+                await self._redis.set(hkey, pending_history_id, ex=_HISTORY_ID_TTL_SECONDS)
 
         social_sent, social_errors = await self._poll_social_fallbacks(
             now=current,

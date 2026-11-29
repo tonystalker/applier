@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -229,12 +229,14 @@ class GmailAPIClient:
         oauth_service: GoogleOAuthService,
         gmail_api_base_url: str = "https://gmail.googleapis.com/gmail/v1",
         http_client: httpx.AsyncClient | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._sessions = session_provider
         self._cipher = cipher
         self._oauth = oauth_service
         self._api_base = gmail_api_base_url.rstrip("/")
         self._http_client = http_client
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     @classmethod
     def from_settings(
@@ -244,6 +246,7 @@ class GmailAPIClient:
         session_provider: AsyncSessionProvider,
         oauth_service: GoogleOAuthService | None = None,
         http_client: httpx.AsyncClient | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> GmailAPIClient:
         """Build GmailAPIClient from application Settings."""
         return cls(
@@ -253,6 +256,7 @@ class GmailAPIClient:
             or GoogleOAuthService.from_settings(settings, http_client=http_client),
             gmail_api_base_url=settings.gmail_api_base_url,
             http_client=http_client,
+            clock=clock,
         )
 
     async def _request(
@@ -298,7 +302,7 @@ class GmailAPIClient:
                 f"No active Gmail OAuth2 credential found for user {user_id}."
             )
 
-        current = _ensure_utc(now or datetime.now(UTC))
+        current = _ensure_utc(now or self._clock())
         assert current is not None
         expires_at = _ensure_utc(cred.token_expires_at)
         needs_refresh = (
@@ -515,7 +519,7 @@ class GmailAPIClient:
         start_history_id: str,
         account_email: str | None = None,
         history_types: Sequence[str] = ("messageAdded",),
-        max_pages: int = 5,
+        max_pages: int = 25,
     ) -> tuple[set[str], str | None]:
         """Poll Gmail history.list since `start_history_id`, returning touched threadIds."""
         cred, access_token = await self._load_and_ensure_access_token(
@@ -525,8 +529,10 @@ class GmailAPIClient:
         touched_threads: set[str] = set()
         latest_history_id: str | None = start_history_id
         page_token: str | None = None
+        truncated = False
 
-        for _ in range(max(1, max_pages)):
+        page_cap = max(1, max_pages)
+        for page_idx in range(page_cap):
             params: list[tuple[str, str | int | float | bool | None]] = [
                 ("startHistoryId", start_history_id),
                 ("maxResults", 100),
@@ -586,7 +592,15 @@ class GmailAPIClient:
             next_token = data.get("nextPageToken")
             if not next_token:
                 break
+            if page_idx + 1 >= page_cap:
+                truncated = True
+                break
             page_token = str(next_token)
+
+        if truncated:
+            raise GmailHistoryExpiredError(
+                "Gmail history.list exceeded max_pages; falling back to full thread sync."
+            )
 
         return touched_threads, latest_history_id
 

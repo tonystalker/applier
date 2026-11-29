@@ -227,7 +227,13 @@ class GoogleCalendarService:
                             time_max=time_max,
                             timezone_name=timezone_name,
                         )
-                if resp.status_code < 400 and resp.content:
+                if resp.status_code >= 400:
+                    logger.warning(
+                        "google_calendar_freebusy_http_error",
+                        user_id=str(user_id),
+                        status_code=resp.status_code,
+                    )
+                elif resp.content:
                     data = resp.json()
                     calendars = data.get("calendars") if isinstance(data, dict) else None
                     primary = calendars.get("primary") if isinstance(calendars, dict) else None
