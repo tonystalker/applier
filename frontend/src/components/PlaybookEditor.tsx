@@ -37,6 +37,7 @@ export function PlaybookEditor({
   };
 
   const [draft, setDraft] = useState<EmailTypeConfig>(initial);
+  const [maxWordsInput, setMaxWordsInput] = useState<string>(String(initial.max_words));
   const [setActiveOnSave, setSetActiveOnSave] = useState(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -46,21 +47,24 @@ export function PlaybookEditor({
     const matched = playbooks.find((p) => p.slug === draft.slug);
     if (matched) {
       setDraft(matched);
+      setMaxWordsInput(String(matched.max_words));
     } else if (playbooks.length > 0 && draft.slug === activeSlug) {
       const nextActive = playbooks.find((p) => p.slug === activeSlug) ?? playbooks[0];
       setDraft(nextActive);
+      setMaxWordsInput(String(nextActive.max_words));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playbooks, activeSlug]);
 
   function handleSelect(pb: EmailTypeConfig) {
     setDraft(pb);
+    setMaxWordsInput(String(pb.max_words));
     setStatusMessage(null);
     setErrorMessage(null);
   }
 
   function handleNewPlaybook() {
-    setDraft({
+    const nextDraft: EmailTypeConfig = {
       slug: "custom_short_pitch",
       name: "Custom Short Pitch",
       description: "Ultra-concise 4-line founder outreach",
@@ -68,7 +72,9 @@ export function PlaybookEditor({
       tone: "direct, peer-to-peer",
       structure: ["micro_audit_hook", "proof_point", "cta"],
       highlight_targets: ["metric", "source_url"],
-    });
+    };
+    setDraft(nextDraft);
+    setMaxWordsInput(String(nextDraft.max_words));
     setSetActiveOnSave(true);
     setStatusMessage(null);
     setErrorMessage(null);
@@ -78,15 +84,28 @@ export function PlaybookEditor({
     e.preventDefault();
     setErrorMessage(null);
     setStatusMessage(null);
+    const normalizedSlug = draft.slug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (!normalizedSlug) {
+      setErrorMessage("Playbook slug must contain letters or numbers.");
+      return;
+    }
+    const parsedWords = Number.parseInt(maxWordsInput, 10);
+    const clampedWords = Number.isNaN(parsedWords) ? 120 : Math.max(30, Math.min(500, parsedWords));
     setBusy(true);
     try {
-      const normalizedSlug = draft.slug.trim().toLowerCase().replace(/[^a-z0-9_]/g, "_");
-      await apiClient.savePlaybook(
-        token,
-        { ...draft, slug: normalizedSlug },
-        setActiveOnSave
-      );
-      setStatusMessage(`Saved playbook "${draft.name}" (${normalizedSlug}).`);
+      const payload: EmailTypeConfig = {
+        ...draft,
+        slug: normalizedSlug,
+        max_words: clampedWords,
+      };
+      const res = await apiClient.savePlaybook(token, payload, setActiveOnSave);
+      setDraft(res.playbook);
+      setMaxWordsInput(String(res.playbook.max_words));
+      setStatusMessage(`Saved playbook "${res.playbook.name}" (${res.playbook.slug}).`);
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : "Failed to save playbook.");
@@ -105,6 +124,7 @@ export function PlaybookEditor({
       const fallback = playbooks.find((p) => p.slug !== draft.slug);
       if (fallback) {
         setDraft(fallback);
+        setMaxWordsInput(String(fallback.max_words));
       }
       await onRefresh();
     } catch (err) {
@@ -250,10 +270,8 @@ export function PlaybookEditor({
                 type="number"
                 min={30}
                 max={500}
-                value={draft.max_words}
-                onChange={(e) =>
-                  setDraft({ ...draft, max_words: Number(e.target.value) || 120 })
-                }
+                value={maxWordsInput}
+                onChange={(e) => setMaxWordsInput(e.target.value)}
                 className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm tabular-nums focus:border-[#3064f2] focus:bg-white focus:outline-none"
               />
             </div>

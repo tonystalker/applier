@@ -94,12 +94,33 @@ export function TrustDashboard() {
     window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken(null);
     setOverview(null);
+    setProofCards([]);
+    setPlaybooksState(null);
+    setLedger(null);
+    setChannelsState(null);
+    setBilling(null);
+    setLoadError(null);
+    setActiveTab("onboarding");
   }
 
   async function handleLedgerFilter(statusFilter: string, search: string) {
     if (!token) return;
-    const led = await apiClient.getLedger(token, statusFilter, search);
-    setLedger(led);
+    setLoadError(null);
+    try {
+      const led = await apiClient.getLedger(token, statusFilter, search);
+      setLedger(led);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setLoadError("Session expired. Please sign in again.");
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        setToken(null);
+        setOverview(null);
+      } else {
+        setLoadError(
+          err instanceof ApiError ? err.message : "Could not filter ledger. Please retry."
+        );
+      }
+    }
   }
 
   if (!hydrated) {
@@ -111,7 +132,14 @@ export function TrustDashboard() {
   }
 
   if (!token || !overview) {
-    return <LandingPage onAuthenticated={handleAuthenticated} loadError={loadError} />;
+    return (
+      <LandingPage
+        onAuthenticated={handleAuthenticated}
+        loadError={loadError}
+        onRetrySession={token ? () => void loadAll(token) : undefined}
+        onClearSession={token ? () => void handleLogout() : undefined}
+      />
+    );
   }
 
   const tabs: { key: TabKey; label: string }[] = [
@@ -174,6 +202,7 @@ export function TrustDashboard() {
             <button
               key={tab.key}
               type="button"
+              aria-current={activeTab === tab.key ? "page" : undefined}
               onClick={() => setActiveTab(tab.key)}
               className={`px-4 py-2.5 text-sm font-semibold border-b-2 whitespace-nowrap transition cursor-pointer ${
                 activeTab === tab.key

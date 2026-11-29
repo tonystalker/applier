@@ -71,8 +71,12 @@ export function OnboardingView({
     setErrorMessage(null);
     setBusy(true);
     try {
+      const parsedCap = Number.parseInt(dailyCapInput, 10);
+      const safeCap = Number.isNaN(parsedCap)
+        ? overview.workspace.daily_cap
+        : Math.max(0, Math.min(30, parsedCap));
       await apiClient.updateWorkspace(token, {
-        daily_cap: Number(dailyCapInput) || 10,
+        daily_cap: safeCap,
         timezone: timezoneInput.trim() || "UTC",
       });
       await apiClient.updateProfile(token, {
@@ -159,6 +163,7 @@ export function OnboardingView({
     setBusy(true);
     try {
       await apiClient.deleteProofCard(token, proofId);
+      setStatusMessage("Proof card removed.");
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : "Failed to remove proof card.");
@@ -311,18 +316,23 @@ export function OnboardingView({
             </div>
           ) : (
             <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-sm text-[#0b0b0c] whitespace-pre-line">
-              {overview.onboarding.prompt_message}
+              {overview.onboarding.prompt_message ||
+                `Missing fields: ${overview.onboarding.missing_fields.join(", ")}`}
             </div>
           )}
 
           <form onSubmit={handleSaveWorkspaceSettings} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]">
+              <label
+                htmlFor="ob-target-roles"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+              >
                 {overview.workspace.mode === "PRODUCT_MARKETING"
                   ? "Target ICP / Buyer Personas (comma-separated)"
                   : "Target Roles (comma-separated)"}
               </label>
               <input
+                id="ob-target-roles"
                 type="text"
                 value={targetRolesInput}
                 onChange={(e) => setTargetRolesInput(e.target.value)}
@@ -331,10 +341,14 @@ export function OnboardingView({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]">
+              <label
+                htmlFor="ob-daily-cap"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+              >
                 Daily Cap
               </label>
               <input
+                id="ob-daily-cap"
                 type="number"
                 min={0}
                 max={30}
@@ -344,10 +358,14 @@ export function OnboardingView({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]">
+              <label
+                htmlFor="ob-timezone"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+              >
                 Timezone
               </label>
               <input
+                id="ob-timezone"
                 type="text"
                 value={timezoneInput}
                 onChange={(e) => setTimezoneInput(e.target.value)}
@@ -356,10 +374,14 @@ export function OnboardingView({
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]">
+              <label
+                htmlFor="ob-signoff"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+              >
                 Deterministic Sign-Off (appended in Python)
               </label>
               <textarea
+                id="ob-signoff"
                 rows={2}
                 value={signOffInput}
                 onChange={(e) => setSignOffInput(e.target.value)}
@@ -436,9 +458,10 @@ export function OnboardingView({
                   </div>
                   <button
                     type="button"
+                    disabled={busy}
                     aria-label={`Delete proof ${card.headline}`}
                     onClick={() => handleDeleteProof(card.proof_id)}
-                    className="p-1.5 text-[#8c8c96] hover:text-[#b3261e] transition cursor-pointer"
+                    className="p-1.5 text-[#8c8c96] hover:text-[#b3261e] disabled:opacity-40 transition cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

@@ -138,6 +138,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
               <Search className="w-4 h-4 text-[#8c8c96] absolute left-3 top-2.5" />
               <input
                 type="text"
+                aria-label="Search company or contact"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search company or contact"
@@ -159,6 +160,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
               <option value="USER_HANDLING">USER_HANDLING</option>
               <option value="OOO_PAUSED">OOO_PAUSED</option>
               <option value="BOUNCED">BOUNCED</option>
+              <option value="COMPLETED">COMPLETED</option>
               <option value="DRAFT_READY">DRAFT_READY</option>
               <option value="RETRYING_CONTACT">RETRYING_CONTACT</option>
             </select>
@@ -168,6 +170,19 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
             >
               Filter
             </button>
+            {(statusFilter || search) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("");
+                  setSearch("");
+                  void onFilterChange("", "");
+                }}
+                className="rounded-xl border border-[#dcdad4] bg-white px-3 py-2 text-sm font-medium text-[#5c5c66] hover:text-[#0b0b0c] hover:bg-[#f5f4f1] transition cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
           </form>
         </div>
 
@@ -208,7 +223,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                         <div className="text-xs text-[#5c5c66]">
                           {row.contact_email ?? "7-day verified retry"}
                         </div>
-                        {row.email_source && (
+                        {row.email_source && /^https?:\/\//i.test(row.email_source) ? (
                           <a
                             href={row.email_source}
                             target="_blank"
@@ -217,7 +232,11 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                           >
                             Source <ExternalLink className="w-3 h-3" />
                           </a>
-                        )}
+                        ) : row.email_source ? (
+                          <span className="inline-block text-xs text-[#5c5c66] mt-0.5">
+                            {row.email_source}
+                          </span>
+                        ) : null}
                       </td>
                       <td className="px-4 py-3.5 max-w-xs text-[#0b0b0c]">
                         <div className="truncate">{row.subject ?? "Awaiting HITL approval"}</div>

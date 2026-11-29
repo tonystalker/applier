@@ -23,6 +23,8 @@ import { AuthGate } from "./AuthGate";
 interface LandingPageProps {
   onAuthenticated: (auth: VerifyAuthResponse) => void;
   loadError?: string | null;
+  onRetrySession?: () => void;
+  onClearSession?: () => void;
 }
 
 type TimelineKey = "immediately" | "five_min" | "week_one";
@@ -147,7 +149,12 @@ const FAQ_ITEMS = [
   },
 ];
 
-export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
+export function LandingPage({
+  onAuthenticated,
+  loadError,
+  onRetrySession,
+  onClearSession,
+}: LandingPageProps) {
   const [previewMode, setPreviewMode] = useState<WorkspaceMode>("JOB_HUNT");
   const [activeScene, setActiveScene] = useState<TimelineKey>("five_min");
 
@@ -166,9 +173,27 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
       {loadError && (
         <div
           role="alert"
-          className="bg-[#feefc3] border-b border-[#8a5300]/20 px-4 py-2 text-center text-xs font-medium text-[#8a5300]"
+          className="bg-[#feefc3] border-b border-[#8a5300]/20 px-4 py-2.5 text-center text-xs font-medium text-[#8a5300] flex flex-wrap items-center justify-center gap-3"
         >
-          {loadError}
+          <span>{loadError}</span>
+          {onRetrySession && (
+            <button
+              type="button"
+              onClick={onRetrySession}
+              className="px-2.5 py-1 rounded-lg bg-[#080a0f] text-white font-semibold hover:bg-[#192232] transition cursor-pointer"
+            >
+              Retry Workspace
+            </button>
+          )}
+          {onClearSession && (
+            <button
+              type="button"
+              onClick={onClearSession}
+              className="px-2.5 py-1 rounded-lg border border-[#8a5300]/30 bg-white text-[#8a5300] font-semibold hover:bg-[#fafaf8] transition cursor-pointer"
+            >
+              Sign out
+            </button>
+          )}
         </div>
       )}
 
@@ -315,10 +340,12 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
           <div className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl bg-white border border-[#ececec] p-4 shadow-2xs">
               <div className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
-                34.8%
+                {previewMode === "JOB_HUNT" ? "34.8%" : "31.4%"}
               </div>
               <div className="text-xs font-medium text-[#5c5c66] mt-1">
-                Founder reply rate vs 1.4% ATS forms
+                {previewMode === "JOB_HUNT"
+                  ? "Founder reply rate vs 1.4% ATS forms"
+                  : "Intent-triggered buyer reply vs 1.2% blasts"}
               </div>
             </div>
             <div className="rounded-2xl bg-white border border-[#ececec] p-4 shadow-2xs">
@@ -357,55 +384,89 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
               The Problem vs. Direct Proof
             </span>
             <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] mt-3 leading-[1.08]">
-              Cold forms auto-reject. Verified proof lands in the founder&apos;s primary inbox.
+              {previewMode === "JOB_HUNT"
+                ? "Cold forms auto-reject. Verified proof lands in the founder's primary inbox."
+                : "Burner blasts hit spam. Intent-triggered proof lands in the buyer's primary inbox."}
             </h2>
           </div>
 
           <div className="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Left: ATS Auto-rejected table */}
+            {/* Left: ATS Auto-rejected / Blast table */}
             <div className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#ececec]">
                   <div>
                     <div className="text-sm font-semibold text-[#0b0b0c]">
-                      Traditional ATS &amp; Blast Sequencers
+                      {previewMode === "JOB_HUNT"
+                        ? "Traditional ATS & Blast Sequencers"
+                        : "Spray-and-Pray Outbound Sequencers"}
                     </div>
                     <div className="text-xs text-[#5c5c66]">
-                      600+ applicants per posting • generic keyword filters
+                      {previewMode === "JOB_HUNT"
+                        ? "600+ applicants per posting • generic keyword filters"
+                        : "Shared burner domains • unverified scraped lists"}
                     </div>
                   </div>
                   <span className="px-2.5 py-1 rounded-full bg-[#fdecea] text-[#b3261e] text-xs font-semibold">
-                    1.4% reply rate
+                    {previewMode === "JOB_HUNT" ? "1.4% reply rate" : "1.2% reply rate"}
                   </span>
                 </div>
 
                 <div className="mt-4 divide-y divide-[#ececec] text-sm">
-                  {[
-                    {
-                      company: "Stripe",
-                      role: "Backend Engineer",
-                      status: "Auto-rejected (42s)",
-                      tone: "red",
-                    },
-                    {
-                      company: "Linear",
-                      role: "Product Engineer",
-                      status: "No response • 640 queued",
-                      tone: "amber",
-                    },
-                    {
-                      company: "Vercel",
-                      role: "GTM Engineer",
-                      status: "ATS keyword mismatch",
-                      tone: "red",
-                    },
-                    {
-                      company: "Cursor",
-                      role: "Founding Systems",
-                      status: "Stalled in recruiter triage",
-                      tone: "amber",
-                    },
-                  ].map((row) => (
+                  {(previewMode === "JOB_HUNT"
+                    ? [
+                        {
+                          company: "Stripe",
+                          role: "Backend Engineer",
+                          status: "Auto-rejected (42s)",
+                          tone: "red",
+                        },
+                        {
+                          company: "Linear",
+                          role: "Product Engineer",
+                          status: "No response • 640 queued",
+                          tone: "amber",
+                        },
+                        {
+                          company: "Vercel",
+                          role: "GTM Engineer",
+                          status: "ATS keyword mismatch",
+                          tone: "red",
+                        },
+                        {
+                          company: "Cursor",
+                          role: "Founding Systems",
+                          status: "Stalled in recruiter triage",
+                          tone: "amber",
+                        },
+                      ]
+                    : [
+                        {
+                          company: "Series A SaaS List",
+                          role: "2,400 scraped contacts",
+                          status: "14% hard bounce rate",
+                          tone: "red",
+                        },
+                        {
+                          company: "Burner Domain #3",
+                          role: "300 blasts/day",
+                          status: "Landed in Promotions",
+                          tone: "amber",
+                        },
+                        {
+                          company: "AI Personalizer",
+                          role: "Generic opener",
+                          status: "Flagged as template spam",
+                          tone: "red",
+                        },
+                        {
+                          company: "Manual Follow-Up",
+                          role: "Missed OOO return",
+                          status: "Sequence fired blindly",
+                          tone: "amber",
+                        },
+                      ]
+                  ).map((row) => (
                     <div key={row.company} className="py-3 flex items-center justify-between gap-3">
                       <div>
                         <div className="font-semibold text-[#0b0b0c]">{row.company}</div>
@@ -433,20 +494,24 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
               </div>
             </div>
 
-            {/* Right: Founder Direct Gmail Thread */}
+            {/* Right: Founder / Buyer Direct Gmail Thread */}
             <div className="bg-white rounded-[20px] border border-[#dcdad4] p-6 shadow-sm flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#ececec]">
                   <div className="flex items-center gap-2.5">
                     <span className="h-8 w-8 rounded-full bg-[#080a0f] text-white text-xs font-bold flex items-center justify-center">
-                      JF
+                      {previewMode === "JOB_HUNT" ? "JF" : "MK"}
                     </span>
                     <div>
                       <div className="text-sm font-semibold text-[#0b0b0c]">
-                        Re: Go KV storage + Acme v0.9
+                        {previewMode === "JOB_HUNT"
+                          ? "Re: Go KV storage + Acme v0.9"
+                          : "Re: Cut CI flake rate 48% after your launch"}
                       </div>
                       <div className="text-xs text-[#5c5c66]">
-                        Jane Founder &lt;jane@acme.ai&gt; • Verified via yc.com
+                        {previewMode === "JOB_HUNT"
+                          ? "Jane Founder <jane@acme.ai> • Verified via yc.com"
+                          : "Maya Kim <maya@northstar.dev> • Verified via Changelog"}
                       </div>
                     </div>
                   </div>
@@ -459,39 +524,67 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
                 <div className="mt-4 rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-xs sm:text-sm text-[#0b0b0c] space-y-2.5 leading-relaxed">
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#5c5c66]">
                     <span className="px-2 py-0.5 rounded bg-white border border-[#ececec]">
-                      playbook: founder_technical_pitch
+                      playbook:{" "}
+                      {previewMode === "JOB_HUNT" ? "founder_technical_pitch" : "product_beta_invite"}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-white border border-[#ececec]">
                       98 words • 0 slop
                     </span>
                   </div>
-                  <p>
-                    Jane — saw your{" "}
-                    <span className="bg-[#ffd0c4]/70 px-1 rounded font-medium">
-                      v0.9 write-ahead log latency note
-                    </span>{" "}
-                    on the Acme changelog.
-                  </p>
-                  <p>
-                    I just shipped a{" "}
-                    <span className="bg-[#ffd0c4]/70 px-1 rounded font-medium">
-                      Bitcask Go KV engine hitting 100k ops/sec
-                    </span>{" "}
-                    (<span className="underline text-[#3064f2]">github.com/alex/bitcask-go</span>)
-                    with zero-copy compaction. Worth sending a 2-minute benchmark diff?
-                  </p>
+                  {previewMode === "JOB_HUNT" ? (
+                    <>
+                      <p>
+                        Jane — saw your{" "}
+                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          v0.9 write-ahead log latency note
+                        </span>{" "}
+                        on the Acme changelog.
+                      </p>
+                      <p>
+                        I just shipped a{" "}
+                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          Bitcask Go KV engine hitting 100k ops/sec
+                        </span>{" "}
+                        (<span className="underline text-[#3064f2]">github.com/alex/bitcask-go</span>)
+                        with zero-copy compaction. Worth sending a 2-minute benchmark diff?
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p>
+                        Maya — congrats on the{" "}
+                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          Northstar v2 SDK launch
+                        </span>{" "}
+                        on Product Hunt yesterday.
+                      </p>
+                      <p>
+                        We helped{" "}
+                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          Vektor cut flaky CI reruns by 48%
+                        </span>{" "}
+                        (<span className="underline text-[#3064f2]">tracepilot.dev/case/vektor</span>
+                        ). Want a 90-second sandbox run against your public SDK repo?
+                      </p>
+                    </>
+                  )}
                   <p className="text-[#5c5c66]">Best, Alex</p>
                 </div>
 
-                {/* Founder Reply */}
+                {/* Founder / Buyer Reply */}
                 <div className="mt-3 rounded-2xl bg-[#e6f4ea]/60 border border-[#137333]/20 p-4 text-xs sm:text-sm text-[#0b0b0c]">
                   <div className="flex items-center justify-between text-[11px] font-semibold text-[#137333] mb-1">
-                    <span>Jane Founder • Primary Inbox</span>
+                    <span>
+                      {previewMode === "JOB_HUNT"
+                        ? "Jane Founder • Primary Inbox"
+                        : "Maya Kim • Primary Inbox"}
+                    </span>
                     <span>Today, 11:18 AM</span>
                   </div>
                   <p>
-                    &ldquo;Hey Alex — actually read your Bitcask compaction README this morning.
-                    Free Thursday at 2pm PT for a quick technical chat?&rdquo;
+                    {previewMode === "JOB_HUNT"
+                      ? "“Hey Alex — actually read your Bitcask compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?”"
+                      : "“Hey Alex — CI flake rate jumped right after launch. Happy to test a sandbox run on Thursday afternoon if you send the link.”"}
                   </p>
                 </div>
               </div>
@@ -681,9 +774,11 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
               {(["immediately", "five_min", "week_one"] as TimelineKey[]).map((key) => (
                 <button
                   key={key}
+                  id={`timeline-tab-${key}`}
                   type="button"
                   role="tab"
                   aria-selected={activeScene === key}
+                  aria-controls="timeline-panel"
                   onClick={() => setActiveScene(key)}
                   className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
                     activeScene === key
@@ -697,7 +792,12 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
             </div>
           </div>
 
-          <div className="mt-10 obsidian-card-elevated p-6 sm:p-8 shadow-2xl">
+          <div
+            id="timeline-panel"
+            role="tabpanel"
+            aria-labelledby={`timeline-tab-${activeScene}`}
+            className="mt-10 obsidian-card-elevated p-6 sm:p-8 shadow-2xl"
+          >
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-white/10">
               <div>
                 <div className="text-xs font-mono uppercase tracking-wider text-[#b8c5ff]">
@@ -831,14 +931,14 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
               <div className="space-y-3 text-sm leading-relaxed text-slate-100">
                 <p>
                   Jane — noticed in your{" "}
-                  <span className="bg-[#ffd0c4]/20 text-[#ffd0c4] px-1.5 py-0.5 rounded">
+                  <span className="bg-[#ffd0c4]/20 text-[#ffd0c4] px-1.5 py-0.5 rounded box-decoration-clone">
                     v0.9 changelog
                   </span>{" "}
                   that write-ahead log sync is still single-threaded on cold restarts.
                 </p>
                 <p>
                   I built a{" "}
-                  <span className="bg-[#b8c5ff]/20 text-[#b8c5ff] px-1.5 py-0.5 rounded">
+                  <span className="bg-[#b8c5ff]/20 text-[#b8c5ff] px-1.5 py-0.5 rounded box-decoration-clone">
                     Bitcask-style Go KV engine (100k ops/sec, github.com/alex/bitcask-go)
                   </span>{" "}
                   that cut recovery p99 by 63% using segmented hints.
@@ -1039,35 +1139,50 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
       {/* Pricing Split (White Canvas — Mirrors Real PlanTier Entitlements) */}
       <section id="pricing" className="bg-white py-20 border-b border-[#ececec]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
-          <div className="max-w-2xl">
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]">
-              Transparent Pricing • Merchant of Record (Dodo / Paddle)
-            </span>
-            <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] mt-3 leading-[1.06]">
-              Start free to inspect drafts. Upgrade when you ship.
-            </h2>
+          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+            <div className="max-w-2xl">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]">
+                Transparent Pricing • Merchant of Record (Dodo / Paddle)
+              </span>
+              <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] mt-3 leading-[1.06]">
+                Start free to inspect drafts. Upgrade when you ship.
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+              <span className="px-3 py-1 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[#5c5c66]">
+                Run it yourself: Free &amp; Weekly Sprint
+              </span>
+              <span className="px-3 py-1 rounded-full bg-[#080a0f] border border-[#344054] text-[#f5c46b]">
+                Pro &amp; Growth: Full HITL Copilot
+              </span>
+            </div>
           </div>
 
           <div className="mt-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {/* FREE */}
             <div className="rounded-[20px] bg-[#f5f4f1] border border-[#ececec] p-6 flex flex-col justify-between">
               <div>
-                <div className="text-sm font-semibold text-[#0b0b0c]">Free Preview</div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-sm font-semibold text-[#0b0b0c]">Free</div>
+                  <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-white border border-[#ececec] text-[10px] font-semibold uppercase tracking-wider text-[#5c5c66]">
+                    Run it yourself
+                  </span>
+                </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span className="text-3xl font-bold text-[#0b0b0c] tabular-nums">$0</span>
-                  <span className="text-xs text-[#5c5c66]">/ month</span>
+                  <span className="text-xs text-[#5c5c66]">/ forever</span>
                 </div>
                 <div className="mt-2 text-xs font-semibold text-[#5c5c66]">
-                  0 Gmail sends/day • Sandbox
+                  0 Gmail sends/day • 1 workspace
                 </div>
                 <ul className="mt-4 space-y-2 text-xs text-[#5c5c66]">
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
-                    <span>Proof Card ingestion &amp; PDF parsing</span>
+                    <span>Daily matched startups &amp; verified founder names</span>
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
-                    <span>Preview Morning Drops &amp; playbooks</span>
+                    <span>1 copy-paste personalized draft/day</span>
                   </li>
                 </ul>
               </div>
@@ -1083,9 +1198,14 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
             {/* WEEKLY_SPRINT */}
             <div className="rounded-[20px] bg-white border border-[#ececec] p-6 shadow-2xs flex flex-col justify-between">
               <div>
-                <div className="text-sm font-semibold text-[#0b0b0c]">Weekly Sprint</div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-sm font-semibold text-[#0b0b0c]">Weekly Sprint</div>
+                  <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-[#f5f4f1] text-[10px] font-semibold uppercase tracking-wider text-[#5c5c66]">
+                    Run it yourself
+                  </span>
+                </div>
                 <div className="mt-2 flex items-baseline gap-1">
-                  <span className="text-3xl font-bold text-[#0b0b0c] tabular-nums">$9</span>
+                  <span className="text-3xl font-bold text-[#0b0b0c] tabular-nums">$7</span>
                   <span className="text-xs text-[#5c5c66]">/ week</span>
                 </div>
                 <div className="mt-2 text-xs font-semibold text-[#3064f2]">
@@ -1094,11 +1214,11 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
                 <ul className="mt-4 space-y-2 text-xs text-[#5c5c66]">
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
-                    <span>Real Gmail OAuth + jittered warm-up</span>
+                    <span>10 founder emails/day via your real Gmail</span>
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
-                    <span>Day +3 / +7 / +12 follow-up engine</span>
+                    <span>3 / 4 / 5-day follow-ups &amp; voice note edits</span>
                   </li>
                 </ul>
               </div>
@@ -1150,9 +1270,9 @@ export function LandingPage({ onAuthenticated, loadError }: LandingPageProps) {
             {/* GROWTH */}
             <div className="obsidian-card p-6 flex flex-col justify-between text-white">
               <div>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-start justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Growth / Outbound</div>
-                  <span className="px-2 py-0.5 rounded-full bg-[#b8c5ff]/15 text-[#b8c5ff] text-[11px] font-semibold">
+                  <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-[#b8c5ff]/15 text-[#b8c5ff] text-[11px] font-semibold">
                     GTM Teams
                   </span>
                 </div>

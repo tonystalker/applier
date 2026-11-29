@@ -414,15 +414,24 @@ describe("TrustDashboard", () => {
     expect(screen.getByText(/Auto-rejected \(42s\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Frequently asked questions/i)).toBeInTheDocument();
 
-    // Preview workspace mode toggle on landing page
+    // Preview workspace mode toggle on landing page (updates hero + Problem vs Direct Proof)
     fireEvent.click(screen.getByRole("button", { name: "Product Marketing" }));
     expect(screen.getByText(/Skip the spray-and-pray blaster/i)).toBeInTheDocument();
+    expect(screen.getByText(/Spray-and-Pray Outbound Sequencers/i)).toBeInTheDocument();
+
+    // Pricing parity with backend PLAN_ENTITLEMENTS ($0 forever, $7/week, $19/month, $39/month)
+    expect(screen.getByText("$7")).toBeInTheDocument();
+    expect(screen.getByText(/Run it yourself: Free & Weekly Sprint/i)).toBeInTheDocument();
 
     // Live Product Timeline tabs (Immediately -> About 5 minutes -> Week 1 onward)
     fireEvent.click(screen.getByRole("tab", { name: "Immediately" }));
     expect(screen.getByText("2 Proof Cards")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Week 1 onward" }));
     expect(screen.getByText(/38\.9% reply/i)).toBeInTheDocument();
+
+    // Optional full name toggle on single-input pill hero bar
+    fireEvent.click(screen.getByRole("button", { name: /\+ Add full name/i }));
+    expect(screen.getByLabelText(/Full Name \(optional\)/i)).toBeInTheDocument();
 
     // Auth error handling on hero capture form
     fireEvent.change(screen.getByLabelText(/Work or Personal Email/i), {
@@ -432,7 +441,7 @@ describe("TrustDashboard", () => {
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Invalid email domain"));
   });
 
-  it("preserves localStorage token on non-401 API error and clears token on 401 expiry", async () => {
+  it("preserves localStorage token and offers Retry Workspace on non-401 error, while clearing token on 401 expiry", async () => {
     window.localStorage.setItem("outreach_copilot_token", "tok_existing");
     vi.mocked(apiClient.getOverview).mockRejectedValueOnce(new ApiError(503, "Backend rebooting"));
 
@@ -442,5 +451,67 @@ describe("TrustDashboard", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("Backend rebooting")
     );
     expect(window.localStorage.getItem("outreach_copilot_token")).toBe("tok_existing");
+
+    // Clicking Retry Workspace recovers once backend is healthy
+    fireEvent.click(screen.getByRole("button", { name: /Retry Workspace/i }));
+    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+
+    // 401 on ledger filter clears token and returns to landing page with expired message
+    fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
+    vi.mocked(apiClient.getLedger).mockRejectedValueOnce(new ApiError(401, "Unauthorized"));
+    fireEvent.change(screen.getByLabelText(/Filter by status/i), { target: { value: "REPLIED" } });
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("Session expired. Please sign in again.")
+    );
+    expect(window.localStorage.getItem("outreach_copilot_token")).toBeNull();
+  });
+
+  it("preserves daily_cap=0 on Onboarding save and allows clearing/updating Playbook max_words", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_zero");
+    vi.mocked(apiClient.updateWorkspace).mockResolvedValue({
+      workspace: { ...mockOverview.workspace, daily_cap: 0 },
+    });
+    vi.mocked(apiClient.updateProfile).mockResolvedValue({ profile: mockOverview.profile });
+    vi.mocked(apiClient.savePlaybook).mockResolvedValue({
+      status: "saved",
+      playbook: {
+        slug: "custom_pitch",
+        name: "Custom Pitch",
+        description: "Short",
+        max_words: 85,
+        tone: "direct",
+        structure: ["hook"],
+        highlight_targets: ["metric"],
+      },
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+
+    fireEvent.change(screen.getByLabelText(/Daily Cap/i), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Targeting & Sign-Off/i }));
+    await waitFor(() =>
+      expect(apiClient.updateWorkspace).toHaveBeenCalledWith("tok_zero", {
+        daily_cap: 0,
+        timezone: "America/New_York",
+      })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Playbooks" }));
+    fireEvent.click(screen.getByRole("button", { name: /New Playbook/i }));
+    fireEvent.change(screen.getByLabelText(/Slug/i), { target: { value: "Custom Pitch!" } });
+    const maxWordsEl = screen.getByLabelText(/Max Words/i) as HTMLInputElement;
+    fireEvent.change(maxWordsEl, { target: { value: "" } });
+    expect(maxWordsEl.value).toBe("");
+    fireEvent.change(maxWordsEl, { target: { value: "85" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Playbook/i }));
+
+    await waitFor(() =>
+      expect(apiClient.savePlaybook).toHaveBeenCalledWith(
+        "tok_zero",
+        expect.objectContaining({ slug: "custom_pitch", max_words: 85 }),
+        true
+      )
+    );
   });
 });

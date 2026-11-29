@@ -19,12 +19,19 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [showHeroName, setShowHeroName] = useState(false);
+
   async function handleRequestCode(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const cleanedEmail = email.trim();
+    if (!cleanedEmail) {
+      setError("Please enter a valid work or personal email address.");
+      return;
+    }
     setBusy(true);
     try {
-      const resp = await apiClient.requestMagicLink(email.trim(), fullName.trim() || undefined);
+      const resp = await apiClient.requestMagicLink(cleanedEmail, fullName.trim() || undefined);
       setDevCodeHint(resp.dev_code ?? null);
       if (resp.dev_code) {
         setCode(resp.dev_code);
@@ -56,60 +63,131 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
       id="sign-in"
       className={
         variant === "hero"
-          ? "bg-white rounded-[22px] border border-[#e3e1dc] p-4 sm:p-5 shadow-[0_20px_50px_-15px_rgba(11,11,12,0.12)]"
+          ? "bg-white rounded-[24px] sm:rounded-[28px] border border-[#e3e1dc] p-3 sm:p-4 shadow-[0_20px_50px_-15px_rgba(11,11,12,0.12)] max-w-3xl"
           : "bg-white py-8 px-6 shadow-[0_20px_50px_-15px_rgba(11,11,12,0.1)] border border-[#ececec] rounded-[20px]"
       }
     >
       {step === "email" ? (
         <form onSubmit={handleRequestCode} className="space-y-3">
-          <div className={variant === "hero" ? "grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end" : "space-y-4"}>
-            <div className={variant === "hero" ? "sm:col-span-5" : ""}>
-              <label
-                htmlFor="auth-email"
-                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
-              >
-                Work or Personal Email
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="alex@builder.dev"
-                className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
-              />
-            </div>
+          {variant === "hero" ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-2xl sm:rounded-full border border-[#dcdad4] bg-[#fafaf8] p-1.5 focus-within:border-[#3064f2] focus-within:bg-white transition">
+                <label htmlFor="auth-email" className="sr-only">
+                  Work or Personal Email
+                </label>
+                <div className="flex items-center gap-2.5 flex-1 min-w-0 px-3">
+                  <Mail className="w-4 h-4 text-[#8c8c96] shrink-0" />
+                  <input
+                    id="auth-email"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Work or personal email (e.g. alex@builder.dev)"
+                    className="w-full min-w-0 bg-transparent py-2 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="btn-cobalt shrink-0 inline-flex justify-center items-center gap-1.5 rounded-xl sm:rounded-full px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <span>{busy ? "Sending..." : "Continue with Magic Code"}</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
 
-            <div className={variant === "hero" ? "sm:col-span-4" : ""}>
-              <label
-                htmlFor="auth-name"
-                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
-              >
-                Full Name (optional)
-              </label>
-              <input
-                id="auth-name"
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Alex Rivera"
-                className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
-              />
+              {showHeroName ? (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 px-1">
+                  <label htmlFor="auth-name" className="sr-only">
+                    Full Name (optional)
+                  </label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Full Name (optional, e.g. Alex Rivera)"
+                    className="flex-1 rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2 text-xs text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHeroName(false);
+                      setFullName("");
+                    }}
+                    className="text-[11px] font-medium text-[#5c5c66] hover:text-[#0b0b0c] self-start sm:self-auto px-2 py-1 cursor-pointer"
+                  >
+                    Hide
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 text-[11px] text-[#5c5c66]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] font-medium text-[#0b0b0c]">
+                      No password signup
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#e6f4ea] text-[#137333] font-medium">
+                      Approval required
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowHeroName(true)}
+                    className="text-[11px] font-medium text-[#3064f2] hover:underline cursor-pointer"
+                  >
+                    + Add full name
+                  </button>
+                </div>
+              )}
             </div>
+          ) : (
+            <div className="space-y-4">
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                >
+                  Work or Personal Email
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="alex@builder.dev"
+                  className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
+                />
+              </div>
 
-            <div className={variant === "hero" ? "sm:col-span-3" : ""}>
+              <div>
+                <label
+                  htmlFor="auth-name"
+                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                >
+                  Full Name (optional)
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Alex Rivera"
+                  className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
+                />
+              </div>
+
               <button
                 type="submit"
                 disabled={busy}
                 className="w-full btn-cobalt inline-flex justify-center items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
-                {variant === "standalone" && <Mail className="w-4 h-4 shrink-0" />}
+                <Mail className="w-4 h-4 shrink-0" />
                 <span>{busy ? "Sending..." : "Continue with Magic Code"}</span>
-                {variant === "hero" && <ArrowRight className="w-3.5 h-3.5 shrink-0" />}
               </button>
             </div>
-          </div>
+          )}
 
           {error && (
             <p
@@ -169,7 +247,10 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => setStep("email")}
+              onClick={() => {
+                setError(null);
+                setStep("email");
+              }}
               className="px-4 py-2.5 rounded-xl border border-[#dcdad4] text-sm font-medium text-[#0b0b0c] hover:bg-[#f5f4f1] transition cursor-pointer"
             >
               Back
@@ -186,7 +267,7 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
         </form>
       )}
 
-      <div className="mt-4 pt-3.5 border-t border-[#ececec] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c5c66]">
+      <div className="mt-3.5 pt-3 border-t border-[#ececec] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c5c66]">
         <div className="flex items-center gap-1.5">
           <Lock className="w-3.5 h-3.5 text-[#137333] shrink-0" />
           <span>Fernet-encrypted OAuth</span>
