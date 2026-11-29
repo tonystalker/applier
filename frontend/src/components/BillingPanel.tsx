@@ -39,8 +39,7 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
             Current plan:{" "}
             <strong className="text-[#0b0b0c]">{billing.current_entitlement.name}</strong> (
             {billing.current_entitlement.daily_send_limit} Gmail sends/day). US sales tax &amp; EU
-            VAT are handled automatically via{" "}
-            {provider === "dodo" ? "Dodo Payments" : "Paddle"}.
+            VAT are handled automatically at checkout.
           </p>
         </div>
         <div className="inline-flex items-center gap-1 rounded-xl bg-[#f5f4f1] border border-[#ececec] p-1">
@@ -173,7 +172,7 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
                   }`}
                 >
                   <Shield className="w-3.5 h-3.5" />
-                  {isCurrent ? "Active entitlement" : "Included starter tier"}
+                  {isCurrent ? "Current plan" : "Included free plan"}
                 </div>
               )}
             </div>

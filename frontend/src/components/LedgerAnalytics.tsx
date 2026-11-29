@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ExternalLink, Search } from "lucide-react";
+import { formatPlanName, formatPlaybookTitle } from "@/lib/labels";
 import type { LedgerResponse } from "@/lib/types";
 
 interface LedgerAnalyticsProps {
@@ -93,7 +94,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
             {warmup.sent_today + warmup.queued_today} / {warmup.effective_daily_limit}
           </div>
           <div className="text-xs text-slate-400 mt-1 tabular-nums">
-            Day {warmup.warmup_day} • {warmup.plan_tier}
+            Day {warmup.warmup_day} • {formatPlanName(warmup.plan_tier)}
           </div>
         </div>
       </div>
@@ -116,8 +117,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
               >
                 <div className="min-w-0">
                   <div className="font-semibold text-white truncate">{pb.name}</div>
-                  <div className="text-xs text-[#b8c5ff] font-mono truncate mt-0.5">{pb.slug}</div>
-                  <div className="text-xs text-slate-400 mt-1 tabular-nums">
+                  <div className="text-xs text-[#b8c5ff] truncate mt-0.5">
                     {pb.reply_count} replies / {pb.sent_count} sent
                   </div>
                 </div>
@@ -166,14 +166,14 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
               className="rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm"
             >
               <option value="">All Statuses</option>
-              <option value="ACTIVE">ACTIVE</option>
-              <option value="REPLIED">REPLIED</option>
-              <option value="USER_HANDLING">USER_HANDLING</option>
-              <option value="OOO_PAUSED">OOO_PAUSED</option>
-              <option value="BOUNCED">BOUNCED</option>
-              <option value="COMPLETED">COMPLETED</option>
-              <option value="DRAFT_READY">DRAFT_READY</option>
-              <option value="RETRYING_CONTACT">RETRYING_CONTACT</option>
+              <option value="ACTIVE">Active</option>
+              <option value="REPLIED">Replied</option>
+              <option value="USER_HANDLING">You Replied</option>
+              <option value="OOO_PAUSED">OOO Paused</option>
+              <option value="BOUNCED">Bounced</option>
+              <option value="COMPLETED">Completed</option>
+              <option value="DRAFT_READY">Needs Approval</option>
+              <option value="RETRYING_CONTACT">Finding Contact</option>
             </select>
             <button
               type="submit"
@@ -252,8 +252,8 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                       <td className="px-4 py-3.5 max-w-xs text-[#0b0b0c]">
                         <div className="truncate">{row.subject ?? "Awaiting your approval"}</div>
                         {row.email_type_slug && (
-                          <div className="inline-block mt-1 px-2 py-0.5 rounded bg-[#f5f4f1] border border-[#ececec] text-[11px] font-mono text-[#5c5c66] truncate max-w-full">
-                            {row.email_type_slug}
+                          <div className="inline-block mt-1 px-2 py-0.5 rounded bg-[#f5f4f1] border border-[#ececec] text-[11px] font-medium text-[#5c5c66] truncate max-w-full">
+                            {formatPlaybookTitle(row.email_type_slug)}
                           </div>
                         )}
                       </td>

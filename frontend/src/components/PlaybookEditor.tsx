@@ -174,8 +174,8 @@ export function PlaybookEditor({
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-[#5c5c66] mt-1 font-mono tabular-nums">
-                  {pb.slug} • max {pb.max_words} words
+                <div className="text-xs text-[#5c5c66] mt-1 tabular-nums">
+                  Max {pb.max_words} words • {pb.tone}
                 </div>
               </button>
             );
@@ -226,7 +226,7 @@ export function PlaybookEditor({
                 htmlFor="pb-slug"
                 className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
               >
-                Playbook Slug (e.g. short_audit)
+                Template ID (e.g. short_audit)
               </label>
               <input
                 id="pb-slug"

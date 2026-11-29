@@ -77,12 +77,20 @@ async def request_magic_link(
         ) from exc
 
     http_client = getattr(request.app.state, "http_client", None)
-    await send_magic_code_email(
+    delivered = await send_magic_code_email(
         email=body.email,
         code=code,
         settings=settings,
         http_client=http_client,
     )
+    resend_configured = bool(
+        settings.resend_api_key and settings.resend_api_key.get_secret_value().strip()
+    )
+    if resend_configured and not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not deliver verification email. Please try again shortly.",
+        )
 
     logger.info("auth_magic_code_issued", email=body.email.strip().lower())
     resp: dict[str, Any] = {

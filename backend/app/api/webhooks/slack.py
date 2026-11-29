@@ -89,6 +89,9 @@ async def slack_oauth_callback(
     identity_store: ChannelIdentityStore = Depends(get_identity_store),
 ) -> Response:
     """Complete Slack OAuth v2 code exchange and persist encrypted workspace bot token."""
+    accept = request.headers.get("accept", "").lower()
+    is_browser = "text/html" in accept and "application/json" not in accept
+
     consumed = await identity_store.consume_oauth_state(state)
     if consumed is None:
         raise HTTPException(
@@ -97,6 +100,10 @@ async def slack_oauth_callback(
         )
 
     if error or not code:
+        if is_browser:
+            settings = resolve_request_settings(request.app.state)
+            target = f"{settings.frontend_url.rstrip('/')}/?slack=cancelled"
+            return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Slack OAuth authorization failed: {error or 'missing_code'}.",

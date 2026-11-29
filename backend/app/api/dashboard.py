@@ -791,9 +791,9 @@ async def get_copilot_channels(
         ),
         ChannelOptionStatus(
             channel=ChannelType.SENDBLUE,
-            label="iMessage / RCS (Sendblue)",
-            region_note="US Native Texting (50% iMessage / 80% RCS)",
-            cost_note="Inbound-first Verify • Blue bubbles & voice memos",
+            label="iMessage / RCS",
+            region_note="US Native Texting (iMessage & RCS)",
+            cost_note="6-digit text verification • Blue bubbles & voice memos",
             status="connected" if ChannelType.SENDBLUE in connected else "ready",
             connected=ChannelType.SENDBLUE in connected,
             is_preferred=pref_channel == ChannelType.SENDBLUE,
@@ -804,7 +804,7 @@ async def get_copilot_channels(
             channel=ChannelType.TELEGRAM,
             label="Telegram Bot",
             region_note="Global Power Users & Eastern Europe",
-            cost_note="$0 API cost • HTML highlights & inline buttons",
+            cost_note="Zero messaging cost • Voice memos & 1-tap buttons",
             status="connected" if ChannelType.TELEGRAM in connected else "ready",
             connected=ChannelType.TELEGRAM in connected,
             is_preferred=pref_channel == ChannelType.TELEGRAM,
@@ -813,9 +813,9 @@ async def get_copilot_channels(
         ),
         ChannelOptionStatus(
             channel=ChannelType.WEB,
-            label="Web Trust Console",
-            region_note="Global Browser Front-Door",
-            cost_note="Always enabled • OAuth, Playbooks & Ledger",
+            label="Web Console",
+            region_note="Browser Workspace",
+            cost_note="Always enabled • Gmail, Playbooks & Ledger",
             status="connected",
             connected=True,
             is_preferred=pref_channel == ChannelType.WEB,
@@ -825,8 +825,8 @@ async def get_copilot_channels(
         ChannelOptionStatus(
             channel=ChannelType.WHATSAPP,
             label="WhatsApp Business",
-            region_note="UK & Western Europe (Phase 3)",
-            cost_note="Structured task notifications",
+            region_note="UK & Western Europe (Coming soon)",
+            cost_note="Structured approval notifications",
             status="coming_soon",
             connected=False,
             is_preferred=False,
@@ -851,7 +851,7 @@ async def select_copilot_channel(
     if body.channel == ChannelType.WHATSAPP:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="WhatsApp Business adapter launches in Phase 3.",
+            detail="WhatsApp Business is coming soon.",
         )
 
     identity_store = _get_identity_store(request)
@@ -864,9 +864,15 @@ async def select_copilot_channel(
     if body.channel != ChannelType.WEB:
         connected = await identity_store.list_connected_channels(ctx.user_id)
         if body.channel not in connected:
+            channel_names = {
+                ChannelType.SENDBLUE: "iMessage / RCS",
+                ChannelType.SLACK: "Slack",
+                ChannelType.TELEGRAM: "Telegram",
+            }
+            label = channel_names.get(body.channel, body.channel.value)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Connect {body.channel.value} before setting it as your active copilot.",
+                detail=f"Connect {label} before setting it as your active copilot.",
             )
         chat_id = connected[body.channel]
         ext_team = chat_id if body.channel == ChannelType.SLACK else None
@@ -918,8 +924,7 @@ async def issue_sendblue_verify_code(
         sms_uri=sms_uri,
         expires_in_seconds=ttl_seconds,
         instructions=(
-            f"Text {code} to {dedicated} from iMessage or RCS to link your phone "
-            "automatically (inbound-first verification)."
+            f"Text {code} to {dedicated} from iMessage or RCS to link your phone automatically."
         ),
     )
     return challenge.model_dump(mode="json")

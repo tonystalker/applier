@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, LogOut, ShieldCheck, Sparkles, X } from "lucide-react";
 import { ApiError, apiClient } from "@/lib/api";
+import { formatChannelName, formatPlanName, formatPlaybookTitle } from "@/lib/labels";
 import type {
   BillingSummaryResponse,
   ChannelOptionStatus,
@@ -85,8 +86,12 @@ export function TrustDashboard() {
       setBannerNotice("Checkout was cancelled. Your current plan remains unchanged.");
     } else if (gmailParam === "connected") {
       setBannerNotice("Gmail connected safely. Warm-up guardrails are active.");
+    } else if (gmailParam === "cancelled") {
+      setBannerNotice("Gmail connection was cancelled. You can connect anytime in Setup.");
     } else if (slackParam === "installed") {
       setBannerNotice("Slack Copilot connected to your workspace.");
+    } else if (slackParam === "cancelled") {
+      setBannerNotice("Slack connection was cancelled.");
     }
     if (billingParam || gmailParam || slackParam) {
       window.history.replaceState({}, "", window.location.pathname);
@@ -172,6 +177,9 @@ export function TrustDashboard() {
 
   const usedToday = overview.warmup.sent_today + overview.warmup.queued_today;
   const limitToday = overview.warmup.effective_daily_limit;
+  const activePlaybookName =
+    playbooksState?.playbooks.find((p) => p.slug === overview.profile.active_email_type_slug)
+      ?.name ?? formatPlaybookTitle(overview.profile.active_email_type_slug);
 
   return (
     <div className="min-h-screen bg-[#f5f4f1] text-[#0b0b0c]">
@@ -195,7 +203,7 @@ export function TrustDashboard() {
                     : "bg-[#080a0f] text-[#f5c46b] border border-[#344054]"
                 }`}
               >
-                {overview.user.plan_tier}
+                {formatPlanName(overview.user.plan_tier)}
               </span>
             </div>
             <div className="text-xs text-[#5c5c66] mt-1 tabular-nums">
@@ -251,7 +259,8 @@ export function TrustDashboard() {
                 {overview.gmail.connected
                   ? `Sending via ${overview.gmail.account_email}`
                   : "Connect Gmail to activate warm-up dispatch"}{" "}
-                • Copilot: <span className="text-[#f5c46b]">{overview.preferred_channel.toUpperCase()}</span>
+                • Copilot:{" "}
+                <span className="text-[#f5c46b]">{formatChannelName(overview.preferred_channel)}</span>
               </div>
             </div>
           </div>
@@ -259,9 +268,7 @@ export function TrustDashboard() {
           <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
             <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
               <span className="text-slate-400">Active playbook: </span>
-              <span className="font-mono text-[#b8c5ff]">
-                {overview.profile.active_email_type_slug}
-              </span>
+              <span className="font-semibold text-[#b8c5ff]">{activePlaybookName}</span>
             </div>
             <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
               <span className="text-slate-400">Proofs: </span>

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { CheckCircle2, MessageSquare, Send, Smartphone } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
+import { formatChannelName } from "@/lib/labels";
 import type {
   ChannelOptionStatus,
   ChannelType,
@@ -37,7 +38,7 @@ export function ChannelSelector({
     setBusy(true);
     try {
       await apiClient.selectChannel(token, channel);
-      setStatusMessage(`Active daily copilot set to ${channel.toUpperCase()}.`);
+      setStatusMessage(`Active daily copilot set to ${formatChannelName(channel)}.`);
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : "Could not switch channel.");
@@ -54,7 +55,7 @@ export function ChannelSelector({
       setSendblueChallenge(challenge);
     } catch (err) {
       setErrorMessage(
-        err instanceof ApiError ? err.message : "Could not generate Sendblue Verify code."
+        err instanceof ApiError ? err.message : "Could not generate verification code."
       );
     } finally {
       setBusy(false);
@@ -83,7 +84,9 @@ export function ChannelSelector({
       const { install_url } = await apiClient.getSlackInstallUrl(token);
       window.location.assign(install_url);
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : "Could not start Slack OAuth.");
+      setErrorMessage(
+        err instanceof ApiError ? err.message : "Could not start Slack connection."
+      );
       setBusy(false);
     }
   }
@@ -99,7 +102,7 @@ export function ChannelSelector({
           Drops, 5-second approval cards, voice edits, and Reply Prep Briefs delivered.
         </p>
         <div className="mt-3 inline-flex items-center gap-2 text-xs font-semibold text-[#b8c5ff] bg-[#080a0f] border border-[#344054] rounded-full px-3.5 py-1">
-          Active Copilot: {preferredChannel.toUpperCase()}
+          Active Copilot: {formatChannelName(preferredChannel)}
         </div>
       </div>
 
@@ -150,7 +153,7 @@ export function ChannelSelector({
                   </span>
                 ) : ch.status === "coming_soon" ? (
                   <span className="px-2.5 py-0.5 rounded-full bg-[#f5f4f1] text-[#5c5c66] text-xs font-semibold">
-                    Phase 3
+                    Coming soon
                   </span>
                 ) : null}
               </div>
@@ -176,7 +179,7 @@ export function ChannelSelector({
                 <button
                   type="button"
                   disabled={busy}
-                  aria-label="Generate Sendblue Verify Code"
+                  aria-label="Get iMessage verification code"
                   onClick={handleSendblueVerify}
                   className="imessage-blue rounded-xl px-3.5 py-2 text-xs font-semibold text-white hover:brightness-105 transition cursor-pointer"
                 >

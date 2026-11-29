@@ -1,3 +1,23 @@
+x-worker-base: &worker_base
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-outreach}:${POSTGRES_PASSWORD:-outreach_dev_password}@postgres:5432/${POSTGRES_DB:-outreach}
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  profiles: ["app"]
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -40,7 +60,8 @@ services:
     restart: "no"
     command: ["alembic", "upgrade", "head"]
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-outreach}:${POSTGRES_PASSWORD:-outreach_dev_password}@postgres:5432/${POSTGRES_DB:-outreach}
       REDIS_URL: redis://redis:6379/0
@@ -56,7 +77,8 @@ services:
     container_name: outreach_api
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-outreach}:${POSTGRES_PASSWORD:-outreach_dev_password}@postgres:5432/${POSTGRES_DB:-outreach}
       REDIS_URL: redis://redis:6379/0
@@ -77,25 +99,34 @@ services:
     profiles: ["app"]
 
   worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: outreach_worker
-    restart: unless-stopped
+    <<: *worker_base
+    container_name: outreach_worker_debounce
     command: ["python", "-m", "app.workers", "--mode", "debounce"]
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-outreach}:${POSTGRES_PASSWORD:-outreach_dev_password}@postgres:5432/${POSTGRES_DB:-outreach}
-      REDIS_URL: redis://redis:6379/0
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
-    profiles: ["app"]
+
+  worker-send-queue:
+    <<: *worker_base
+    container_name: outreach_worker_send_queue
+    command: ["python", "-m", "app.workers", "--mode", "send-queue"]
+
+  worker-morning-drop:
+    <<: *worker_base
+    container_name: outreach_worker_morning_drop
+    command: ["python", "-m", "app.workers", "--mode", "morning-drop"]
+
+  worker-followup:
+    <<: *worker_base
+    container_name: outreach_worker_followup
+    command: ["python", "-m", "app.workers", "--mode", "followup"]
+
+  worker-inbox-watcher:
+    <<: *worker_base
+    container_name: outreach_worker_inbox_watcher
+    command: ["python", "-m", "app.workers", "--mode", "inbox-watcher"]
+
+  worker-recrawl:
+    <<: *worker_base
+    container_name: outreach_worker_recrawl
+    command: ["python", "-m", "app.workers", "--mode", "recrawl"]
 
   frontend:
     build:

@@ -12,6 +12,7 @@ import {
   Upload,
 } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
+import { formatGmailScope } from "@/lib/labels";
 import type { DashboardOverview, ProofCard, WorkspaceMode } from "@/lib/types";
 
 interface OnboardingViewProps {
@@ -115,7 +116,9 @@ export function OnboardingView({
       const { authorize_url } = await apiClient.getGmailAuthorizeUrl(token, includeCalendar);
       window.location.assign(authorize_url);
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : "Could not start Gmail OAuth.");
+      setErrorMessage(
+        err instanceof ApiError ? err.message : "Could not connect Gmail. Please try again."
+      );
       setBusy(false);
     }
   }
@@ -125,10 +128,10 @@ export function OnboardingView({
     setBusy(true);
     try {
       await apiClient.revokeGmail(token);
-      setStatusMessage("Gmail OAuth token revoked.");
+      setStatusMessage("Gmail disconnected.");
       await onRefresh();
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : "Could not revoke Gmail access.");
+      setErrorMessage(err instanceof ApiError ? err.message : "Could not disconnect Gmail.");
     } finally {
       setBusy(false);
     }
@@ -142,10 +145,12 @@ export function OnboardingView({
     try {
       const res = await apiClient.ingestLink(token, linkUrl.trim(), linkLabel);
       setLinkUrl("");
-      setStatusMessage(`Link saved (${res.status}): ${res.normalized_url}`);
+      setStatusMessage(`Saved proof link: ${res.normalized_url}`);
       await onRefresh();
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : "Failed to ingest link.");
+      setErrorMessage(
+        err instanceof ApiError ? err.message : "Could not read that link. Please check the URL."
+      );
     } finally {
       setBusy(false);
     }
@@ -160,7 +165,7 @@ export function OnboardingView({
     try {
       const res = await apiClient.uploadResume(token, file);
       setStatusMessage(
-        `Uploaded ${res.resume?.filename ?? file.name} (${res.extracted_chars} chars extracted).`
+        `Uploaded ${res.resume?.filename ?? file.name} and indexed your highlights.`
       );
       await onRefresh();
     } catch (err) {
@@ -252,11 +257,11 @@ export function OnboardingView({
             <div>
               <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
                 <Mail className="w-5 h-5 text-[#3064f2]" />
-                Gmail OAuth Connection
+                Gmail Connection
               </h2>
               <p className="text-sm text-[#5c5c66] mt-1">
                 Sends directly from your real Gmail with automatic warm-up limits and encrypted
-                credentials.
+                access.
               </p>
             </div>
             <span
@@ -271,20 +276,30 @@ export function OnboardingView({
           </div>
 
           {overview.gmail.connected ? (
-            <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-sm space-y-2">
+            <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-sm space-y-2.5">
               <div className="font-semibold text-[#0b0b0c]">
                 Account: {overview.gmail.account_email}
               </div>
-              <div className="text-xs text-[#5c5c66] font-mono">
-                Scopes: {overview.gmail.scopes.join(", ") || "gmail.send, gmail.readonly"}
+              <div className="flex flex-wrap gap-1.5">
+                {(overview.gmail.scopes.length > 0
+                  ? overview.gmail.scopes.map(formatGmailScope)
+                  : ["Send emails", "Read replies"]
+                ).map((perm) => (
+                  <span
+                    key={perm}
+                    className="px-2.5 py-0.5 rounded-full bg-white border border-[#ececec] text-[11px] font-medium text-[#5c5c66]"
+                  >
+                    {perm}
+                  </span>
+                ))}
               </div>
               <button
                 type="button"
                 onClick={handleRevokeGmail}
                 disabled={busy}
-                className="mt-2 px-3 py-1.5 rounded-xl border border-[#b3261e]/25 bg-white text-xs font-semibold text-[#b3261e] hover:bg-[#fdecea] transition cursor-pointer"
+                className="mt-1 px-3 py-1.5 rounded-xl border border-[#b3261e]/25 bg-white text-xs font-semibold text-[#b3261e] hover:bg-[#fdecea] transition cursor-pointer"
               >
-                Disconnect &amp; Revoke Token
+                Disconnect Gmail
               </button>
             </div>
           ) : (
@@ -358,7 +373,7 @@ export function OnboardingView({
                 htmlFor="ob-daily-cap"
                 className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
               >
-                Daily Cap
+                Daily Send Limit
               </label>
               <input
                 id="ob-daily-cap"

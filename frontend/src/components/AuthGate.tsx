@@ -71,7 +71,7 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
         <form onSubmit={handleRequestCode} className="space-y-3">
           {variant === "hero" ? (
             <div className="space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-2xl sm:rounded-full border border-[#dcdad4] bg-[#fafaf8] p-1.5 focus-within:border-[#3064f2] focus-within:bg-white transition">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-2xl sm:rounded-full border border-[#dcdad4] bg-[#fafaf8] p-1.5 focus-within:border-[#3064f2] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#3064f2]/10 transition">
                 <label htmlFor="auth-email" className="sr-only">
                   Work or Personal Email
                 </label>

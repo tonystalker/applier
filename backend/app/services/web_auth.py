@@ -23,7 +23,7 @@ from app.core.logging import bind_request_context, get_logger
 from app.core.security import RequestContext
 
 logger = get_logger(__name__)
-_EMAIL_RE = re.compile(r"^[^@\s<>()]+@[^@\s<>()]+\.[^@\s<>()]+$")
+_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 
 class SessionTokenClaims(BaseModel):

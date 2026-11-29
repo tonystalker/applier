@@ -200,20 +200,14 @@ export function LandingPage({
       {/* Editorial Sticky Navbar */}
       <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-xl border-b border-[#ececec]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <a href="#hero" className="flex items-center gap-2.5 group">
-              <span className="h-8 w-8 rounded-xl bg-[#080a0f] text-white inline-flex items-center justify-center shadow-xs group-hover:scale-[1.03] transition-transform">
-                <ShieldCheck className="w-4 h-4 text-[#b8c5ff]" />
-              </span>
-              <span className="font-semibold tracking-tight text-sm sm:text-base text-[#0b0b0c]">
-                Outreach Copilot
-              </span>
-            </a>
-            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-medium text-[#5c5c66]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#137333]" />
-              Approval required
+          <a href="#hero" className="flex items-center gap-2.5 group shrink-0">
+            <span className="h-8 w-8 rounded-xl bg-[#080a0f] text-white inline-flex items-center justify-center shadow-xs group-hover:scale-[1.03] transition-transform">
+              <ShieldCheck className="w-4 h-4 text-[#b8c5ff]" />
             </span>
-          </div>
+            <span className="font-semibold tracking-tight text-sm sm:text-base text-[#0b0b0c]">
+              Outreach Copilot
+            </span>
+          </a>
 
           <nav className="hidden lg:flex items-center gap-7 text-xs font-medium text-[#5c5c66]">
             <a href="#problem-solution" className="hover:text-[#0b0b0c] transition">
@@ -263,9 +257,9 @@ export function LandingPage({
       >
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#e6f4ea] border border-[#137333]/15 text-[#137333] text-xs font-semibold shadow-2xs">
-              <span className="h-2 w-2 rounded-full bg-[#137333] animate-pulse" />
-              Morning Drops live • 14-day founder spam protection active
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#e6f4ea] border border-[#137333]/15 text-[#137333] text-[11px] sm:text-xs font-semibold shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-[#137333] animate-pulse shrink-0" />
+              <span>Morning Drops live • Zero blind sends</span>
             </div>
 
             {/* Dual-Mode Preview Switcher */}
@@ -339,7 +333,7 @@ export function LandingPage({
           {/* Metrics Proof Strip */}
           <div className="mt-12 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
                 {previewMode === "JOB_HUNT" ? "34.8%" : "31.4%"}
               </div>
               <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
@@ -349,7 +343,7 @@ export function LandingPage({
               </div>
             </div>
             <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
                 4–12 min
               </div>
               <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
@@ -357,7 +351,7 @@ export function LandingPage({
               </div>
             </div>
             <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
                 3 max
               </div>
               <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
@@ -365,7 +359,7 @@ export function LandingPage({
               </div>
             </div>
             <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-[#137333] tabular-nums">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#137333] tabular-nums">
                 0 blind sends
               </div>
               <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
@@ -1008,24 +1002,24 @@ export function LandingPage({
           </div>
 
           <div className="mt-10 overflow-x-auto rounded-2xl">
-            <table className="w-full min-w-[680px] border-collapse text-sm">
+            <table className="w-full min-w-[680px] border-separate border-spacing-0 text-sm">
               <thead>
-                <tr className="border-b border-white/10 text-left">
-                  <th className="py-4 pr-4 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <tr className="text-left">
+                  <th className="py-4 pr-4 border-b border-white/10 text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Capability
                   </th>
-                  <th className="py-4 px-4 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  <th className="py-4 px-4 border-b border-white/10 text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Manual Cold Email
                   </th>
-                  <th className="py-4 px-4 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  <th className="py-4 px-4 border-b border-white/10 text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Generic AI Sequencers
                   </th>
-                  <th className="py-4 pl-4 pr-4 text-xs font-semibold uppercase tracking-wider text-[#f5c46b] bg-[#192232] rounded-t-2xl border-t border-x border-[#344054]">
+                  <th className="py-4 pl-4 pr-4 text-xs font-semibold uppercase tracking-wider text-[#f5c46b] bg-[#192232] rounded-t-2xl border-t border-x border-b border-b-white/10 border-[#344054]">
                     Outreach Copilot
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/10">
+              <tbody>
                 {[
                   [
                     "Sending identity",
@@ -1057,23 +1051,27 @@ export function LandingPage({
                     "Dumb follow-ups keep firing",
                     "Smart reply detection + 60s Prep Brief",
                   ],
-                ].map(([cap, manual, blaster, copilot], idx, arr) => (
-                  <tr key={cap}>
-                    <td className="py-4 pr-4 font-medium text-slate-200">{cap}</td>
-                    <td className="py-4 px-4 text-slate-400">{manual}</td>
-                    <td className="py-4 px-4 text-slate-400">{blaster}</td>
-                    <td
-                      className={`py-4 px-4 font-medium text-white bg-[#192232] border-x border-[#344054] ${
-                        idx === arr.length - 1 ? "rounded-b-2xl border-b" : ""
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Check className="w-4 h-4 text-[#b8c5ff] shrink-0" />
-                        <span>{copilot}</span>
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                ].map(([cap, manual, blaster, copilot], idx, arr) => {
+                  const isLast = idx === arr.length - 1;
+                  const rowBorder = isLast ? "" : "border-b border-white/10";
+                  return (
+                    <tr key={cap}>
+                      <td className={`py-4 pr-4 font-medium text-slate-200 ${rowBorder}`}>{cap}</td>
+                      <td className={`py-4 px-4 text-slate-400 ${rowBorder}`}>{manual}</td>
+                      <td className={`py-4 px-4 text-slate-400 ${rowBorder}`}>{blaster}</td>
+                      <td
+                        className={`py-4 px-4 font-medium text-white bg-[#192232] border-x border-[#344054] ${
+                          isLast ? "rounded-b-2xl border-b" : "border-b border-b-white/10"
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Check className="w-4 h-4 text-[#b8c5ff] shrink-0" />
+                          <span>{copilot}</span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1172,10 +1170,10 @@ export function LandingPage({
             {/* FREE */}
             <div className="card-lift rounded-[22px] bg-[#f5f4f1] border border-[#ececec] p-6 flex flex-col justify-between">
               <div>
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-[#0b0b0c]">Free</div>
-                  <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-white border border-[#ececec] text-[10px] font-semibold uppercase tracking-wider text-[#5c5c66]">
-                    Run it yourself
+                  <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-white border border-[#ececec] text-[11px] font-semibold text-[#5c5c66]">
+                    Starter
                   </span>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
@@ -1208,10 +1206,10 @@ export function LandingPage({
             {/* WEEKLY_SPRINT */}
             <div className="card-lift rounded-[22px] bg-white border border-[#ececec] p-6 shadow-2xs flex flex-col justify-between">
               <div>
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-[#0b0b0c]">Weekly Sprint</div>
-                  <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-[#f5f4f1] text-[10px] font-semibold uppercase tracking-wider text-[#5c5c66]">
-                    Run it yourself
+                  <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-semibold text-[#5c5c66]">
+                    Self-Serve
                   </span>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
@@ -1228,7 +1226,7 @@ export function LandingPage({
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
-                    <span>3 / 4 / 5-day follow-ups &amp; voice note edits</span>
+                    <span>Automated follow-ups &amp; voice note edits</span>
                   </li>
                 </ul>
               </div>
@@ -1242,11 +1240,11 @@ export function LandingPage({
             </div>
 
             {/* JOB_PRO (Featured Obsidian Cobalt) */}
-            <div className="card-lift obsidian-card-elevated p-6 flex flex-col justify-between text-white border-[#5b7cff]/50 shadow-xl">
+            <div className="card-lift obsidian-card-elevated p-6 flex flex-col justify-between text-white border-[#5b7cff]/60 ring-1 ring-[#5b7cff]/30 shadow-xl">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Job Seeker Pro</div>
-                  <span className="px-2 py-0.5 rounded-full bg-[#f5c46b]/15 text-[#f5c46b] border border-[#f5c46b]/30 text-[11px] font-semibold">
+                  <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-[#f5c46b]/15 text-[#f5c46b] border border-[#f5c46b]/30 text-[11px] font-semibold">
                     Most Popular
                   </span>
                 </div>
@@ -1377,6 +1375,10 @@ export function LandingPage({
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] text-slate-500">
+          <span>Outreach Copilot — Human-approved outreach from your own Gmail</span>
+          <span>Private workspaces • Minimal permissions • 1-click disconnect</span>
         </div>
       </footer>
     </div>

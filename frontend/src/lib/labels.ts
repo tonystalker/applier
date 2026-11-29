@@ -1,0 +1,49 @@
+import type { ChannelType, PlanTier } from "./types";
+
+const PLAN_LABELS: Record<PlanTier, string> = {
+  FREE: "Free",
+  WEEKLY_SPRINT: "Weekly Sprint",
+  JOB_PRO: "Job Seeker Pro",
+  GROWTH: "Growth",
+};
+
+const CHANNEL_LABELS: Record<ChannelType, string> = {
+  sendblue: "iMessage / RCS",
+  slack: "Slack",
+  telegram: "Telegram",
+  whatsapp: "WhatsApp",
+  web: "Web Console",
+};
+
+const SCOPE_LABELS: Record<string, string> = {
+  "https://www.googleapis.com/auth/gmail.send": "Send emails",
+  "https://www.googleapis.com/auth/gmail.readonly": "Read replies",
+  "https://www.googleapis.com/auth/calendar.readonly": "Calendar availability",
+  "gmail.send": "Send emails",
+  "gmail.readonly": "Read replies",
+  "calendar.readonly": "Calendar availability",
+};
+
+export function formatPlanName(tier: PlanTier): string {
+  return PLAN_LABELS[tier] ?? tier;
+}
+
+export function formatChannelName(channel: ChannelType): string {
+  return CHANNEL_LABELS[channel] ?? channel;
+}
+
+export function formatGmailScope(scope: string): string {
+  if (SCOPE_LABELS[scope]) {
+    return SCOPE_LABELS[scope];
+  }
+  const tail = scope.split("/").pop() ?? scope;
+  return tail.replace(/[._]+/g, " ");
+}
+
+export function formatPlaybookTitle(slug: string): string {
+  return slug
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}

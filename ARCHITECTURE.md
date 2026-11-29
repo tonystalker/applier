@@ -69,7 +69,7 @@ applier/
 │   ├── src/app/                                # layout.tsx, globals.css, page.tsx
 │   ├── src/components/                         # LandingPage, AuthGate, OnboardingView, PlaybookEditor,
 │   │                                           # LedgerAnalytics, ChannelSelector, BillingPanel, TrustDashboard
-│   ├── src/lib/                                # api.ts, types.ts
+│   ├── src/lib/                                # api.ts, types.ts, labels.ts
 │   └── tests/                                  # TrustDashboard.test.tsx (Vitest + RTL)
 └── tests/
     ├── conftest.py

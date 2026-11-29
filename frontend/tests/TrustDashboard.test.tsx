@@ -190,9 +190,9 @@ describe("TrustDashboard", () => {
         },
         {
           channel: "sendblue",
-          label: "iMessage / RCS (Sendblue)",
+          label: "iMessage / RCS",
           region_note: "US Native Texting",
-          cost_note: "Inbound-first Verify",
+          cost_note: "6-digit text verification",
           status: "ready",
           connected: false,
           is_preferred: false,
@@ -307,8 +307,12 @@ describe("TrustDashboard", () => {
     await waitFor(() => screen.getByRole("button", { name: /Verify & Enter Workspace/i }));
     fireEvent.click(screen.getByRole("button", { name: /Verify & Enter Workspace/i }));
 
-    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+    await waitFor(() => screen.getByText(/Gmail Connection/i));
     expect(screen.getByText(/Built Bitcask Go KV/i)).toBeInTheDocument();
+    expect(screen.getByText("Job Seeker Pro")).toBeInTheDocument();
+    expect(screen.getByText("Send emails")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/\b(JOB_PRO|OAuth|SENDBLUE)\b/);
+    expect(document.body.textContent).not.toContain("googleapis.com/auth");
 
     // Switch workspace mode
     fireEvent.click(screen.getByRole("button", { name: /Product Marketing/i }));
@@ -328,12 +332,11 @@ describe("TrustDashboard", () => {
     expect(screen.getByText("Acme AI")).toBeInTheDocument();
     expect(screen.getAllByText("100%").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Playbook A/B Reply Analytics")).toBeInTheDocument();
-    expect(screen.getByText("Founder Technical Pitch")).toBeInTheDocument();
-    expect(screen.getAllByText("founder_technical_pitch").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("Founder Technical Pitch").length).toBeGreaterThanOrEqual(2);
 
-    // Daily Copilot Channel -> Sendblue Verify code
+    // Daily Copilot Channel -> iMessage verification code
     fireEvent.click(screen.getByRole("button", { name: "Daily Copilot Channel" }));
-    fireEvent.click(screen.getByRole("button", { name: /Generate Sendblue Verify Code/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Get iMessage verification code/i }));
     await waitFor(() => expect(screen.getByText("K9M4P2")).toBeInTheDocument());
 
     // Plan & Billing tab -> checkout
@@ -383,7 +386,7 @@ describe("TrustDashboard", () => {
     });
 
     render(<TrustDashboard />);
-    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+    await waitFor(() => screen.getByText(/Gmail Connection/i));
 
     // Delete custom playbook
     fireEvent.click(screen.getByRole("button", { name: "Playbooks" }));
@@ -454,7 +457,7 @@ describe("TrustDashboard", () => {
 
     // Clicking Retry Workspace recovers once backend is healthy
     fireEvent.click(screen.getByRole("button", { name: /Retry Workspace/i }));
-    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+    await waitFor(() => screen.getByText(/Gmail Connection/i));
 
     // 401 on ledger filter clears token and returns to landing page with expired message
     fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
@@ -486,9 +489,9 @@ describe("TrustDashboard", () => {
     });
 
     render(<TrustDashboard />);
-    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+    await waitFor(() => screen.getByText(/Gmail Connection/i));
 
-    fireEvent.change(screen.getByLabelText(/Daily Cap/i), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText(/Daily Send Limit/i), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: /Save Targeting & Sign-Off/i }));
     await waitFor(() =>
       expect(apiClient.updateWorkspace).toHaveBeenCalledWith("tok_zero", {
@@ -499,7 +502,7 @@ describe("TrustDashboard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Playbooks" }));
     fireEvent.click(screen.getByRole("button", { name: /New Playbook/i }));
-    fireEvent.change(screen.getByLabelText(/Slug/i), { target: { value: "Custom Pitch!" } });
+    fireEvent.change(screen.getByLabelText(/Template ID/i), { target: { value: "Custom Pitch!" } });
     const maxWordsEl = screen.getByLabelText(/Max Words/i) as HTMLInputElement;
     fireEvent.change(maxWordsEl, { target: { value: "" } });
     expect(maxWordsEl.value).toBe("");

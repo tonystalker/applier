@@ -173,6 +173,9 @@ async def google_oauth_callback(
     settings: Settings = Depends(_get_app_settings),
 ) -> Response:
     """Complete Google OAuth2 callback and persist Fernet-encrypted Gmail tokens per user."""
+    accept = request.headers.get("accept", "").lower()
+    is_browser = "text/html" in accept and "application/json" not in accept
+
     consumed = await state_store.consume_state(state)
     if consumed is None:
         raise HTTPException(
@@ -181,6 +184,9 @@ async def google_oauth_callback(
         )
 
     if error or not code:
+        if is_browser:
+            target = f"{settings.frontend_url.rstrip('/')}/?gmail=cancelled"
+            return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Google OAuth authorization failed: {error or 'missing_code'}.",

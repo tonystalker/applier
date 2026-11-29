@@ -96,6 +96,8 @@ async def test_magic_link_email_validation_and_resend_delivery(test_settings: Se
         ) as api:
             bad = await api.post("/api/v1/auth/magic-link", json={"email": "user@nodot"})
             assert bad.status_code == 400
+            bad_dots = await api.post("/api/v1/auth/magic-link", json={"email": "user@bad..com"})
+            assert bad_dots.status_code == 400
 
             ok = await api.post("/api/v1/auth/magic-link", json={"email": "founder@acme.ai"})
             assert ok.status_code == 200
@@ -104,6 +106,20 @@ async def test_magic_link_email_validation_and_resend_delivery(test_settings: Se
     assert len(sent_emails) == 1
     assert sent_emails[0]["to"] == ["founder@acme.ai"]
     assert "sign-in code:" in sent_emails[0]["subject"]
+
+    # When Resend is configured and fails upstream, return 502 instead of false 200
+    def _resend_fail(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"message": "upstream outage"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_resend_fail)) as fail_http:
+        app.state.http_client = fail_http
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="https://api.example.com"
+        ) as api:
+            failed = await api.post("/api/v1/auth/magic-link", json={"email": "founder2@acme.ai"})
+            assert failed.status_code == 502
+
     del test_settings
 
 
@@ -217,6 +233,29 @@ async def test_oauth_callbacks_redirect_browsers_and_resume_upload_sanitizes_fil
             )
             assert s_cb.status_code == 302
             assert s_cb.headers["location"] == "https://app.outreach.example/?slack=installed"
+
+            # Browser OAuth cancellation redirects cleanly instead of raw JSON 400
+            g_cancel_state = await app.state.google_oauth_state_store.create_state(
+                user_id=str(user.id), workspace_id=str(workspace.id)
+            )
+            g_cancel = await api.get(
+                "/api/v1/oauth/google/callback",
+                params={"state": g_cancel_state, "error": "access_denied"},
+                headers={"Accept": "text/html,application/xhtml+xml"},
+            )
+            assert g_cancel.status_code == 302
+            assert g_cancel.headers["location"] == "https://app.outreach.example/?gmail=cancelled"
+
+            s_cancel_state = await app.state.identity_store.create_oauth_state(
+                tenant_id=str(user.id), workspace_id=str(workspace.id)
+            )
+            s_cancel = await api.get(
+                "/api/v1/oauth/slack/callback",
+                params={"state": s_cancel_state, "error": "access_denied"},
+                headers={"Accept": "text/html,application/xhtml+xml"},
+            )
+            assert s_cancel.status_code == 302
+            assert s_cancel.headers["location"] == "https://app.outreach.example/?slack=cancelled"
 
             ml = await api.post("/api/v1/auth/magic-link", json={"email": "alice@example.com"})
             verify = await api.post(
