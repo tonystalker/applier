@@ -514,4 +514,29 @@ describe("TrustDashboard", () => {
       )
     );
   });
+
+  it("avoids internal tech stack jargon and literal backticks on the landing page and handles billing return notice", async () => {
+    const { unmount } = render(<TrustDashboard />);
+
+    const html = document.body.textContent ?? "";
+    expect(html).not.toMatch(
+      /\b(LangGraph|MultiFernet|Fernet|Redis|Groq|Firecrawl|Jina|Exa|CASA Tier 2|RFC 2822|Trust Front-Door)\b/
+    );
+    expect(html).not.toContain("`.ogg`");
+    expect(screen.getByLabelText(/Work or Personal Email/i)).toHaveAttribute(
+      "placeholder",
+      "you@company.com"
+    );
+
+    unmount();
+    window.history.replaceState({}, "", "/?billing=success");
+    window.localStorage.setItem("outreach_copilot_token", "tok_return");
+    render(<TrustDashboard />);
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Subscription updated! Your new plan limits are now active\./i)
+      ).toBeInTheDocument()
+    );
+    expect(window.location.search).toBe("");
+  });
 });

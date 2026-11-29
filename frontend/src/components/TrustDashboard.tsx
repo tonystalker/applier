@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { LogOut, ShieldCheck, Sparkles } from "lucide-react";
+import { CheckCircle2, LogOut, ShieldCheck, Sparkles, X } from "lucide-react";
 import { ApiError, apiClient } from "@/lib/api";
 import type {
   BillingSummaryResponse,
@@ -42,6 +42,7 @@ export function TrustDashboard() {
   } | null>(null);
   const [billing, setBilling] = useState<BillingSummaryResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
   const loadAll = useCallback(async (authToken: string) => {
     setLoadError(null);
@@ -70,6 +71,25 @@ export function TrustDashboard() {
           err instanceof ApiError ? err.message : "API temporarily unreachable. Please retry."
         );
       }
+    }
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const billingParam = params.get("billing");
+    const gmailParam = params.get("gmail");
+    const slackParam = params.get("slack");
+    if (billingParam === "success") {
+      setBannerNotice("Subscription updated! Your new plan limits are now active.");
+    } else if (billingParam === "cancelled") {
+      setBannerNotice("Checkout was cancelled. Your current plan remains unchanged.");
+    } else if (gmailParam === "connected") {
+      setBannerNotice("Gmail connected safely. Warm-up guardrails are active.");
+    } else if (slackParam === "installed") {
+      setBannerNotice("Slack Copilot connected to your workspace.");
+    }
+    if (billingParam || gmailParam || slackParam) {
+      window.history.replaceState({}, "", window.location.pathname);
     }
   }, []);
 
@@ -225,7 +245,7 @@ export function TrustDashboard() {
             </span>
             <div>
               <div className="text-xs font-mono uppercase tracking-wider text-[#b8c5ff]">
-                Trust Front-Door • Active Guardrails
+                Workspace Status • Guardrails Active
               </div>
               <div className="text-sm font-medium text-white">
                 {overview.gmail.connected
@@ -255,6 +275,23 @@ export function TrustDashboard() {
             </div>
           </div>
         </section>
+
+        {bannerNotice && (
+          <div className="rounded-2xl bg-[#e6f4ea] border border-[#137333]/20 px-4 py-3 text-sm font-medium text-[#137333] flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              {bannerNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setBannerNotice(null)}
+              aria-label="Dismiss notification"
+              className="p-1 rounded-lg hover:bg-[#137333]/10 transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {loadError && (
           <div

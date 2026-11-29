@@ -6,19 +6,24 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 import uuid
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 from fastapi import HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
 
 from app.core.config import Settings, resolve_request_settings
-from app.core.logging import bind_request_context
+from app.core.logging import bind_request_context, get_logger
 from app.core.security import RequestContext
+
+logger = get_logger(__name__)
+_EMAIL_RE = re.compile(r"^[^@\s<>()]+@[^@\s<>()]+\.[^@\s<>()]+$")
 
 
 class SessionTokenClaims(BaseModel):
@@ -87,7 +92,7 @@ class WebSessionService:
     async def create_magic_code(self, *, email: str, full_name: str | None = None) -> str:
         """Issue a single-use 6-digit login code / magic token bound to email."""
         normalized_email = email.strip().lower()
-        if "@" not in normalized_email or len(normalized_email) < 5:
+        if not _EMAIL_RE.match(normalized_email) or len(normalized_email) > 320:
             raise WebAuthError("Valid email address is required.")
         code = f"{secrets.randbelow(900000) + 100000}"
         payload = json.dumps({"email": normalized_email, "full_name": full_name})
@@ -268,3 +273,64 @@ async def get_authenticated_context(
         user_id=claims.user_id,
         workspace_id=claims.workspace_id,
     )
+
+
+async def send_magic_code_email(
+    *,
+    email: str,
+    code: str,
+    settings: Settings,
+    http_client: httpx.AsyncClient | None = None,
+) -> bool:
+    """Deliver a 6-digit sign-in code via Resend API when configured in staging/production."""
+    api_key = (
+        settings.resend_api_key.get_secret_value().strip()
+        if settings.resend_api_key is not None
+        else ""
+    )
+    if not api_key:
+        if settings.app_env in {"staging", "production"}:
+            logger.warning(
+                "magic_link_email_provider_unconfigured",
+                app_env=settings.app_env,
+                recipient=email.strip().lower(),
+            )
+        return False
+
+    ttl_minutes = max(1, settings.magic_link_ttl_seconds // 60)
+    payload = {
+        "from": settings.auth_email_from,
+        "to": [email.strip().lower()],
+        "subject": f"Your Outreach Copilot sign-in code: {code}",
+        "text": (
+            f"Use this single-use code to sign in to Outreach Copilot:\n\n"
+            f"{code}\n\n"
+            f"This code expires in {ttl_minutes} minutes. "
+            "If you did not request this code, you can safely ignore this email."
+        ),
+    }
+    base_url = settings.resend_base_url.rstrip("/")
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=10.0)
+    try:
+        resp = await client.post(
+            f"{base_url}/emails",
+            json=payload,
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if resp.status_code >= 400:
+            logger.error(
+                "magic_link_email_delivery_failed",
+                status_code=resp.status_code,
+            )
+            return False
+        return True
+    except httpx.HTTPError as exc:
+        logger.error(
+            "magic_link_email_transport_error",
+            error_type=type(exc).__name__,
+        )
+        return False
+    finally:
+        if owns_client:
+            await client.aclose()

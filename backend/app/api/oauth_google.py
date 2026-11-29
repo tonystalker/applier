@@ -162,6 +162,7 @@ async def google_oauth_authorize(
 
 @router.get("/api/v1/oauth/google/callback")
 async def google_oauth_callback(
+    request: Request,
     state: str = Query(min_length=1),
     code: str | None = Query(default=None, min_length=1),
     error: str | None = Query(default=None),
@@ -169,7 +170,8 @@ async def google_oauth_callback(
     state_store: GoogleOAuthStateStore = Depends(get_google_oauth_state_store),
     session_provider: AsyncSessionProvider = Depends(get_session_provider),
     cipher: TokenCipher = Depends(get_token_cipher),
-) -> dict[str, Any]:
+    settings: Settings = Depends(_get_app_settings),
+) -> Response:
     """Complete Google OAuth2 callback and persist Fernet-encrypted Gmail tokens per user."""
     consumed = await state_store.consume_state(state)
     if consumed is None:
@@ -230,14 +232,20 @@ async def google_oauth_callback(
         account_email=tokens.account_email,
         scope_count=len(tokens.scopes),
     )
-    return {
-        "status": "connected",
-        "provider": OAuthProvider.GOOGLE_GMAIL.value,
-        "user_id": user_id_str,
-        "workspace_id": workspace_id_str,
-        "account_email": tokens.account_email,
-        "scopes": tokens.scopes,
-    }
+    accept = request.headers.get("accept", "").lower()
+    if "text/html" in accept and "application/json" not in accept:
+        target = f"{settings.frontend_url.rstrip('/')}/?gmail=connected"
+        return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+    return JSONResponse(
+        content={
+            "status": "connected",
+            "provider": OAuthProvider.GOOGLE_GMAIL.value,
+            "user_id": user_id_str,
+            "workspace_id": workspace_id_str,
+            "account_email": tokens.account_email,
+            "scopes": tokens.scopes,
+        }
+    )
 
 
 @router.post("/api/v1/oauth/google/revoke")

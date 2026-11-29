@@ -95,8 +95,8 @@ export function ChannelSelector({
           Pick Your Daily Copilot Channel
         </h2>
         <p className="text-sm text-[#5c5c66] mt-1">
-          The exact same LangGraph outreach brain runs across every transport. Choose where you
-          want Morning Drops, 5-second approval cards, voice edits, and Reply Prep Briefs delivered.
+          Your copilot works identically across every messaging app. Choose where you want Morning
+          Drops, 5-second approval cards, voice edits, and Reply Prep Briefs delivered.
         </p>
         <div className="mt-3 inline-flex items-center gap-2 text-xs font-semibold text-[#b8c5ff] bg-[#080a0f] border border-[#344054] rounded-full px-3.5 py-1">
           Active Copilot: {preferredChannel.toUpperCase()}
@@ -176,10 +176,11 @@ export function ChannelSelector({
                 <button
                   type="button"
                   disabled={busy}
+                  aria-label="Generate Sendblue Verify Code"
                   onClick={handleSendblueVerify}
                   className="imessage-blue rounded-xl px-3.5 py-2 text-xs font-semibold text-white hover:brightness-105 transition cursor-pointer"
                 >
-                  Generate Sendblue Verify Code
+                  Get Text Verification Code
                 </button>
               )}
               {ch.channel === "telegram" && (
@@ -211,7 +212,7 @@ export function ChannelSelector({
         <div className="obsidian-card-elevated text-white p-6 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-sm font-semibold text-white">
-              Inbound-First Sendblue Verify (iMessage / RCS)
+              Link iMessage / RCS
             </div>
             <span className="imessage-blue px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-white">
               iMessage Ready

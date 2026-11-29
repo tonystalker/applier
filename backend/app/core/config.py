@@ -185,6 +185,9 @@ class Settings(BaseSettings):
 
     # --- Web App Trust Front-Door & Production Hardening (Part 10) ---
     frontend_url: str = "http://localhost:3000"
+    resend_api_key: SecretStr | None = None
+    resend_base_url: str = "https://api.resend.com"
+    auth_email_from: str = "Outreach Copilot <no-reply@outreachcopilot.app>"
     session_ttl_seconds: int = Field(default=604800, ge=300, le=2592000)
     session_cookie_name: str = "outreach_session"
     magic_link_ttl_seconds: int = Field(default=900, ge=60, le=3600)
@@ -240,6 +243,11 @@ class Settings(BaseSettings):
             if not raw_oauth_keys:
                 raise ValueError(
                     "OAUTH_ENCRYPTION_KEY must be explicitly configured in staging/production."
+                )
+            if "*" in self.allowed_origins:
+                raise ValueError(
+                    "ALLOWED_ORIGINS cannot contain wildcard '*' when credentials are enabled "
+                    "in staging/production."
                 )
 
         if self.send_jitter_max_seconds < self.send_jitter_min_seconds:

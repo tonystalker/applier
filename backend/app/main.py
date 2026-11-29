@@ -430,6 +430,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
 
+    if (
+        settings.app_env in {"staging", "production"}
+        and "outreach_dev_password" in settings.database_url
+    ):
+        logger.warning("insecure_default_database_password", app_env=settings.app_env)
+
     engine = create_async_engine(
         settings.database_url,
         pool_size=settings.db_pool_size,
@@ -529,11 +535,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Application factory creating a configured FastAPI instance."""
     resolved_settings = settings or get_settings()
+    expose_docs = not (resolved_settings.app_env == "production" and not resolved_settings.debug)
 
     application = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
         debug=resolved_settings.debug,
+        docs_url="/docs" if expose_docs else None,
+        redoc_url="/redoc" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
@@ -546,9 +556,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=resolved_settings.allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
+
+    @application.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        request_id = (
+            getattr(request.state, "request_id", None)
+            or request.headers.get("X-Request-ID")
+            or uuid.uuid4().hex
+        )
+        logger.exception(
+            "unhandled_api_exception",
+            request_id=request_id,
+            path=request.url.path,
+            method=request.method,
+            error_type=type(exc).__name__,
+        )
+        resp = JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error."},
+            headers={"X-Request-ID": request_id},
+        )
+        apply_security_headers(resp, request=request, settings=resolved_settings)
+        return resp
 
     @application.middleware("http")
     async def request_context_middleware(
@@ -556,6 +588,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        request.state.request_id = request_id
         clear_request_context()
         bind_request_context(
             request_id=request_id,

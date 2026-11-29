@@ -21,6 +21,7 @@ from app.services.web_auth import (
     extract_bearer_or_cookie_token,
     get_authenticated_context,
     get_web_session_service,
+    send_magic_code_email,
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -62,6 +63,7 @@ def _get_session_provider(request: Request) -> AsyncSessionProvider:
 @router.post("/magic-link")
 async def request_magic_link(
     body: MagicLinkRequest,
+    request: Request,
     sessions: WebSessionService = Depends(get_web_session_service),
     settings: Settings = Depends(_get_app_settings),
 ) -> dict[str, Any]:
@@ -73,6 +75,14 @@ async def request_magic_link(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+    http_client = getattr(request.app.state, "http_client", None)
+    await send_magic_code_email(
+        email=body.email,
+        code=code,
+        settings=settings,
+        http_client=http_client,
+    )
 
     logger.info("auth_magic_code_issued", email=body.email.strip().lower())
     resp: dict[str, Any] = {

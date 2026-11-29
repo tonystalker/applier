@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Briefcase,
   CheckCircle2,
@@ -30,22 +30,35 @@ export function OnboardingView({
   const [includeCalendar, setIncludeCalendar] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [linkLabel, setLinkLabel] = useState("github");
-  const [targetRolesInput, setTargetRolesInput] = useState(
-    overview.profile.target_roles.join(", ")
-  );
-  const [signOffInput, setSignOffInput] = useState(overview.profile.sign_off ?? "");
-  const [dailyCapInput, setDailyCapInput] = useState(String(overview.workspace.daily_cap));
-  const [timezoneInput, setTimezoneInput] = useState(overview.workspace.timezone);
+  const targetRolesKey = overview.profile.target_roles.join(", ");
+  const signOffVal = overview.profile.sign_off ?? "";
+  const dailyCapStr = String(overview.workspace.daily_cap);
+  const timezoneVal = overview.workspace.timezone;
+
+  const [targetRolesInput, setTargetRolesInput] = useState(targetRolesKey);
+  const [signOffInput, setSignOffInput] = useState(signOffVal);
+  const [dailyCapInput, setDailyCapInput] = useState(dailyCapStr);
+  const [timezoneInput, setTimezoneInput] = useState(timezoneVal);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const lastSyncedRef = useRef({ targetRolesKey, signOffVal, dailyCapStr, timezoneVal });
 
   useEffect(() => {
-    setTargetRolesInput(overview.profile.target_roles.join(", "));
-    setSignOffInput(overview.profile.sign_off ?? "");
-    setDailyCapInput(String(overview.workspace.daily_cap));
-    setTimezoneInput(overview.workspace.timezone);
-  }, [overview]);
+    const prev = lastSyncedRef.current;
+    if (
+      prev.targetRolesKey !== targetRolesKey ||
+      prev.signOffVal !== signOffVal ||
+      prev.dailyCapStr !== dailyCapStr ||
+      prev.timezoneVal !== timezoneVal
+    ) {
+      setTargetRolesInput(targetRolesKey);
+      setSignOffInput(signOffVal);
+      setDailyCapInput(dailyCapStr);
+      setTimezoneInput(timezoneVal);
+      lastSyncedRef.current = { targetRolesKey, signOffVal, dailyCapStr, timezoneVal };
+    }
+  }, [targetRolesKey, signOffVal, dailyCapStr, timezoneVal]);
 
   async function handleModeSwitch(mode: WorkspaceMode) {
     setErrorMessage(null);
@@ -242,8 +255,8 @@ export function OnboardingView({
                 Gmail OAuth Connection
               </h2>
               <p className="text-sm text-[#5c5c66] mt-1">
-                Sends directly from your real Gmail with warm-up limits. Encrypted with rotatable
-                Fernet keys.
+                Sends directly from your real Gmail with automatic warm-up limits and encrypted
+                credentials.
               </p>
             </div>
             <span
@@ -310,9 +323,9 @@ export function OnboardingView({
             </span>
           </div>
           {overview.onboarding.is_complete ? (
-            <div className="flex items-center gap-2 text-sm text-[#137333] bg-[#e6f4ea] border border-[#137333]/15 rounded-2xl p-4 font-medium">
+              <div className="flex items-center gap-2 text-sm text-[#137333] bg-[#e6f4ea] border border-[#137333]/15 rounded-2xl p-4 font-medium">
               <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <span>Profile, proof links, and deterministic sign-off are ready.</span>
+              <span>Profile, proof links, and email sign-off are ready.</span>
             </div>
           ) : (
             <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-sm text-[#0b0b0c] whitespace-pre-line">
@@ -378,7 +391,7 @@ export function OnboardingView({
                 htmlFor="ob-signoff"
                 className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
               >
-                Deterministic Sign-Off (appended in Python)
+                Email Sign-Off
               </label>
               <textarea
                 id="ob-signoff"
@@ -407,7 +420,7 @@ export function OnboardingView({
         <section className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs space-y-4">
           <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
             <LinkIcon className="w-5 h-5 text-[#3064f2]" />
-            Proof Links &amp; Atomic Proof Cards ({proofCards.length})
+            Proof Links &amp; Highlights ({proofCards.length})
           </h2>
           <form onSubmit={handleIngestLink} className="flex flex-col sm:flex-row gap-2">
             <select
@@ -434,14 +447,14 @@ export function OnboardingView({
               disabled={busy}
               className="btn-cobalt rounded-xl px-4 py-2 text-sm font-semibold text-white cursor-pointer"
             >
-              Ingest Link
+              Add Link
             </button>
           </form>
 
           <div className="space-y-2 max-h-64 overflow-y-auto">
             {proofCards.length === 0 ? (
               <p className="text-sm text-[#5c5c66]">
-                No Proof Cards ingested yet. Add your GitHub, portfolio, or product docs URL above.
+                No Proof Cards added yet. Add your GitHub, portfolio, or product docs URL above.
               </p>
             ) : (
               proofCards.map((card) => (
@@ -477,7 +490,8 @@ export function OnboardingView({
             Resume / Product Deck PDF
           </h2>
           <p className="text-sm text-[#5c5c66]">
-            Stored tenant-scoped for proof extraction and optional 1-tap Gmail PDF attachment.
+            Stored privately in your workspace to surface highlights and optionally attach to your
+            emails.
           </p>
           <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#dcdad4] bg-[#fafaf8] p-6 cursor-pointer hover:border-[#3064f2] hover:bg-[#3064f2]/[0.03] transition">
             <Upload className="w-6 h-6 text-[#5c5c66] mb-2" />

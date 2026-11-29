@@ -32,8 +32,8 @@ applier/
 ├── ARCHITECTURE.md                             # Maintained system overview & onboarding guide
 ├── CONTRIBUTING.md                             # 15-minute contributor & security onboarding guide
 ├── alembic.ini                                 # Async Alembic configuration
-├── docker-compose.yml                          # Local Postgres (pgvector:pg16) + Redis 7 + API/Worker
-├── Dockerfile                                  # Python 3.12 container image
+├── docker-compose.yml                          # Local Postgres (pgvector:pg16) + Redis 7 + Migrate/API/Worker/Frontend
+├── Dockerfile                                  # Non-root Python 3.12 container image + HEALTHCHECK
 ├── Makefile                                    # lint, typecheck, test, migrate, run-api, frontend-check, casa-check
 ├── pyproject.toml                              # uv/PEP 621 dependencies, ruff, mypy strict, pytest
 ├── .env.example                                # Documented environment variables

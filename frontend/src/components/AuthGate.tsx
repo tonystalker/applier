@@ -83,7 +83,7 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Work or personal email (e.g. alex@builder.dev)"
+                    placeholder="you@company.com"
                     className="w-full min-w-0 bg-transparent py-2 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:outline-none"
                   />
                 </div>
@@ -156,7 +156,7 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="alex@builder.dev"
+                  placeholder="you@company.com"
                   className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
                 />
               </div>
@@ -207,7 +207,7 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
             </span>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#e6f4ea] text-[#137333] text-xs font-semibold">
               <ShieldCheck className="w-3.5 h-3.5" />
-              Single-use OTP
+              Single-use code
             </span>
           </div>
 
@@ -270,15 +270,15 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
       <div className="mt-3.5 pt-3 border-t border-[#ececec] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c5c66]">
         <div className="flex items-center gap-1.5">
           <Lock className="w-3.5 h-3.5 text-[#137333] shrink-0" />
-          <span>Fernet-encrypted OAuth</span>
+          <span>Encrypted email access</span>
         </div>
         <div className="flex items-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-[#137333] shrink-0" />
-          <span>Minimal Gmail scopes</span>
+          <span>Minimal permissions</span>
         </div>
         <div className="flex items-center gap-1.5">
           <Sparkles className="w-3.5 h-3.5 text-[#3064f2] shrink-0" />
-          <span>14-day anti-spam caps</span>
+          <span>Built-in warm-up limits</span>
         </div>
       </div>
     </div>
@@ -296,11 +296,11 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
           Nothing sends without your approval
         </div>
         <h1 className="font-editorial text-4xl sm:text-5xl text-[#0b0b0c] leading-[1.06]">
-          Outreach Copilot Trust Front-Door
+          Welcome to Outreach Copilot
         </h1>
         <p className="mt-3 text-sm text-[#5c5c66] leading-relaxed">
-          Connect your Gmail with minimal scopes, switch between Job Hunt &amp; Product Marketing,
-          customize playbooks, and pick iMessage, Slack, or Telegram as your daily copilot.
+          Connect your Gmail safely, switch between Job Hunt &amp; Product Marketing,
+          tailor your outreach playbooks, and pick iMessage, Slack, or Telegram as your daily copilot.
         </p>
       </div>
 

@@ -20,6 +20,17 @@ const STATUS_BADGE: Record<string, string> = {
   RETRYING_CONTACT: "bg-[#feefc3] text-[#8a5300]",
 };
 
+const STATUS_LABELS: Record<string, string> = {
+  REPLIED: "Replied",
+  ACTIVE: "Active",
+  USER_HANDLING: "You Replied",
+  OOO_PAUSED: "OOO Paused",
+  BOUNCED: "Bounced",
+  COMPLETED: "Completed",
+  DRAFT_READY: "Needs Approval",
+  RETRYING_CONTACT: "Finding Contact",
+};
+
 export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps) {
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -126,10 +137,10 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-[#0b0b0c] font-display">
-              Live Application Ledger (Layer 3)
+              Live Outreach Ledger
             </h2>
             <p className="text-sm text-[#5c5c66]">
-              Verified contact source transparency, Gmail thread status, and follow-up sequence
+              Verified contact source transparency, email thread status, and follow-up sequence
               step.
             </p>
           </div>
@@ -239,7 +250,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                         ) : null}
                       </td>
                       <td className="px-4 py-3.5 max-w-xs text-[#0b0b0c]">
-                        <div className="truncate">{row.subject ?? "Awaiting HITL approval"}</div>
+                        <div className="truncate">{row.subject ?? "Awaiting your approval"}</div>
                         {row.email_type_slug && (
                           <div className="inline-block mt-1 px-2 py-0.5 rounded bg-[#f5f4f1] border border-[#ececec] text-[11px] font-mono text-[#5c5c66] truncate max-w-full">
                             {row.email_type_slug}
@@ -250,7 +261,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                         <span
                           className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${badgeClass}`}
                         >
-                          {statusKey}
+                          {STATUS_LABELS[statusKey] ?? statusKey}
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-[#5c5c66] tabular-nums">

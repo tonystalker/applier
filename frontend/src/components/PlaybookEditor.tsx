@@ -184,11 +184,9 @@ export function PlaybookEditor({
       </section>
 
       <section className="lg:col-span-2 bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs">
-        <h2 className="text-lg font-semibold text-[#0b0b0c] font-display">
-          Playbook Editor (<code className="font-mono text-base">email_types</code>)
-        </h2>
+        <h2 className="text-lg font-semibold text-[#0b0b0c] font-display">Playbook Editor</h2>
         <p className="text-sm text-[#5c5c66] mt-1">
-          Configure word limits, tone, structure, and auto-highlight targets for zero-slop drafts.
+          Configure word limits, tone, structure, and highlight targets for thoughtful outreach.
         </p>
 
         {statusMessage && (
@@ -228,7 +226,7 @@ export function PlaybookEditor({
                 htmlFor="pb-slug"
                 className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
               >
-                Slug (lowercase_snake_case)
+                Playbook Slug (e.g. short_audit)
               </label>
               <input
                 id="pb-slug"

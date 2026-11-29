@@ -81,12 +81,13 @@ async def slack_oauth_install(
 
 @router.get("/api/v1/oauth/slack/callback")
 async def slack_oauth_callback(
+    request: Request,
     state: str = Query(min_length=1),
     code: str | None = Query(default=None, min_length=1),
     error: str | None = Query(default=None),
     registry: AdapterRegistry = Depends(get_adapter_registry),
     identity_store: ChannelIdentityStore = Depends(get_identity_store),
-) -> dict[str, Any]:
+) -> Response:
     """Complete Slack OAuth v2 code exchange and persist encrypted workspace bot token."""
     consumed = await identity_store.consume_oauth_state(state)
     if consumed is None:
@@ -135,13 +136,20 @@ async def slack_oauth_callback(
         tenant_id=tenant_id,
         workspace_id=workspace_id,
     )
-    return {
-        "status": "installed",
-        "team_id": install.team_id,
-        "team_name": install.team_name,
-        "tenant_id": install.tenant_id,
-        "workspace_id": install.workspace_id,
-    }
+    accept = request.headers.get("accept", "").lower()
+    if "text/html" in accept and "application/json" not in accept:
+        settings = resolve_request_settings(request.app.state)
+        target = f"{settings.frontend_url.rstrip('/')}/?slack=installed"
+        return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+    return JSONResponse(
+        content={
+            "status": "installed",
+            "team_id": install.team_id,
+            "team_name": install.team_name,
+            "tenant_id": install.tenant_id,
+            "workspace_id": install.workspace_id,
+        }
+    )
 
 
 @router.post("/api/v1/webhooks/slack/events")

@@ -33,7 +33,7 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
         <div>
           <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
             <CreditCard className="w-5 h-5 text-[#3064f2]" />
-            Plan Entitlements &amp; Global Tax (Merchant of Record)
+            Plans &amp; Billing
           </h2>
           <p className="text-sm text-[#5c5c66] mt-1">
             Current plan:{" "}

@@ -71,3 +71,15 @@ def test_comma_separated_rotation_keys_are_parsed() -> None:
         newest.encode("utf-8"),
         older.encode("utf-8"),
     ]
+
+
+def test_production_rejects_wildcard_cors_origins() -> None:
+    """Production/staging reject wildcard '*' in ALLOWED_ORIGINS when credentials are enabled."""
+    with pytest.raises(ValidationError, match="ALLOWED_ORIGINS"):
+        Settings(
+            app_env="production",
+            secret_key="a-very-strong-production-secret-key-32chars",
+            oauth_encryption_key=generate_fernet_key(),
+            allowed_origins=["*"],
+            _env_file=None,  # type: ignore[call-arg]
+        )

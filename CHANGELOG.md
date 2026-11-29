@@ -714,3 +714,21 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 - Built landing-page sections: fixed editorial navbar, single-input hero pill capture with live `Job Hunt` / `Product Marketing` preview switcher, metrics proof strip, ATS `Auto-rejected` vs. Founder Direct Gmail comparison, 4-step iMessage/Sendblue bubble workflow, interactive obsidian product timeline (`Immediately` -> `About 5 minutes` -> `Week 1 onward` with `Needs you` counter), dark `"Humanized emails. Not AI slop."` compose critique + 3 Gmail OAuth safety promises, 3-column comparison table, channels strip, 4-tier pricing split (`FREE`, `WEEKLY_SPRINT`, `JOB_PRO`, `GROWTH`), `<details>` FAQ accordion, and dark editorial footer.
 - Redesigned all authenticated workspace components (`TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `LedgerAnalytics.tsx`, `ChannelSelector.tsx`, `BillingPanel.tsx`) to share the same hybrid editorial + obsidian-cobalt design language without altering backend API contracts (`api.ts`, `types.ts`).
 - Extended `frontend/tests/TrustDashboard.test.tsx` to cover landing page sections, hero mode preview toggle, timeline tab switching, auth error paths, and non-401 session preservation.
+
+---
+
+## [Production Polish & Hardening] — Frontend Editorial Craft & Backend Production Readiness (2026-11-29)
+
+### 1. What Was Built
+- **Frontend UI & Copy Polish (`frontend/`):**
+  - Loaded `Inter`, `Instrument Serif`, and `JetBrains Mono` via `next/font/google` in `frontend/src/app/layout.tsx`, added subtle architectural grid + elevation tokens in `frontend/src/app/globals.css`, and configured HTTP security headers in `frontend/next.config.ts`.
+  - Removed internal tech-stack jargon across `LandingPage.tsx`, `AuthGate.tsx`, `TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `LedgerAnalytics.tsx`, `ChannelSelector.tsx`, and `BillingPanel.tsx`.
+  - Fixed Step 01 literal backtick rendering and shortened the hero email placeholder (`you@company.com`) so it never truncates on `375px` mobile screens.
+  - Fixed a passive-effect state sync race in `OnboardingView.tsx` so user input is not overwritten by unchanged `overview` re-renders, and added callback notice banners (`?billing=success`, `?gmail=connected`, `?slack=installed`) in `TrustDashboard.tsx`.
+- **Backend Production Readiness (`backend/app/`, `Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`):**
+  - Added optional `RESEND_API_KEY` / `AUTH_EMAIL_FROM` transactional email delivery (`send_magic_code_email()`) and strict email validation in `services/web_auth.py` + `api/auth.py` with explicit warning logs when unconfigured in staging/production.
+  - Hardened `create_app()` (`main.py`) to hide `/docs`, `/redoc`, and `/openapi.json` in `production` (when `DEBUG=false`), restrict CORS `allow_methods`, warn on default dev DB password in staging/production, and wrap unhandled exceptions in a JSON `500` handler that preserves `X-Request-ID` and OWASP security headers.
+  - Rejects wildcard `ALLOWED_ORIGINS=["*"]` in staging/production (`core/config.py`).
+  - Added browser-aware `302` redirects back to `FRONTEND_URL` on `/api/v1/oauth/google/callback` and `/api/v1/oauth/slack/callback` (`Accept: text/html`) while keeping existing `200` JSON responses intact for API clients, plus path-traversal sanitization on PDF resume uploads (`api/dashboard.py`).
+  - Hardened `Dockerfile` (non-root `appuser`, `alembic.ini`, `HEALTHCHECK`, `--proxy-headers`), added `frontend/Dockerfile`, and added `migrate` + `frontend` services to `docker-compose.yml`.
+- **Tests:** Added `tests/integration/test_production_hardening.py`, wildcard CORS test in `tests/unit/test_config.py`, and copy/placeholder/notice assertions in `frontend/tests/TrustDashboard.test.tsx`.

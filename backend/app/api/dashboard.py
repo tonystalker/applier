@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import uuid
 from typing import Any
 from urllib.parse import quote
@@ -566,7 +568,11 @@ async def upload_resume_pdf(
             detail="Memory store is not initialized.",
         )
 
-    filename = file.filename or "resume.pdf"
+    raw_name = os.path.basename((file.filename or "").replace("\\", "/")).strip()
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name).strip("._")
+    filename = safe_name[:180] or "resume.pdf"
+    if not filename.lower().endswith(".pdf"):
+        filename = f"{filename}.pdf"
     meta = await memory_store.save_resume_pdf(
         user_id=ctx.user_id,
         workspace_id=ctx.workspace_id,
