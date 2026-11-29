@@ -675,6 +675,7 @@ class GmailInboxWatcherService:
                     channel=preferred.channel,
                     chat_id=preferred.chat_id,
                     external_team_id=preferred.external_team_id,
+                    email_type_slug=thread.email_type_slug,
                 )
                 return True
 

@@ -342,8 +342,13 @@ class BillingStore(ABC):
         """Persist subscription record and customer/subscription lookup indexes."""
 
     @abstractmethod
-    async def get_subscription(self, user_id: str) -> BillingSubscriptionRecord | None:
-        """Load the latest subscription record for user_id."""
+    async def get_subscription(
+        self,
+        user_id: str,
+        *,
+        provider: BillingProvider | None = None,
+    ) -> BillingSubscriptionRecord | None:
+        """Load the latest subscription record for user_id (optionally filtered by provider)."""
 
     @abstractmethod
     async def resolve_user_id(
@@ -371,7 +376,17 @@ class RedisBillingStore(BillingStore):
         await self._redis.delete(f"billing:dedup:{provider.value}:{event_id}")
 
     async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
-        await self._redis.set(f"billing:sub:{record.user_id}", record.model_dump_json())
+        payload = record.model_dump_json()
+        await self._redis.set(f"billing:sub:{record.user_id}:{record.provider.value}", payload)
+        # Keep primary cache pointing to an active subscription if switching/stale-cancelling
+        existing_primary = await self.get_subscription(record.user_id)
+        if not (
+            should_downgrade_to_free(record.status)
+            and existing_primary is not None
+            and existing_primary.provider != record.provider
+            and existing_primary.status in {SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING}
+        ):
+            await self._redis.set(f"billing:sub:{record.user_id}", payload)
         if record.customer_id:
             await self._redis.set(
                 f"billing:cust:{record.provider.value}:{record.customer_id}",
@@ -383,7 +398,22 @@ class RedisBillingStore(BillingStore):
                 record.user_id,
             )
 
-    async def get_subscription(self, user_id: str) -> BillingSubscriptionRecord | None:
+    async def get_subscription(
+        self,
+        user_id: str,
+        *,
+        provider: BillingProvider | None = None,
+    ) -> BillingSubscriptionRecord | None:
+        if provider is not None:
+            raw_prov = await self._redis.get(f"billing:sub:{user_id}:{provider.value}")
+            if raw_prov:
+                return BillingSubscriptionRecord.model_validate_json(raw_prov)
+            raw_primary = await self._redis.get(f"billing:sub:{user_id}")
+            if raw_primary:
+                parsed = BillingSubscriptionRecord.model_validate_json(raw_primary)
+                if parsed.provider == provider:
+                    return parsed
+            return None
         raw = await self._redis.get(f"billing:sub:{user_id}")
         if not raw:
             return None
@@ -475,8 +505,11 @@ class SqlRedisBillingStore(BillingStore):
     # Subscription persistence — SQL primary, Redis cache
     # ------------------------------------------------------------------
 
-    async def _cache_subscription(self, record: BillingSubscriptionRecord) -> None:
-        await self._redis.set(f"billing:sub:{record.user_id}", record.model_dump_json())
+    async def _cache_provider_record(self, record: BillingSubscriptionRecord) -> None:
+        await self._redis.set(
+            f"billing:sub:{record.user_id}:{record.provider.value}",
+            record.model_dump_json(),
+        )
         if record.customer_id:
             await self._redis.set(
                 f"billing:cust:{record.provider.value}:{record.customer_id}",
@@ -490,13 +523,28 @@ class SqlRedisBillingStore(BillingStore):
 
     async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
         """Write subscription to PostgreSQL (durable) then populate Redis cache."""
+        user_uuid = uuid.UUID(record.user_id)
         async with self._sessions.acquire() as session:
-            await BillingRepository(session).upsert_subscription(record)
-        await self._cache_subscription(record)
+            repo = BillingRepository(session)
+            await repo.upsert_subscription(record)
+            primary = await repo.get_subscription(user_uuid)
+        await self._cache_provider_record(record)
+        if primary is not None:
+            await self._redis.set(f"billing:sub:{record.user_id}", primary.model_dump_json())
 
-    async def get_subscription(self, user_id: str) -> BillingSubscriptionRecord | None:
+    async def get_subscription(
+        self,
+        user_id: str,
+        *,
+        provider: BillingProvider | None = None,
+    ) -> BillingSubscriptionRecord | None:
         """Read from Redis cache; fall through to SQL on cache miss."""
-        raw = await self._redis.get(f"billing:sub:{user_id}")
+        cache_key = (
+            f"billing:sub:{user_id}:{provider.value}"
+            if provider is not None
+            else f"billing:sub:{user_id}"
+        )
+        raw = await self._redis.get(cache_key)
         if raw:
             return BillingSubscriptionRecord.model_validate_json(raw)
         # Cache miss — query SQL and repopulate cache.
@@ -505,9 +553,14 @@ class SqlRedisBillingStore(BillingStore):
         except ValueError:
             return None
         async with self._sessions.acquire() as session:
-            record = await BillingRepository(session).get_subscription(user_uuid)
+            record = await BillingRepository(session).get_subscription(
+                user_uuid,
+                provider=provider,
+            )
         if record is not None:
-            await self._cache_subscription(record)
+            await self._cache_provider_record(record)
+            if provider is None:
+                await self._redis.set(f"billing:sub:{user_id}", record.model_dump_json())
         return record
 
     async def resolve_user_id(
@@ -610,6 +663,7 @@ class BillingService:
                 user_uuid = None
 
         try:
+            existing_user_tier: PlanTier | None = None
             async with self._sessions.acquire() as session:
                 repo = WorkspaceRepository(session)
                 if user_uuid is None and event.customer_email:
@@ -618,76 +672,110 @@ class BillingService:
                         user_uuid = by_email.id
                         user_id = str(by_email.id)
 
-                if user_uuid is None:
-                    logger.warning(
-                        "billing_webhook_unmatched_user",
-                        provider=event.provider.value,
-                        event_id=event.event_id,
-                    )
-                    await self._store.mark_webhook_event(
-                        event.provider,
-                        event.event_id,
-                        event_type=event.event_type,
-                        user_id=None,
-                        status="ignored_unmatched_user",
-                    )
-                    return BillingWebhookResult(
-                        status="ignored_unmatched_user",
-                        provider=event.provider,
-                        event_id=event.event_id,
+                if user_uuid is not None:
+                    existing_user = await repo.get_user_by_id(user_uuid)
+                    if existing_user is not None:
+                        existing_user_tier = PlanTier(existing_user.plan_tier)
+
+            if user_uuid is None:
+                logger.warning(
+                    "billing_webhook_unmatched_user",
+                    provider=event.provider.value,
+                    event_id=event.event_id,
+                )
+                await self._store.mark_webhook_event(
+                    event.provider,
+                    event.event_id,
+                    event_type=event.event_type,
+                    user_id=None,
+                    status="ignored_unmatched_user",
+                )
+                return BillingWebhookResult(
+                    status="ignored_unmatched_user",
+                    provider=event.provider,
+                    event_id=event.event_id,
+                )
+
+            if existing_user_tier is None:
+                await self._store.mark_webhook_event(
+                    event.provider,
+                    event.event_id,
+                    event_type=event.event_type,
+                    user_id=None,
+                    status="ignored_user_missing",
+                )
+                return BillingWebhookResult(
+                    status="ignored_user_missing",
+                    provider=event.provider,
+                    event_id=event.event_id,
+                )
+
+            existing_for_provider = await self._store.get_subscription(
+                str(user_uuid),
+                provider=event.provider,
+            )
+            current_primary = await self._store.get_subscription(str(user_uuid))
+
+            superseded_downgrade = (
+                should_downgrade_to_free(event.status)
+                and current_primary is not None
+                and current_primary.provider != event.provider
+                and current_primary.status
+                in {SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING}
+            )
+            if superseded_downgrade:
+                effective_tier = existing_user_tier
+                stored_record_tier = (
+                    event.plan_tier
+                    or (existing_for_provider.plan_tier if existing_for_provider else None)
+                    or PlanTier.FREE
+                )
+            elif should_downgrade_to_free(event.status):
+                effective_tier = PlanTier.FREE
+                stored_record_tier = PlanTier.FREE
+            else:
+                effective_tier = (
+                    event.plan_tier
+                    or (existing_for_provider.plan_tier if existing_for_provider else None)
+                    or existing_user_tier
+                )
+                stored_record_tier = effective_tier
+
+            if not superseded_downgrade:
+                async with self._sessions.acquire() as session:
+                    await WorkspaceRepository(session).update_user_plan_tier(
+                        user_uuid, effective_tier, sync_workspace_cap=True
                     )
 
-                existing_user = await repo.get_user_by_id(user_uuid)
-                if existing_user is None:
-                    await self._store.mark_webhook_event(
-                        event.provider,
-                        event.event_id,
-                        event_type=event.event_type,
-                        user_id=None,
-                        status="ignored_user_missing",
-                    )
-                    return BillingWebhookResult(
-                        status="ignored_user_missing",
-                        provider=event.provider,
-                        event_id=event.event_id,
-                    )
-
-                existing_sub = await self._store.get_subscription(str(user_uuid))
-                if should_downgrade_to_free(event.status):
-                    effective_tier = PlanTier.FREE
-                else:
-                    effective_tier = (
-                        event.plan_tier
-                        or (existing_sub.plan_tier if existing_sub else None)
-                        or PlanTier(existing_user.plan_tier)
-                    )
-
-                await repo.update_user_plan_tier(user_uuid, effective_tier, sync_workspace_cap=True)
+            record = BillingSubscriptionRecord(
+                user_id=str(user_uuid),
+                provider=event.provider,
+                customer_id=(
+                    event.customer_id
+                    or (existing_for_provider.customer_id if existing_for_provider else None)
+                ),
+                subscription_id=(
+                    event.subscription_id
+                    or (existing_for_provider.subscription_id if existing_for_provider else None)
+                ),
+                plan_tier=stored_record_tier,
+                status=event.status,
+                current_period_end=event.current_period_end,
+                cancel_at_period_end=event.cancel_at_period_end,
+                updated_at=self._clock(),
+            )
+            await self._store.save_subscription(record)
+            await self._store.mark_webhook_event(
+                event.provider,
+                event.event_id,
+                event_type=event.event_type,
+                user_id=user_uuid,
+                status="processed",
+            )
         except Exception:
             await self._store.release_webhook_event(event.provider, event.event_id)
             raise
 
-        record = BillingSubscriptionRecord(
-            user_id=str(user_uuid),
-            provider=event.provider,
-            customer_id=event.customer_id or (existing_sub.customer_id if existing_sub else None),
-            subscription_id=(
-                event.subscription_id or (existing_sub.subscription_id if existing_sub else None)
-            ),
-            plan_tier=effective_tier,
-            status=event.status,
-            current_period_end=event.current_period_end,
-            cancel_at_period_end=event.cancel_at_period_end,
-            updated_at=self._clock(),
-        )
-        await self._store.save_subscription(record)
-        await self._store.mark_webhook_event(
-            event.provider,
-            event.event_id,
-            event_type=event.event_type,
-            user_id=user_uuid,
-            status="processed",
-        )
         logger.info(
             "billing_subscription_synced",
             provider=event.provider.value,

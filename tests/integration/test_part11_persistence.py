@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import fakeredis.aioredis
 import httpx
 import pytest
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 from pgvector.sqlalchemy import Vector
 from pydantic import SecretStr
@@ -18,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 
+from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings
 from app.core.crypto import TokenCipher, generate_fernet_key
@@ -31,22 +33,34 @@ from app.db.repositories import (
     SharedStartupRepository,
     WorkspaceRepository,
 )
-from app.domain.billing import BillingProvider, BillingSubscriptionRecord, SubscriptionStatus
+from app.domain.billing import (
+    BillingProvider,
+    BillingSubscriptionRecord,
+    BillingWebhookEvent,
+    SubscriptionStatus,
+)
+from app.domain.channels import ChannelType
+from app.domain.crawler import ExtractedDocument, LinkSourceKind
 from app.domain.drafting import ApprovedSendPayload
 from app.domain.enums import (
     LeadStatus,
     OAuthProvider,
     PlanTier,
+    ProofCategory,
     VerificationStatus,
     WorkspaceMode,
 )
-from app.domain.memory import EmailTypeConfig
+from app.domain.memory import EmailTypeConfig, ProofCardSchema, UserProfileSchema
 from app.main import create_app, wire_web_and_billing_services
 from app.memory.store import TenantMemoryStore
 from app.services.billing import BillingService, SqlRedisBillingStore
+from app.services.drafter import ZeroSlopDrafterService
+from app.services.followup_engine import FollowUpEngineService
 from app.services.gmail_oauth import GoogleOAuthService
 from app.services.gmail_sender import GmailAPIClient
+from app.services.micro_audit import MicroAuditService
 from app.services.send_queue import JitteredSendQueueService
+from app.workers.send_queue_worker import SendQueueWorker
 
 
 @compiles(Vector, "sqlite")
@@ -602,6 +616,440 @@ async def test_send_queue_propagates_email_type_slug_and_playbook_analytics_brea
         payload = resp.json()
         assert len(payload["analytics"]["playbook_breakdown"]) == 4
         assert payload["analytics"]["playbook_breakdown"][0]["slug"] == "custom_audit_v2"
+
+    await fake_redis.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_billing_provider_switch_stale_cancel_upsert_race_and_retry_release(
+    test_settings: Settings,
+) -> None:
+    """Verify multi-provider switch isolation, IntegrityError recovery, and failure release."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    provider = AsyncSessionProvider(session_factory=factory)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    store = SqlRedisBillingStore(session_provider=provider, redis_client=fake_redis)
+
+    t0 = datetime(2026, 11, 29, 10, 0, tzinfo=UTC)
+    now_ref = [t0]
+
+    async with provider.acquire() as session:
+        user, ws = await WorkspaceRepository(session).create_user_with_default_workspace(
+            email="multi-mor@example.com",
+            full_name="Multi MoR",
+            mode=WorkspaceMode.PRODUCT_MARKETING,
+        )
+        user_id = user.id
+        ws_id = ws.id
+
+    service = BillingService(
+        session_provider=provider,
+        store=store,
+        settings=test_settings,
+        clock=lambda: now_ref[0],
+    )
+
+    # 1. Activate Dodo JOB_PRO
+    res_dodo = await service.process_webhook(
+        BillingWebhookEvent(
+            provider=BillingProvider.DODO,
+            event_id="evt_dodo_1",
+            event_type="subscription.active",
+            user_id=str(user_id),
+            customer_id="cus_dodo_1",
+            subscription_id="sub_dodo_1",
+            plan_tier=PlanTier.JOB_PRO,
+            status=SubscriptionStatus.ACTIVE,
+        )
+    )
+    assert res_dodo.effective_plan_tier == PlanTier.JOB_PRO
+
+    # 2. Switch to Paddle GROWTH (webhook omits customer_id -> must NOT inherit Dodo's cus_dodo_1!)
+    now_ref[0] = t0 + timedelta(minutes=5)
+    res_paddle = await service.process_webhook(
+        BillingWebhookEvent(
+            provider=BillingProvider.PADDLE,
+            event_id="evt_paddle_1",
+            event_type="subscription.activated",
+            user_id=str(user_id),
+            customer_id=None,
+            subscription_id="sub_paddle_1",
+            plan_tier=PlanTier.GROWTH,
+            status=SubscriptionStatus.ACTIVE,
+        )
+    )
+    assert res_paddle.effective_plan_tier == PlanTier.GROWTH
+
+    async with provider.acquire() as session:
+        paddle_sql = await BillingRepository(session).get_subscription(
+            user_id, provider=BillingProvider.PADDLE
+        )
+        assert paddle_sql is not None
+        assert paddle_sql.customer_id is None
+        assert paddle_sql.subscription_id == "sub_paddle_1"
+
+    # 3. Stale Dodo cancellation arrives AFTER Paddle activation -> must NOT downgrade user to FREE!
+    now_ref[0] = t0 + timedelta(minutes=10)
+    res_stale = await service.process_webhook(
+        BillingWebhookEvent(
+            provider=BillingProvider.DODO,
+            event_id="evt_dodo_cancel_stale",
+            event_type="subscription.cancelled",
+            user_id=str(user_id),
+            customer_id="cus_dodo_1",
+            subscription_id="sub_dodo_1",
+            status=SubscriptionStatus.CANCELLED,
+        )
+    )
+    assert res_stale.status == "processed"
+    assert res_stale.effective_plan_tier == PlanTier.GROWTH
+
+    # Wipe Redis completely: SQL fallback must still return active Paddle GROWTH (not Dodo)
+    await fake_redis.flushall()
+    entitlement, primary_sub = await service.get_user_entitlement(user_id)
+    assert entitlement.tier == PlanTier.GROWTH
+    assert primary_sub is not None
+    assert primary_sub.provider == BillingProvider.PADDLE
+    assert primary_sub.status == SubscriptionStatus.ACTIVE
+
+    async with provider.acquire() as session:
+        ws_row = await WorkspaceRepository(session).get_workspace(user_id, ws_id)
+        assert ws_row.daily_cap == 30
+
+    # 4. Simulate concurrent INSERT IntegrityError in BillingRepository.upsert_subscription()
+    async with provider.acquire() as session:
+        repo = BillingRepository(session)
+        existing_paddle = await repo.get_subscription(user_id, provider=BillingProvider.PADDLE)
+        assert existing_paddle is not None
+
+        # Create a second user and force an IntegrityError on first flush to exercise recovery path
+        user2, _ = await WorkspaceRepository(session).create_user_with_default_workspace(
+            email="race@example.com",
+            full_name="Race User",
+            mode=WorkspaceMode.JOB_HUNT,
+        )
+        first_rec = BillingSubscriptionRecord(
+            user_id=str(user2.id),
+            provider=BillingProvider.DODO,
+            customer_id="cus_race_1",
+            subscription_id="sub_race_1",
+            plan_tier=PlanTier.WEEKLY_SPRINT,
+            status=SubscriptionStatus.ACTIVE,
+            updated_at=t0,
+        )
+        await repo.upsert_subscription(first_rec)
+
+        orig_scalar = session.scalar
+        call_count = 0
+
+        async def _stale_first_select(stmt: object, *args: object, **kwargs: object) -> object:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return None  # Simulate concurrent transaction not yet visible at initial SELECT
+            return await orig_scalar(stmt, *args, **kwargs)  # type: ignore[arg-type]
+
+        session.scalar = _stale_first_select  # type: ignore[method-assign]
+        try:
+            recovered_row = await repo.upsert_subscription(
+                first_rec.model_copy(
+                    update={"plan_tier": PlanTier.JOB_PRO, "updated_at": t0 + timedelta(minutes=1)}
+                )
+            )
+            assert recovered_row.plan_tier == PlanTier.JOB_PRO.value
+        finally:
+            session.scalar = orig_scalar  # type: ignore[method-assign]
+
+    # 5. If save_subscription fails transiently inside process_webhook(), claim must be released
+    # so the next webhook retry succeeds instead of returning "duplicate".
+    orig_save = store.save_subscription
+    fail_once = [True]
+
+    async def _flaky_save(rec: BillingSubscriptionRecord) -> None:
+        if fail_once[0]:
+            fail_once[0] = False
+            raise RuntimeError("transient sql write failure")
+        await orig_save(rec)
+
+    store.save_subscription = _flaky_save  # type: ignore[method-assign]
+    retry_event = BillingWebhookEvent(
+        provider=BillingProvider.PADDLE,
+        event_id="evt_paddle_retry_1",
+        event_type="subscription.updated",
+        user_id=str(user_id),
+        customer_id="cus_paddle_1",
+        subscription_id="sub_paddle_1",
+        plan_tier=PlanTier.JOB_PRO,
+        status=SubscriptionStatus.ACTIVE,
+    )
+    with pytest.raises(RuntimeError, match="transient sql write failure"):
+        await service.process_webhook(retry_event)
+
+    # Retry with exact same event_id MUST process cleanly (not "duplicate")
+    retry_ok = await service.process_webhook(retry_event)
+    assert retry_ok.status == "processed"
+    assert retry_ok.effective_plan_tier == PlanTier.JOB_PRO
+
+    await fake_redis.aclose()
+    await engine.dispose()
+
+
+class _StaticCrawler:
+    async def extract(
+        self, url: str, *, multi_page: bool = False
+    ) -> tuple[str, list[ExtractedDocument]]:
+        del multi_page
+        return (
+            "fake",
+            [
+                ExtractedDocument(
+                    source_url=url,
+                    link_kind=LinkSourceKind.WEBSITE,
+                    title="FastStartup",
+                    markdown="Built zero-latency edge storage with Rust and Go.",
+                )
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_e2e_hitl_switch_playbook_send_worker_followup_and_ledger_analytics(
+    test_settings: Settings,
+) -> None:
+    """Full chain: HITL start -> switch playbook -> send -> SendQueueWorker -> FollowUp."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    session_provider = AsyncSessionProvider(session_factory=factory)
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    raw_store = InMemoryStore()
+    memory_store = TenantMemoryStore(raw_store)
+    cipher = TokenCipher([generate_fernet_key()])
+
+    t0 = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+    now_ref = [t0]
+
+    async with session_provider.acquire() as session:
+        ws_repo = WorkspaceRepository(session)
+        user, workspace = await ws_repo.create_user_with_default_workspace(
+            email="e2e-hitl@example.com",
+            full_name="Jordan Builder",
+            mode=WorkspaceMode.JOB_HUNT,
+        )
+        await ws_repo.update_user_plan_tier(user.id, PlanTier.GROWTH, sync_workspace_cap=True)
+        await OAuthCredentialRepository(session, cipher).upsert_credential(
+            user_id=user.id,
+            provider=OAuthProvider.GOOGLE_GMAIL,
+            account_email="jordan@gmail.com",
+            access_token="tok_access",
+            refresh_token="tok_refresh",
+            scopes=["https://www.googleapis.com/auth/gmail.send"],
+            token_expires_at=t0 + timedelta(days=30),
+        )
+        st = await SharedStartupRepository(session).upsert_startup(
+            domain="edgefast.dev",
+            company_name="EdgeFast",
+            website_url="https://edgefast.dev",
+            description="Edge storage engine",
+        )
+        ct = await SharedStartupRepository(session).upsert_contact(
+            startup_id=st.id,
+            full_name="Sam Founder",
+            contact_email="sam@edgefast.dev",
+            email_source="https://edgefast.dev/team",
+            verification_status=VerificationStatus.VERIFIED,
+        )
+        lead = await ApplicationLedgerRepository(session).create_lead(
+            user_id=user.id,
+            workspace_id=workspace.id,
+            startup_id=st.id,
+            contact_id=ct.id,
+            match_score=0.95,
+            match_reason="Storage systems match",
+            status=LeadStatus.DRAFT_READY,
+        )
+
+    await memory_store.save_profile(
+        user_id=str(user.id),
+        workspace_id=str(workspace.id),
+        profile=UserProfileSchema(
+            full_name="Jordan Builder",
+            workspace_mode=WorkspaceMode.JOB_HUNT,
+            target_roles=["Founding Engineer"],
+            sign_off="Best,\nJordan",
+            active_email_type_slug="founder_technical_pitch",
+            followup_auto_send=True,
+        ),
+    )
+    await memory_store.upsert_proof_card(
+        user_id=str(user.id),
+        card=ProofCardSchema(
+            proof_id="proof_kv",
+            source_url="https://github.com/jordan/kv",
+            category=ProofCategory.PROJECT,
+            headline="Built distributed Bitcask KV engine",
+            concrete_details="100k ops/sec with WAL compaction",
+            tags=["go", "storage"],
+        ),
+    )
+    await memory_store.upsert_proof_card(
+        user_id=str(user.id),
+        card=ProofCardSchema(
+            proof_id="proof_raft",
+            source_url="https://github.com/jordan/raft",
+            category=ProofCategory.PROJECT,
+            headline="Implemented Raft consensus in Go",
+            concrete_details="Sub-5ms leader election in 5-node cluster",
+            tags=["go", "raft"],
+        ),
+    )
+
+    send_seq = [0]
+
+    def gmail_transport(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith("/users/me/messages/send"):
+            idx = send_seq[0]
+            send_seq[0] += 1
+            return httpx.Response(
+                200,
+                json={"id": f"gm_e2e_{idx}", "threadId": "gm_thr_e2e", "labelIds": ["SENT"]},
+            )
+        if "/users/me/messages/gm_e2e_" in str(request.url):
+            msg_id = str(request.url).rsplit("/", 1)[-1].split("?", 1)[0]
+            return httpx.Response(
+                200,
+                json={
+                    "id": msg_id,
+                    "threadId": "gm_thr_e2e",
+                    "payload": {
+                        "headers": [{"name": "Message-ID", "value": f"<{msg_id}@mail.gmail.com>"}]
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(gmail_transport)) as http_client:
+        gmail_client = GmailAPIClient(
+            session_provider=session_provider,
+            cipher=cipher,
+            oauth_service=GoogleOAuthService(
+                client_id="cid",
+                client_secret="csec",
+                redirect_uri="http://localhost:8000/api/v1/oauth/google/callback",
+                http_client=http_client,
+            ),
+            http_client=http_client,
+        )
+        send_queue = JitteredSendQueueService(
+            session_provider=session_provider,
+            redis_client=fake_redis,
+            gmail_client=gmail_client,
+            memory_store=memory_store,
+            cipher=cipher,
+            min_jitter_seconds=240,
+            max_jitter_seconds=240,
+            clock=lambda: now_ref[0],
+        )
+        send_worker = SendQueueWorker(send_queue=send_queue)
+        drafter = ZeroSlopDrafterService(
+            session_provider=session_provider,
+            memory_store=memory_store,
+            micro_audit=MicroAuditService(crawler=_StaticCrawler()),
+        )
+        hitl = OutreachHITLService(
+            drafter=drafter,
+            raw_store=raw_store,
+            session_provider=session_provider,
+            checkpointer=MemorySaver(),
+            send_dispatcher=send_queue.enqueue_from_hitl,
+        )
+        followup_engine = FollowUpEngineService(
+            session_provider=session_provider,
+            memory_store=memory_store,
+            send_queue=send_queue,
+            redis_client=fake_redis,
+            clock=lambda: now_ref[0],
+        )
+
+        # 1. Start HITL review (defaults to founder_technical_pitch)
+        outcome1 = await hitl.start_review(
+            user_id=user.id,
+            workspace_id=workspace.id,
+            lead_id=lead.id,
+            channel=ChannelType.SLACK,
+            chat_id="C123",
+        )
+        assert outcome1.draft is not None
+        assert outcome1.draft.email_type_slug == "founder_technical_pitch"
+
+        # 2. User switches playbook via voice/text -> short_audit
+        outcome2 = await hitl.resume_review(
+            user_id=user.id,
+            workspace_id=workspace.id,
+            lead_id=lead.id,
+            decision="switch playbook to short_audit",
+        )
+        assert outcome2.draft is not None
+        assert outcome2.draft.email_type_slug == "short_audit"
+
+        # 3. User approves send -> queues through JitteredSendQueueService without manual stubbing
+        outcome3 = await hitl.resume_review(
+            user_id=user.id,
+            workspace_id=workspace.id,
+            lead_id=lead.id,
+            decision="send it",
+        )
+        assert outcome3.status == "APPROVED_FOR_SEND"
+        assert outcome3.approved_send is not None
+        assert outcome3.approved_send.email_type_slug == "short_audit"
+
+        # 4. SendQueueWorker dispatches initial email after 240s jitter
+        now_ref[0] = t0 + timedelta(seconds=241)
+        run1 = await send_worker.run_once(now=now_ref[0])
+        assert run1.jobs_sent == 1
+
+        # 5. FollowUpEngine triggers at Day +3 and SendQueueWorker dispatches Follow-Up #1
+        now_ref[0] = t0 + timedelta(days=3, minutes=10)
+        fup_summary = await followup_engine.run_once(now=now_ref[0])
+        assert fup_summary.followups_auto_queued == 1
+
+        now_ref[0] = now_ref[0] + timedelta(seconds=241)
+        run2 = await send_worker.run_once(now=now_ref[0])
+        assert run2.jobs_sent == 1
+
+    # Verify SQL persistence & /api/v1/dashboard/ledger output
+    async with session_provider.acquire() as session:
+        th = await session.scalar(select(EmailThread).where(EmailThread.lead_id == lead.id))
+        assert th is not None
+        assert th.email_type_slug == "short_audit"
+        sent_rows = list(
+            (
+                await session.scalars(
+                    select(SentEmail)
+                    .where(SentEmail.thread_id == th.id)
+                    .order_by(SentEmail.sequence_step.asc())
+                )
+            ).all()
+        )
+        assert len(sent_rows) == 2
+        assert [s.email_type_slug for s in sent_rows] == ["short_audit", "short_audit"]
+
+        _, analytics = await ApplicationLedgerRepository(
+            session
+        ).get_dashboard_ledger_and_analytics(
+            user_id=user.id,
+            workspace_id=workspace.id,
+        )
+        assert len(analytics.playbook_breakdown) == 1
+        assert analytics.playbook_breakdown[0].slug == "short_audit"
+        assert analytics.playbook_breakdown[0].sent_count == 1
 
     await fake_redis.aclose()
     await engine.dispose()

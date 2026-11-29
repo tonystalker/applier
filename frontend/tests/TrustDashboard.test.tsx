@@ -329,6 +329,7 @@ describe("TrustDashboard", () => {
     expect(screen.getAllByText("100%").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Playbook A/B Reply Analytics")).toBeInTheDocument();
     expect(screen.getByText("Founder Technical Pitch")).toBeInTheDocument();
+    expect(screen.getAllByText("founder_technical_pitch").length).toBeGreaterThanOrEqual(2);
 
     // Daily Copilot Channel -> Sendblue Verify code
     fireEvent.click(screen.getByRole("button", { name: "Daily Copilot Channel" }));

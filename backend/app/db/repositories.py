@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import and_, case, delete, func, or_, select, text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -254,7 +254,12 @@ class WorkspaceRepository:
             for ws in workspaces:
                 if tier_cap == 0:
                     ws.daily_cap = 0
-                elif ws.daily_cap <= 0 or ws.daily_cap == previous_cap or ws.daily_cap > tier_cap:
+                elif (
+                    previous_cap == 0
+                    or ws.daily_cap <= 0
+                    or ws.daily_cap == previous_cap
+                    or ws.daily_cap > tier_cap
+                ):
                     ws.daily_cap = tier_cap
         await self._session.flush()
         return user
@@ -2253,9 +2258,24 @@ class BillingRepository:
             cancel_at_period_end=record.cancel_at_period_end,
             updated_at=record.updated_at,
         )
-        self._session.add(row)
-        await self._session.flush()
-        return row
+        try:
+            async with self._session.begin_nested():
+                self._session.add(row)
+                await self._session.flush()
+            return row
+        except IntegrityError:
+            existing_after = await self._session.scalar(stmt)
+            if existing_after is None:
+                raise
+            existing_after.customer_id = record.customer_id
+            existing_after.subscription_id = record.subscription_id
+            existing_after.plan_tier = record.plan_tier.value
+            existing_after.status = record.status.value
+            existing_after.current_period_end = record.current_period_end
+            existing_after.cancel_at_period_end = record.cancel_at_period_end
+            existing_after.updated_at = record.updated_at
+            await self._session.flush()
+            return existing_after
 
     @staticmethod
     def _normalize_utc(dt: datetime | None) -> datetime | None:
@@ -2284,15 +2304,42 @@ class BillingRepository:
         *,
         provider: BillingProvider | None = None,
     ) -> BillingSubscriptionRecord | None:
-        """Load the latest durable subscription record for user_id (optionally by provider)."""
-        stmt = select(BillingSubscription).where(BillingSubscription.user_id == user_id)
+        """Load the primary durable subscription record for user_id (optionally by provider)."""
         if provider is not None:
-            stmt = stmt.where(BillingSubscription.provider == provider.value)
-        stmt = stmt.order_by(
-            BillingSubscription.updated_at.desc(),
-            BillingSubscription.created_at.desc(),
-        ).limit(1)
-        row = await self._session.scalar(stmt)
+            stmt = (
+                select(BillingSubscription)
+                .where(
+                    BillingSubscription.user_id == user_id,
+                    BillingSubscription.provider == provider.value,
+                )
+                .limit(1)
+            )
+            row = await self._session.scalar(stmt)
+            return self._to_record(row) if row is not None else None
+
+        user_tier = await self._session.scalar(select(User.plan_tier).where(User.id == user_id))
+        stmt = select(BillingSubscription).where(BillingSubscription.user_id == user_id)
+        if user_tier and user_tier != PlanTier.FREE.value:
+            active_first = case(
+                (
+                    BillingSubscription.status.in_(
+                        [SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value]
+                    ),
+                    0,
+                ),
+                else_=1,
+            )
+            stmt = stmt.order_by(
+                active_first.asc(),
+                BillingSubscription.updated_at.desc(),
+                BillingSubscription.created_at.desc(),
+            )
+        else:
+            stmt = stmt.order_by(
+                BillingSubscription.updated_at.desc(),
+                BillingSubscription.created_at.desc(),
+            )
+        row = await self._session.scalar(stmt.limit(1))
         if row is None:
             return None
         return self._to_record(row)

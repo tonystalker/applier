@@ -207,8 +207,13 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                           </a>
                         )}
                       </td>
-                      <td className="px-4 py-3 max-w-xs truncate text-slate-700">
-                        {row.subject ?? "Awaiting HITL approval"}
+                      <td className="px-4 py-3 max-w-xs text-slate-700">
+                        <div className="truncate">{row.subject ?? "Awaiting HITL approval"}</div>
+                        {row.email_type_slug && (
+                          <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                            {row.email_type_slug}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span

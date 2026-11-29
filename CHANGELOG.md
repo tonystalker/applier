@@ -645,14 +645,15 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
   - Creates `billing_subscriptions` table: `id UUID PK`, `user_id → users.id CASCADE`, `provider VARCHAR(32)`, `customer_id VARCHAR(160)`, `subscription_id VARCHAR(160)`, `plan_tier VARCHAR(32)`, `status VARCHAR(32)`, `current_period_end TIMESTAMPTZ`, `cancel_at_period_end BOOLEAN`, `created_at`/`updated_at` server-defaulted TIMESTAMPTZ; unique constraint `(user_id, provider)`; indexes on `(provider, customer_id)` and `(provider, subscription_id)`.
   - Creates `billing_webhook_events` table: `id UUID PK`, `provider VARCHAR(32)`, `event_id VARCHAR(255)`, `event_type VARCHAR(120)`, `user_id → users.id SET NULL`, `status VARCHAR(32)`, `processed_at TIMESTAMPTZ`, `created_at`/`updated_at` server-defaulted TIMESTAMPTZ; unique constraint `(provider, event_id)`.
   - Full `downgrade()` teardown: drops indexes and tables in reverse dependency order.
-- **A/B Playbook Analytics end-to-end** (`backend/app/services/send_queue.py`, `backend/app/db/repositories.py`, `frontend/`):
-  - `JitteredSendQueueService.enqueue_approved_send()` and `dispatch_job()` propagate `ApprovedSendPayload.email_type_slug` into `QueuedEmailJob` and `ApplicationLedgerRepository.record_sent_email()`, populating `email_threads.email_type_slug` and `sent_emails.email_type_slug` on outbound sends (with follow-ups inheriting the thread's slug).
+- **A/B Playbook Analytics end-to-end** (`backend/app/services/send_queue.py`, `backend/app/services/inbox_watcher.py`, `backend/app/db/repositories.py`, `frontend/`):
+  - `JitteredSendQueueService.enqueue_approved_send()` and `dispatch_job()` propagate `ApprovedSendPayload.email_type_slug` into `QueuedEmailJob` and `ApplicationLedgerRepository.record_sent_email()`, populating `email_threads.email_type_slug` and `sent_emails.email_type_slug` on outbound sends (with Day +3/+7/+12 follow-ups and bounce-recovery co-founder drafts in `GmailInboxWatcherService._handle_bounce()` preserving the thread's slug).
   - `ApplicationLedgerRepository.get_dashboard_ledger_and_analytics()` groups `thread_list` by `email_type_slug`, counting `sent_count` and `reply_count` per slug, yielding live `PlaybookAnalyticsRow` entries in `DashboardAnalyticsSummary.playbook_breakdown` sorted by `(-reply_rate_pct, -sent_count, slug)`.
-  - `frontend/src/lib/types.ts` and `frontend/src/components/LedgerAnalytics.tsx` render the **Playbook A/B Reply Analytics** breakdown cards in the Web App Trust Front-Door.
-- **`SqlRedisBillingStore` & FastAPI Wiring** (`backend/app/services/billing.py`, `backend/app/main.py`):
+  - `frontend/src/lib/types.ts` and `frontend/src/components/LedgerAnalytics.tsx` render the **Playbook A/B Reply Analytics** breakdown cards and per-row `email_type_slug` tags in the Web App Trust Front-Door.
+- **`SqlRedisBillingStore`, Multi-Provider Safety & FastAPI Wiring** (`backend/app/services/billing.py`, `backend/app/db/repositories.py`, `backend/app/main.py`):
   - `wire_web_and_billing_services()` (`backend/app/main.py`) now wires `SqlRedisBillingStore(session_provider=session_provider, redis_client=redis_client)` as the default runtime `BillingStore`.
-  - `save_subscription()`: writes to PostgreSQL via `BillingRepository.upsert_subscription()` first, then populates Redis cache keys (`billing:sub:{user_id}`, `billing:cust:...`, `billing:sub_idx:...`).
-  - `get_subscription()`: reads from Redis cache; on miss queries SQL via `BillingRepository.get_subscription()` (normalizing UTC timestamps on SQLite/Postgres) and repopulates all Redis subscription/index keys — survives a Redis wipe.
+  - `BillingRepository.upsert_subscription()` handles concurrent insert `IntegrityError` on `uq_billing_subscriptions_user_provider` via `begin_nested()` savepoint + update; `BillingRepository.get_subscription()` prioritizes `ACTIVE`/`TRIALING` subscriptions over cancelled rows when `User.plan_tier != FREE`.
+  - `save_subscription()` / `get_subscription(..., provider=...)`: writes to PostgreSQL first, caches per-provider (`billing:sub:{user_id}:{provider}`) and authoritative primary (`billing:sub:{user_id}`) + customer/subscription indexes in Redis, and falls back to SQL on cache miss — surviving Redis wipes and provider switches cleanly.
+  - `BillingService.process_webhook()` scopes provider metadata fallbacks per `(user_id, event.provider)`, protects active paid tiers from stale cancellations on superseded providers, and wraps `save_subscription()` + `mark_webhook_event()` inside the `release_webhook_event()` error handler so failed writes never strand claims in `"claimed"`.
   - `claim_webhook_event()` / `mark_webhook_event()`: Redis `SET NX` for atomic speed + SQL `BillingRepository.claim_webhook_event()` for durable idempotency (keeping Redis dedup warm on SQL replay hits and rolling back Redis on transient SQL errors), plus `BillingService.process_webhook()` audit status updates (`processed`, `ignored_unmatched_user`, `ignored_user_missing`).
   - `release_webhook_event()`: deletes both Redis key and SQL row on transient failure.
   - `resolve_user_id()`: reads Redis indexes first; falls through to `BillingRepository.resolve_user_id()` and repopulates Redis on hit.
@@ -686,7 +687,7 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 
 ### 5. Verification & How to Review / Test
 ```bash
-# 1. Backend lint, format check, strict mypy, full pytest suite (154 tests, 0 failures)
+# 1. Backend lint, format check, strict mypy, full pytest suite (156 tests, 0 failures)
 uv run ruff format --check backend tests
 uv run ruff check backend tests
 uv run mypy backend/app
