@@ -330,6 +330,21 @@ class FollowUpEngineService:
                 workspace_id=workspace_id,
                 thread_id=thread_id,
             )
+            if thread.status == EmailThreadStatus.OOO_PAUSED.value:
+                now_utc = self._clock()
+                due_at = thread.next_followup_at
+                if due_at is not None and (
+                    due_at.replace(tzinfo=UTC) if due_at.tzinfo is None else due_at.astimezone(UTC)
+                ) <= (
+                    now_utc.replace(tzinfo=UTC)
+                    if now_utc.tzinfo is None
+                    else now_utc.astimezone(UTC)
+                ):
+                    thread = await ledger.resume_ooo_thread(
+                        user_id=user_id,
+                        workspace_id=workspace_id,
+                        thread_id=thread_id,
+                    )
             if thread.status != EmailThreadStatus.ACTIVE.value:
                 raise RuntimeError(
                     f"Thread {thread_id} is {thread.status}; follow-up only runs on ACTIVE threads."

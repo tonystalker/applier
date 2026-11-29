@@ -416,7 +416,7 @@ class JitteredSendQueueService:
         user_uuid = uuid.UUID(payload.user_id)
         ws_uuid = uuid.UUID(payload.workspace_id)
         startup_uuid = uuid.UUID(payload.startup_id)
-        idempotency_key = f"initial:{payload.lead_id}"
+        idempotency_key = f"initial:{payload.lead_id}:{payload.recipient_email.strip().lower()}"
 
         def _build(current: datetime, local_date: str, scheduled_for: datetime) -> QueuedEmailJob:
             return QueuedEmailJob(
@@ -733,6 +733,35 @@ class JitteredSendQueueService:
 
         await self._finalize_job_state(job, status=SendJobStatus.SENT)
         return result
+
+    async def cancel_pending_followups_for_thread(
+        self,
+        thread_id: str,
+        *,
+        reason: str = "thread_state_changed",
+    ) -> int:
+        """Cancel any queued follow-up jobs and pending HITL proposals for `thread_id`."""
+        cancelled = 0
+        for step in (1, 2, 3):
+            await self._redis.delete(f"followup:hitl_pending:{thread_id}:{step}")
+            idem_key = f"followup:{thread_id}:{step}"
+            raw_job_id = await self._redis.get(_dedup_key(idem_key))
+            if not raw_job_id:
+                continue
+            jid = raw_job_id.decode("utf-8") if isinstance(raw_job_id, bytes) else str(raw_job_id)
+            raw_job = await self._redis.get(_job_key(jid))
+            if not raw_job:
+                continue
+            job = QueuedEmailJob.model_validate_json(raw_job)
+            if job.status in {SendJobStatus.QUEUED, SendJobStatus.DISPATCHING}:
+                await self._redis.zrem(_DUE_ZSET_KEY, job.job_id)
+                await self._finalize_job_state(
+                    job,
+                    status=SendJobStatus.CANCELLED,
+                    last_error=reason,
+                )
+                cancelled += 1
+        return cancelled
 
     async def process_due_jobs(
         self,

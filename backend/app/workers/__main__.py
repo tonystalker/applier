@@ -25,15 +25,20 @@ from app.db.repositories import WorkspaceRepository
 from app.db.session import DatabaseManager
 from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
+from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import RedisDebounceBuffer, TurnHandler
 from app.services.discovery_connectors import SharedDiscoveryService
 from app.services.followup_engine import FollowUpApprovalHandler, FollowUpEngineService
+from app.services.gmail_sender import GmailAPIClient
 from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
+from app.services.inbox_watcher import GmailInboxWatcherService
 from app.services.matching import StartupMatchingService
+from app.services.reply_prep import ReplyBriefActionHandler, ReplyPrepService
 from app.services.send_queue import JitteredSendQueueService
 from app.workers.debounce_worker import DebounceWorker
 from app.workers.followup_worker import FollowUpWorker
+from app.workers.inbox_watcher_worker import InboxWatcherWorker
 from app.workers.morning_drop_worker import MorningDropWorker
 from app.workers.recrawl_worker import WeeklyRecrawlWorker
 from app.workers.send_queue_worker import SendQueueWorker
@@ -116,12 +121,24 @@ async def _run_debounce_worker() -> None:
             http_client=http_client,
         )
         session_provider = AsyncSessionProvider(session_factory=db.session_factory)
+        gmail_client = GmailAPIClient.from_settings(
+            settings,
+            session_provider=session_provider,
+            http_client=http_client,
+        )
         send_queue = JitteredSendQueueService.from_settings(
             settings,
             session_provider=session_provider,
             redis_client=redis_client,
             memory_store=memory_store,
+            gmail_client=gmail_client,
             http_client=http_client,
+        )
+        reply_brief_handler = ReplyBriefActionHandler(
+            gmail_client=gmail_client,
+            memory_store=memory_store,
+            session_provider=session_provider,
+            redis_client=redis_client,
         )
         followup_engine = FollowUpEngineService.from_settings(
             settings,
@@ -166,6 +183,7 @@ async def _run_debounce_worker() -> None:
             identity_store=identity_store,
             conversational_agent=agent,
             followup_handler=followup_handler,
+            reply_brief_handler=reply_brief_handler,
         )
         turn_handler = bridge.handle_turn
     else:
@@ -443,12 +461,120 @@ async def _run_followup_worker() -> None:
         await db.dispose()
 
 
+async def _run_inbox_watcher_worker() -> None:
+    settings = get_settings()
+    configure_logging(log_level=settings.log_level, json_logs=settings.use_json_logs)
+
+    db = DatabaseManager.from_settings(settings)
+    redis_client = Redis.from_url(
+        settings.redis_url,
+        encoding="utf-8",
+        decode_responses=True,
+    )
+    http_client = httpx.AsyncClient(timeout=30.0)
+    cipher = TokenCipher.from_settings(settings)
+    identity_store = RedisChannelIdentityStore(redis_client, cipher)
+    adapters = AdapterRegistry()
+    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+    persistence = LangGraphPersistenceManager.from_settings(
+        settings,
+        index_config=_build_proof_index_config(settings, http_client=http_client),
+    )
+
+    try:
+        await persistence.open(setup_tables=True)
+        if persistence.store is None or persistence.checkpointer is None:
+            raise RuntimeError("LangGraph Postgres persistence failed to initialize.")
+
+        session_provider = AsyncSessionProvider(session_factory=db.session_factory)
+        memory_store = TenantMemoryStore(persistence.store)
+        gmail_client = GmailAPIClient.from_settings(
+            settings,
+            session_provider=session_provider,
+            http_client=http_client,
+        )
+        send_queue = JitteredSendQueueService.from_settings(
+            settings,
+            session_provider=session_provider,
+            redis_client=redis_client,
+            memory_store=memory_store,
+            gmail_client=gmail_client,
+            http_client=http_client,
+        )
+        calendar_service = GoogleCalendarService.from_settings(
+            settings,
+            session_provider=session_provider,
+            http_client=http_client,
+        )
+        reply_prep = ReplyPrepService.from_settings(
+            settings,
+            calendar_service=calendar_service,
+            http_client=http_client,
+        )
+        reply_brief_handler = ReplyBriefActionHandler(
+            gmail_client=gmail_client,
+            memory_store=memory_store,
+            session_provider=session_provider,
+            redis_client=redis_client,
+        )
+        hitl_service = OutreachHITLService.from_settings(
+            settings,
+            raw_store=persistence.store,
+            session_provider=session_provider,
+            checkpointer=persistence.checkpointer,
+            send_dispatcher=send_queue.enqueue_from_hitl,
+            http_client=http_client,
+        )
+        bridge = OutreachHITLChannelBridge(
+            hitl_service=hitl_service,
+            session_registry=RedisHITLSessionRegistry(redis_client),
+            session_provider=session_provider,
+            adapters=adapters,
+            identity_store=identity_store,
+            reply_brief_handler=reply_brief_handler,
+        )
+        watcher = GmailInboxWatcherService.from_settings(
+            settings,
+            session_provider=session_provider,
+            memory_store=memory_store,
+            gmail_client=gmail_client,
+            send_queue=send_queue,
+            reply_prep=reply_prep,
+            redis_client=redis_client,
+            adapters=adapters,
+            identity_store=identity_store,
+            reply_brief_handler=reply_brief_handler,
+            draft_presenter=bridge,
+            http_client=http_client,
+        )
+        worker = InboxWatcherWorker(
+            watcher=watcher,
+            poll_interval_seconds=settings.inbox_watcher_poll_interval_seconds,
+        )
+        stop_event = asyncio.Event()
+        _install_signal_handlers(stop_event)
+        await worker.run_forever(stop_event)
+    finally:
+        await http_client.aclose()
+        await redis_client.aclose()
+        await persistence.close()
+        await db.dispose()
+
+
 def main() -> None:
     """CLI entrypoint for `python -m app.workers`."""
     parser = argparse.ArgumentParser(description="Outreach Agent background worker runner")
     parser.add_argument(
         "--mode",
-        choices=("debounce", "recrawl", "morning-drop", "send-queue", "followup"),
+        choices=(
+            "debounce",
+            "recrawl",
+            "morning-drop",
+            "send-queue",
+            "followup",
+            "inbox-watcher",
+        ),
         default="debounce",
         help="Worker loop to execute (default: debounce)",
     )
@@ -461,6 +587,8 @@ def main() -> None:
         asyncio.run(_run_send_queue_worker())
     elif args.mode == "followup":
         asyncio.run(_run_followup_worker())
+    elif args.mode == "inbox-watcher":
+        asyncio.run(_run_inbox_watcher_worker())
     else:
         asyncio.run(_run_debounce_worker())
 

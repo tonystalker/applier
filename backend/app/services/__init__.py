@@ -1,5 +1,6 @@
 """Application and infrastructure service integrations (Part 3+)."""
 
+from app.services.calendar_service import GoogleCalendarService
 from app.services.contact_waterfall import (
     ApolloProvider,
     BytemineProvider,
@@ -45,12 +46,16 @@ from app.services.gmail_sender import (
     GmailAPIClient,
     GmailAuthRevokedError,
     GmailCredentialsMissingError,
+    GmailHistoryExpiredError,
     GmailSenderError,
     MissingResumeAssetError,
+    parse_gmail_message,
 )
+from app.services.inbox_watcher import BounceDraftPresenter, GmailInboxWatcherService
 from app.services.matching import StartupMatchingService
 from app.services.micro_audit import MicroAuditService
 from app.services.query_generator import SynthesizedQueryGenerator
+from app.services.reply_prep import PendingReplyDraft, ReplyBriefActionHandler, ReplyPrepService
 from app.services.send_queue import (
     JitteredSendQueueService,
     WarmupQuotaExceededError,
@@ -59,6 +64,7 @@ from app.services.send_queue import (
 
 __all__ = [
     "ApolloProvider",
+    "BounceDraftPresenter",
     "BytemineProvider",
     "CareerPageContactScraper",
     "ContactEnrichmentProvider",
@@ -73,7 +79,10 @@ __all__ = [
     "GmailAPIClient",
     "GmailAuthRevokedError",
     "GmailCredentialsMissingError",
+    "GmailHistoryExpiredError",
+    "GmailInboxWatcherService",
     "GmailSenderError",
+    "GoogleCalendarService",
     "GoogleOAuthError",
     "GoogleOAuthService",
     "GoogleOAuthStateStore",
@@ -85,10 +94,13 @@ __all__ = [
     "MicroAuditService",
     "MissingContactError",
     "MissingResumeAssetError",
+    "PendingReplyDraft",
     "ProductHuntIngestor",
     "ProspeoProvider",
     "RedisGoogleOAuthStateStore",
     "RefreshedAccessToken",
+    "ReplyBriefActionHandler",
+    "ReplyPrepService",
     "SharedDiscoveryService",
     "StartupDiscoveryConnector",
     "StartupFeedIngestor",
@@ -99,5 +111,6 @@ __all__ = [
     "YCDirectoryIngestor",
     "ZeroSlopDrafterService",
     "parse_exa_monitor_payload",
+    "parse_gmail_message",
     "verify_exa_webhook_signature",
 ]

@@ -22,13 +22,16 @@ from app.domain.channels import (
 )
 from app.domain.drafting import HITLActionId, HITLReviewOutcome
 from app.domain.email_dispatch import FollowUpActionId
+from app.domain.inbox_watcher import ReplyBriefActionId
 from app.services.channel_identity import ChannelIdentityStore
 from app.services.followup_engine import FollowUpApprovalHandler
+from app.services.reply_prep import ReplyBriefActionHandler
 
 logger = get_logger(__name__)
 
 _HITL_ACTION_IDS = frozenset(item.value for item in HITLActionId)
 _FOLLOWUP_ACTION_IDS = frozenset(item.value for item in FollowUpActionId)
+_REPLY_BRIEF_ACTION_IDS = frozenset(item.value for item in ReplyBriefActionId)
 _ACTIVE_REVIEW_TTL_SECONDS = 7 * 24 * 3600
 
 _GENERAL_CHAT_PREFIXES = (
@@ -171,6 +174,7 @@ class OutreachHITLChannelBridge:
         identity_store: ChannelIdentityStore | None = None,
         conversational_agent: ConversationalMemoryAgent | None = None,
         followup_handler: FollowUpApprovalHandler | None = None,
+        reply_brief_handler: ReplyBriefActionHandler | None = None,
     ) -> None:
         self._hitl = hitl_service
         self._registry = session_registry
@@ -179,6 +183,7 @@ class OutreachHITLChannelBridge:
         self._identity_store = identity_store
         self._conversational = conversational_agent
         self._followup_handler = followup_handler
+        self._reply_brief_handler = reply_brief_handler
 
     async def _resolve_workspace_id(
         self,
@@ -303,6 +308,8 @@ class OutreachHITLChannelBridge:
         action_id = (event.action_id or "").strip().lower()
         if action_id in _FOLLOWUP_ACTION_IDS and self._followup_handler is not None:
             return await self._followup_handler.handle_button_action(event)
+        if action_id in _REPLY_BRIEF_ACTION_IDS and self._reply_brief_handler is not None:
+            return await self._reply_brief_handler.handle_button_action(event)
         if action_id not in _HITL_ACTION_IDS:
             return None
 

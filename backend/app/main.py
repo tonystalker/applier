@@ -42,6 +42,7 @@ from app.core.logging import (
 )
 from app.db.repositories import WorkspaceRepository
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
+from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
 from app.services.debouncer import ActionHandler, MessageIntakeService, RedisDebounceBuffer
 from app.services.discovery_connectors import SharedDiscoveryService
@@ -49,7 +50,9 @@ from app.services.followup_engine import FollowUpApprovalHandler, FollowUpEngine
 from app.services.gmail_oauth import GoogleOAuthService, RedisGoogleOAuthStateStore
 from app.services.gmail_sender import GmailAPIClient
 from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
+from app.services.inbox_watcher import GmailInboxWatcherService
 from app.services.pdf_parser import PDFParserService
+from app.services.reply_prep import ReplyBriefActionHandler, ReplyPrepService
 from app.services.send_queue import JitteredSendQueueService
 from app.services.stt import GroqWhisperSTTService
 
@@ -222,11 +225,31 @@ def wire_gmail_dispatch_services(
         step_2_days=settings.followup_step_2_days,
         step_3_days=settings.followup_step_3_days,
     )
+    calendar_service = GoogleCalendarService.from_settings(
+        settings,
+        session_provider=session_provider,
+        oauth_service=oauth_service,
+        http_client=http_client,
+    )
+    reply_prep_service = ReplyPrepService.from_settings(
+        settings,
+        calendar_service=calendar_service,
+        http_client=http_client,
+    )
+    reply_brief_handler = ReplyBriefActionHandler(
+        gmail_client=gmail_client,
+        memory_store=memory_store,
+        session_provider=session_provider,
+        redis_client=redis_client,
+    )
 
     app.state.gmail_client = gmail_client
     app.state.send_queue_service = send_queue
     app.state.followup_engine = followup_engine
     app.state.followup_approval_handler = followup_handler
+    app.state.calendar_service = calendar_service
+    app.state.reply_prep_service = reply_prep_service
+    app.state.reply_brief_handler = reply_brief_handler
 
     intake: MessageIntakeService | None = getattr(app.state, "intake_service", None)
     if intake is not None:
@@ -291,9 +314,25 @@ def wire_hitl_services(
         adapters=getattr(app.state, "adapter_registry", None),
         identity_store=getattr(app.state, "identity_store", None),
         followup_handler=getattr(app.state, "followup_approval_handler", None),
+        reply_brief_handler=getattr(app.state, "reply_brief_handler", None),
+    )
+    inbox_watcher = GmailInboxWatcherService.from_settings(
+        settings,
+        session_provider=session_provider,
+        memory_store=TenantMemoryStore(raw_store),
+        gmail_client=app.state.gmail_client,
+        send_queue=send_queue,
+        reply_prep=app.state.reply_prep_service,
+        redis_client=redis_client,
+        adapters=getattr(app.state, "adapter_registry", None),
+        identity_store=getattr(app.state, "identity_store", None),
+        reply_brief_handler=getattr(app.state, "reply_brief_handler", None),
+        draft_presenter=bridge,
+        http_client=http_client,
     )
     app.state.hitl_service = hitl_service
     app.state.hitl_bridge = bridge
+    app.state.inbox_watcher_service = inbox_watcher
     intake: MessageIntakeService | None = getattr(app.state, "intake_service", None)
     if intake is not None:
         intake.set_action_handler(bridge.handle_button_action)
