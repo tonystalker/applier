@@ -129,6 +129,12 @@ class Settings(BaseSettings):
             "https://www.googleapis.com/auth/gmail.readonly",
         ]
     )
+    calendar_api_base_url: str = "https://www.googleapis.com/calendar/v3"
+    google_calendar_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "https://www.googleapis.com/auth/calendar.readonly",
+        ]
+    )
 
     # --- Warm-Up Dispatcher & 3/4/5-Day Follow-Up Engine (Part 8) ---
     send_jitter_min_seconds: int = Field(default=240, ge=0, le=3600)
@@ -138,6 +144,13 @@ class Settings(BaseSettings):
     followup_step_3_days: int = Field(default=5, ge=1, le=30)
     send_queue_poll_interval_seconds: float = Field(default=15.0, ge=0.2, le=3600.0)
     followup_poll_interval_seconds: float = Field(default=300.0, ge=1.0, le=86400.0)
+
+    # --- 4-Case Gmail Inbox Watcher, Reply Prep Briefs & Social Fallback (Part 9) ---
+    inbox_watcher_poll_interval_seconds: float = Field(default=300.0, ge=1.0, le=86400.0)
+    social_fallback_delay_days: int = Field(default=2, ge=0, le=30)
+    ooo_default_pause_days: int = Field(default=7, ge=1, le=60)
+    reply_prep_slot_count: int = Field(default=3, ge=1, le=5)
+    reply_prep_lookahead_days: int = Field(default=5, ge=1, le=14)
 
     # --- Messaging Channels ---
     slack_client_id: str | None = None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
@@ -193,14 +194,16 @@ class GoogleOAuthService:
         *,
         state: str,
         login_hint: str | None = None,
+        scopes: Sequence[str] | None = None,
     ) -> str:
         """Construct the minimal-scope Google OAuth2 consent URL with offline access."""
         self._assert_configured()
+        effective_scopes = list(scopes) if scopes is not None else self._scopes
         params: dict[str, str] = {
             "client_id": self._client_id,
             "redirect_uri": self._redirect_uri,
             "response_type": "code",
-            "scope": " ".join(self._scopes),
+            "scope": " ".join(effective_scopes),
             "access_type": "offline",
             "prompt": "consent",
             "include_granted_scopes": "true",

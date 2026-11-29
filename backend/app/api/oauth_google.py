@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select
 
 from app.agents.profile_manager import AsyncSessionProvider
+from app.core.config import Settings, get_settings
 from app.core.crypto import TokenCipher
 from app.core.logging import bind_request_context, get_logger
 from app.db.models import User
@@ -76,10 +77,12 @@ async def google_oauth_authorize(
     user_id: uuid.UUID = Query(...),
     workspace_id: uuid.UUID | None = Query(default=None),
     login_hint: str | None = Query(default=None),
+    include_calendar: bool = Query(default=False),
     redirect: bool = Query(default=False),
     oauth_service: GoogleOAuthService = Depends(get_google_oauth_service),
     state_store: GoogleOAuthStateStore = Depends(get_google_oauth_state_store),
     session_provider: AsyncSessionProvider = Depends(get_session_provider),
+    settings: Settings = Depends(get_settings),
 ) -> Response:
     """Generate a minimal-scope Google OAuth2 authorization URL with single-use CSRF state."""
     async with session_provider.acquire() as session:
@@ -104,10 +107,16 @@ async def google_oauth_authorize(
         user_id=str(user_id),
         workspace_id=str(workspace_id) if workspace_id is not None else None,
     )
+    extra_scopes = list(oauth_service.scopes)
+    if include_calendar:
+        for scope in settings.google_calendar_scopes:
+            if scope not in extra_scopes:
+                extra_scopes.append(scope)
     try:
         authorize_url = oauth_service.build_authorization_url(
             state=state,
             login_hint=login_hint,
+            scopes=extra_scopes if include_calendar else None,
         )
     except GoogleOAuthError as exc:
         raise HTTPException(
@@ -121,7 +130,7 @@ async def google_oauth_authorize(
         content={
             "authorize_url": authorize_url,
             "state": state,
-            "scopes": oauth_service.scopes,
+            "scopes": extra_scopes,
         }
     )
 

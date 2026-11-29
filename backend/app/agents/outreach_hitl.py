@@ -904,7 +904,7 @@ class OutreachHITLService:
                 ws = await WorkspaceRepository(session).get_default_workspace(user_uuid)
                 ws_uuid = ws.id
 
-        thread_id = self.thread_id_for_lead(lead_uuid)
+        default_thread_id = self.thread_id_for_lead(lead_uuid)
         async with self._sessions.acquire() as session:
             ledger = ApplicationLedgerRepository(session)
             lead = await ledger.get_lead(
@@ -914,6 +914,7 @@ class OutreachHITLService:
             )
             if lead is None:
                 raise TenantAccessError("Lead not found for authenticated user/workspace.")
+            thread_id = lead.langgraph_thread_id or default_thread_id
             if lead.langgraph_thread_id != thread_id:
                 await ledger.update_lead_status(
                     user_id=user_uuid,
@@ -997,7 +998,17 @@ class OutreachHITLService:
         user_uuid = uuid.UUID(str(user_id))
         ws_uuid = uuid.UUID(str(workspace_id))
         lead_uuid = uuid.UUID(str(lead_id))
-        thread_id = self.thread_id_for_lead(lead_uuid)
+        async with self._sessions.acquire() as session:
+            lead = await ApplicationLedgerRepository(session).get_lead(
+                user_id=user_uuid,
+                workspace_id=ws_uuid,
+                lead_id=lead_uuid,
+            )
+        thread_id = (
+            lead.langgraph_thread_id
+            if lead is not None and lead.langgraph_thread_id
+            else self.thread_id_for_lead(lead_uuid)
+        )
         config = build_tenant_runnable_config(
             user_id=user_uuid,
             workspace_id=ws_uuid,

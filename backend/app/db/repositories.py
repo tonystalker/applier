@@ -1018,6 +1018,7 @@ class ApplicationLedgerRepository:
             EmailThread.user_id == user_id,
             EmailThread.workspace_id == workspace_id,
             EmailThread.startup_id == startup_id,
+            EmailThread.status != EmailThreadStatus.BOUNCED.value,
         )
         if await self._session.scalar(thread_stmt) is not None:
             return True
@@ -1190,13 +1191,14 @@ class ApplicationLedgerRepository:
         )
         thread = await self._session.scalar(thread_stmt)
 
+        normalized_contact_email = contact_email.strip().lower()
         if thread is None:
             thread = EmailThread(
                 user_id=user_id,
                 workspace_id=workspace_id,
                 lead_id=lead_id,
                 startup_id=startup_id,
-                contact_email=contact_email.strip().lower(),
+                contact_email=normalized_contact_email,
                 gmail_thread_id=gmail_thread_id,
                 last_message_id_header=rfc_message_id_header,
                 last_checked_msg_id=gmail_message_id,
@@ -1209,6 +1211,22 @@ class ApplicationLedgerRepository:
             self._session.add(thread)
             await self._session.flush()
             sequence_step = 0
+        elif (
+            thread.status == EmailThreadStatus.BOUNCED.value
+            and thread.contact_email != normalized_contact_email
+        ):
+            # Bounce recovery onto a verified secondary/co-founder contact.
+            sequence_step = 0
+            thread.contact_email = normalized_contact_email
+            thread.gmail_thread_id = gmail_thread_id
+            thread.last_message_id_header = rfc_message_id_header
+            thread.last_checked_msg_id = gmail_message_id
+            thread.subject = subject
+            thread.proof_points_used = list(proof_points_used)
+            thread.followup_step = 0
+            thread.next_followup_at = next_followup_at
+            thread.ooo_return_date = None
+            thread.status = EmailThreadStatus.ACTIVE.value
         else:
             sequence_step = thread.followup_step + 1
             thread.followup_step = sequence_step
@@ -1261,7 +1279,7 @@ class ApplicationLedgerRepository:
         now: datetime | None = None,
         limit: int = 100,
     ) -> list[tuple[EmailThread, SharedStartup, Workspace, User]]:
-        """Return ACTIVE threads due for Day +3/+7/+12 follow-up (step < 3)."""
+        """Return ACTIVE or OOO-resumable threads due for Day +3/+7/+12 follow-up (step < 3)."""
         anchor = now or datetime.now(UTC)
         stmt = (
             select(EmailThread, SharedStartup, Workspace, User)
@@ -1269,7 +1287,9 @@ class ApplicationLedgerRepository:
             .join(Workspace, EmailThread.workspace_id == Workspace.id)
             .join(User, EmailThread.user_id == User.id)
             .where(
-                EmailThread.status == EmailThreadStatus.ACTIVE.value,
+                EmailThread.status.in_(
+                    [EmailThreadStatus.ACTIVE.value, EmailThreadStatus.OOO_PAUSED.value]
+                ),
                 EmailThread.followup_step < 3,
                 EmailThread.next_followup_at.is_not(None),
                 EmailThread.next_followup_at <= anchor,
@@ -1280,6 +1300,225 @@ class ApplicationLedgerRepository:
         )
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+    async def list_monitored_threads(
+        self,
+        *,
+        limit: int = 200,
+    ) -> list[tuple[EmailThread, Lead, SharedStartup, Workspace, User]]:
+        """List ACTIVE and OOO_PAUSED threads monitored by the 4-case Gmail Inbox Watcher."""
+        stmt = (
+            select(EmailThread, Lead, SharedStartup, Workspace, User)
+            .join(Lead, EmailThread.lead_id == Lead.id)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .join(Workspace, EmailThread.workspace_id == Workspace.id)
+            .join(User, EmailThread.user_id == User.id)
+            .options(
+                selectinload(EmailThread.sent_emails),
+                selectinload(SharedStartup.contacts),
+            )
+            .where(
+                EmailThread.status.in_(
+                    [EmailThreadStatus.ACTIVE.value, EmailThreadStatus.OOO_PAUSED.value]
+                ),
+                User.is_active.is_(True),
+            )
+            .order_by(EmailThread.updated_at.asc(), EmailThread.created_at.asc())
+            .limit(max(1, min(limit, 500)))
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1], row[2], row[3], row[4]) for row in rows]
+
+    async def _get_owned_thread(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+    ) -> EmailThread:
+        stmt = select(EmailThread).where(
+            EmailThread.id == thread_id,
+            EmailThread.user_id == user_id,
+            EmailThread.workspace_id == workspace_id,
+        )
+        thread = await self._session.scalar(stmt)
+        if thread is None:
+            raise TenantAccessError("Email thread not found for authenticated user/workspace.")
+        return thread
+
+    async def mark_thread_replied(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+        last_checked_msg_id: str | None = None,
+    ) -> EmailThread:
+        """Transition thread to REPLIED and clear pending follow-ups."""
+        thread = await self._get_owned_thread(
+            user_id=user_id, workspace_id=workspace_id, thread_id=thread_id
+        )
+        thread.status = EmailThreadStatus.REPLIED.value
+        thread.next_followup_at = None
+        if last_checked_msg_id:
+            thread.last_checked_msg_id = last_checked_msg_id
+        await self._session.flush()
+        return thread
+
+    async def mark_thread_user_handling(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+        last_checked_msg_id: str | None = None,
+    ) -> EmailThread:
+        """Transition thread to USER_HANDLING on manual reply and stop automated follow-ups."""
+        thread = await self._get_owned_thread(
+            user_id=user_id, workspace_id=workspace_id, thread_id=thread_id
+        )
+        thread.status = EmailThreadStatus.USER_HANDLING.value
+        thread.next_followup_at = None
+        if last_checked_msg_id:
+            thread.last_checked_msg_id = last_checked_msg_id
+        await self._session.flush()
+        return thread
+
+    async def mark_thread_ooo_paused(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+        return_date: datetime,
+        next_followup_at: datetime,
+        last_checked_msg_id: str | None = None,
+    ) -> EmailThread:
+        """Transition thread to OOO_PAUSED and reschedule follow-up to return_date + 1 day."""
+        thread = await self._get_owned_thread(
+            user_id=user_id, workspace_id=workspace_id, thread_id=thread_id
+        )
+        thread.status = EmailThreadStatus.OOO_PAUSED.value
+        thread.ooo_return_date = return_date
+        thread.next_followup_at = next_followup_at
+        if last_checked_msg_id:
+            thread.last_checked_msg_id = last_checked_msg_id
+        await self._session.flush()
+        return thread
+
+    async def resume_ooo_thread(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+    ) -> EmailThread:
+        """Transition an OOO_PAUSED thread back to ACTIVE once return_date + 1d has arrived."""
+        thread = await self._get_owned_thread(
+            user_id=user_id, workspace_id=workspace_id, thread_id=thread_id
+        )
+        if thread.status == EmailThreadStatus.OOO_PAUSED.value:
+            thread.status = EmailThreadStatus.ACTIVE.value
+            await self._session.flush()
+        return thread
+
+    async def mark_thread_bounced(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+        last_checked_msg_id: str | None = None,
+    ) -> EmailThread:
+        """Transition thread and linked lead to BOUNCED and clear pending follow-ups."""
+        thread = await self._get_owned_thread(
+            user_id=user_id, workspace_id=workspace_id, thread_id=thread_id
+        )
+        thread.status = EmailThreadStatus.BOUNCED.value
+        thread.next_followup_at = None
+        if last_checked_msg_id:
+            thread.last_checked_msg_id = last_checked_msg_id
+        lead = await self.get_lead(
+            user_id=user_id,
+            workspace_id=workspace_id,
+            lead_id=thread.lead_id,
+        )
+        if lead is not None:
+            lead.status = LeadStatus.BOUNCED.value
+        await self._session.flush()
+        return thread
+
+    async def update_thread_last_checked(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+        last_checked_msg_id: str,
+    ) -> EmailThread:
+        """Persist the latest inspected Gmail message ID on a monitored thread."""
+        thread = await self._get_owned_thread(
+            user_id=user_id, workspace_id=workspace_id, thread_id=thread_id
+        )
+        thread.last_checked_msg_id = last_checked_msg_id
+        await self._session.flush()
+        return thread
+
+    async def prepare_lead_for_bounce_recovery(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        lead_id: uuid.UUID,
+        new_contact_id: uuid.UUID,
+        new_langgraph_thread_id: str,
+    ) -> Lead:
+        """Switch a bounced Lead onto a verified secondary/co-founder contact for re-drafting."""
+        lead = await self.get_lead(user_id=user_id, workspace_id=workspace_id, lead_id=lead_id)
+        if lead is None:
+            raise TenantAccessError("Lead not found for authenticated user/workspace.")
+        lead.contact_id = new_contact_id
+        lead.status = LeadStatus.DRAFT_READY.value
+        lead.langgraph_thread_id = new_langgraph_thread_id
+        await self._session.flush()
+        return lead
+
+    async def list_social_fallback_candidates(
+        self,
+        *,
+        now: datetime | None = None,
+        delay_days: int = 2,
+        limit: int = 100,
+    ) -> list[tuple[EmailThread, Lead, SharedStartup, Workspace, User]]:
+        """List ACTIVE threads with >=1 follow-up sent and no reply after `delay_days`."""
+        anchor = now or datetime.now(UTC)
+        cutoff = anchor - timedelta(days=max(0, delay_days))
+        stmt = (
+            select(EmailThread, Lead, SharedStartup, Workspace, User)
+            .join(Lead, EmailThread.lead_id == Lead.id)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .join(Workspace, EmailThread.workspace_id == Workspace.id)
+            .join(User, EmailThread.user_id == User.id)
+            .options(
+                selectinload(EmailThread.sent_emails),
+                selectinload(SharedStartup.contacts),
+            )
+            .where(
+                EmailThread.status == EmailThreadStatus.ACTIVE.value,
+                EmailThread.followup_step >= 1,
+                User.is_active.is_(True),
+                EmailThread.sent_emails.any(
+                    and_(
+                        SentEmail.sequence_step == 1,
+                        SentEmail.sent_at <= cutoff,
+                    )
+                ),
+            )
+            .order_by(EmailThread.updated_at.asc())
+            .limit(max(1, min(limit, 500)))
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1], row[2], row[3], row[4]) for row in rows]
 
     async def get_thread_with_history(
         self,

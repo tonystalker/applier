@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import re
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,17 +16,27 @@ from app.core.config import Settings
 from app.core.crypto import TokenCipher
 from app.core.logging import get_logger
 from app.db.repositories import DecryptedOAuthCredential, OAuthCredentialRepository
+from app.domain.drafting import sanitize_plain_body
 from app.domain.email_dispatch import (
     GmailSendResult,
     build_rfc2822_message,
     normalize_rfc_message_id,
 )
 from app.domain.enums import OAuthProvider
+from app.domain.inbox_watcher import (
+    InboxMessageSnapshot,
+    extract_email_address_and_name,
+    extract_recipient_emails,
+)
 from app.services.gmail_oauth import GoogleOAuthError, GoogleOAuthService
 
 logger = get_logger(__name__)
 
 _TOKEN_REFRESH_LEEWAY = timedelta(seconds=60)
+_DSN_RECIPIENT_RE = re.compile(
+    r"(?:final-recipient|original-recipient)\s*:\s*(?:rfc822\s*;\s*)?([^\s,;<>]+@[^\s,;<>]+)",
+    re.IGNORECASE,
+)
 
 
 class GmailSenderError(RuntimeError):
@@ -40,6 +53,10 @@ class GmailAuthRevokedError(GmailSenderError):
 
 class MissingResumeAssetError(GmailSenderError):
     """Raised when resume attachment is enabled but no PDF is stored for the workspace."""
+
+
+class GmailHistoryExpiredError(GmailSenderError):
+    """Raised when Gmail historyId is too old (HTTP 404) and requires full thread sync."""
 
 
 def _ensure_utc(dt: datetime | None) -> datetime | None:
@@ -63,6 +80,142 @@ def _extract_header(headers_list: Any, target_name: str) -> str | None:
             if val:
                 return val
     return None
+
+
+def _decode_gmail_b64(data: Any) -> str:
+    if not isinstance(data, str) or not data.strip():
+        return ""
+    raw = data.strip()
+    padded = raw + ("=" * (-len(raw) % 4))
+    try:
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except Exception:
+        return ""
+    return decoded.decode("utf-8", errors="replace")
+
+
+def _collect_mime_bodies(
+    payload: dict[str, Any],
+    *,
+    plain_parts: list[str],
+    html_parts: list[str],
+    dsn_parts: list[str],
+) -> None:
+    mime_type = str(payload.get("mimeType") or "").strip().lower()
+    body = payload.get("body")
+    if isinstance(body, dict) and body.get("data"):
+        decoded = _decode_gmail_b64(body.get("data"))
+        if decoded:
+            if mime_type == "message/delivery-status":
+                dsn_parts.append(decoded)
+            elif mime_type == "text/html":
+                html_parts.append(decoded)
+            else:
+                plain_parts.append(decoded)
+
+    parts = payload.get("parts")
+    if isinstance(parts, list):
+        for child in parts:
+            if isinstance(child, dict):
+                _collect_mime_bodies(
+                    child,
+                    plain_parts=plain_parts,
+                    html_parts=html_parts,
+                    dsn_parts=dsn_parts,
+                )
+
+
+def parse_gmail_message(raw_msg: dict[str, Any]) -> InboxMessageSnapshot:
+    """Normalize a raw Gmail API message payload into an InboxMessageSnapshot."""
+    msg_id = str(raw_msg.get("id") or "").strip()
+    thread_id = str(raw_msg.get("threadId") or "").strip()
+    if not msg_id or not thread_id:
+        raise ValueError("Gmail message payload must contain id and threadId.")
+
+    internal_dt: datetime | None = None
+    raw_internal = raw_msg.get("internalDate")
+    if raw_internal is not None:
+        try:
+            internal_dt = datetime.fromtimestamp(int(raw_internal) / 1000.0, tz=UTC)
+        except (TypeError, ValueError, OSError):
+            internal_dt = None
+
+    payload = raw_msg.get("payload")
+    headers: dict[str, str] = {}
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    dsn_parts: list[str] = []
+
+    if isinstance(payload, dict):
+        raw_headers = payload.get("headers")
+        if isinstance(raw_headers, list):
+            for item in raw_headers:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "").strip()
+                value = str(item.get("value") or "").strip()
+                if name:
+                    headers[name] = value
+        _collect_mime_bodies(
+            payload,
+            plain_parts=plain_parts,
+            html_parts=html_parts,
+            dsn_parts=dsn_parts,
+        )
+
+    from_header = ""
+    to_header = ""
+    subject = ""
+    rfc_msg_id: str | None = None
+    for k, v in headers.items():
+        lk = k.lower()
+        if lk == "from":
+            from_header = v
+        elif lk == "to":
+            to_header = v
+        elif lk == "subject":
+            subject = v
+        elif lk == "message-id":
+            rfc_msg_id = v
+
+    sender_email, sender_name = extract_email_address_and_name(from_header)
+    recipient_emails = extract_recipient_emails(to_header)
+    snippet = str(raw_msg.get("snippet") or "").strip()
+
+    body_text = "\n\n".join(p.strip() for p in plain_parts if p.strip())
+    if not body_text and html_parts:
+        body_text = sanitize_plain_body("\n\n".join(html_parts))
+    if dsn_parts:
+        dsn_blob = "\n".join(dsn_parts)
+        body_text = f"{body_text}\n\n{dsn_blob}".strip() if body_text else dsn_blob
+    if not body_text:
+        body_text = snippet
+
+    dsn_failed: list[str] = []
+    seen_failed: set[str] = set()
+    for dsn_block in [*dsn_parts, body_text]:
+        for match in _DSN_RECIPIENT_RE.findall(dsn_block):
+            norm = match.strip().lower()
+            if norm and norm not in seen_failed:
+                seen_failed.add(norm)
+                dsn_failed.append(norm)
+
+    label_ids = [str(lbl) for lbl in (raw_msg.get("labelIds") or []) if lbl]
+    return InboxMessageSnapshot(
+        gmail_message_id=msg_id,
+        gmail_thread_id=thread_id,
+        internal_date=internal_dt,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        recipient_emails=recipient_emails,
+        subject=subject,
+        rfc_message_id=rfc_msg_id,
+        headers=headers,
+        label_ids=label_ids,
+        snippet=snippet,
+        plain_body=body_text,
+        dsn_failed_recipients=dsn_failed,
+    )
 
 
 class GmailAPIClient:
@@ -315,14 +468,137 @@ class GmailAPIClient:
             label_ids=label_ids,
         )
 
+    async def get_profile(
+        self,
+        *,
+        user_id: uuid.UUID,
+        account_email: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Fetch the authenticated user's Gmail emailAddress and current historyId."""
+        cred, access_token = await self._load_and_ensure_access_token(
+            user_id=user_id,
+            account_email=account_email,
+        )
+        resp = await self._request(
+            "GET",
+            "/users/me/profile",
+            access_token=access_token,
+        )
+        if resp.status_code == 401:
+            _, access_token = await self._load_and_ensure_access_token(
+                user_id=user_id,
+                account_email=cred.account_email,
+                force_refresh=True,
+            )
+            resp = await self._request(
+                "GET",
+                "/users/me/profile",
+                access_token=access_token,
+            )
+        if resp.status_code >= 400:
+            raise GmailSenderError(f"Gmail profile lookup failed (HTTP {resp.status_code}).")
+        try:
+            data = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise GmailSenderError("Gmail profile returned non-JSON payload.") from exc
+        if not isinstance(data, dict):
+            raise GmailSenderError("Unexpected Gmail profile response payload.")
+        email_addr = str(data.get("emailAddress") or cred.account_email).strip().lower()
+        history_raw = data.get("historyId")
+        history_id = str(history_raw).strip() if history_raw is not None else None
+        return email_addr, (history_id or None)
+
+    async def list_history(
+        self,
+        *,
+        user_id: uuid.UUID,
+        start_history_id: str,
+        account_email: str | None = None,
+        history_types: Sequence[str] = ("messageAdded",),
+        max_pages: int = 5,
+    ) -> tuple[set[str], str | None]:
+        """Poll Gmail history.list since `start_history_id`, returning touched threadIds."""
+        cred, access_token = await self._load_and_ensure_access_token(
+            user_id=user_id,
+            account_email=account_email,
+        )
+        touched_threads: set[str] = set()
+        latest_history_id: str | None = start_history_id
+        page_token: str | None = None
+
+        for _ in range(max(1, max_pages)):
+            params: list[tuple[str, str | int | float | bool | None]] = [
+                ("startHistoryId", start_history_id),
+                ("maxResults", 100),
+            ]
+            for ht in history_types:
+                params.append(("historyTypes", ht))
+            if page_token:
+                params.append(("pageToken", page_token))
+
+            resp = await self._request(
+                "GET",
+                "/users/me/history",
+                access_token=access_token,
+                params=params,
+            )
+            if resp.status_code == 401:
+                _, access_token = await self._load_and_ensure_access_token(
+                    user_id=user_id,
+                    account_email=cred.account_email,
+                    force_refresh=True,
+                )
+                resp = await self._request(
+                    "GET",
+                    "/users/me/history",
+                    access_token=access_token,
+                    params=params,
+                )
+            if resp.status_code == 404:
+                raise GmailHistoryExpiredError(
+                    f"Gmail historyId {start_history_id} expired (HTTP 404)."
+                )
+            if resp.status_code >= 400:
+                raise GmailSenderError(f"Gmail history.list failed (HTTP {resp.status_code}).")
+            try:
+                data = resp.json() if resp.content else {}
+            except ValueError as exc:
+                raise GmailSenderError("Gmail history.list returned non-JSON payload.") from exc
+            if not isinstance(data, dict):
+                raise GmailSenderError("Unexpected Gmail history.list response payload.")
+
+            if data.get("historyId") is not None:
+                latest_history_id = str(data["historyId"]).strip() or latest_history_id
+
+            for record in data.get("history") or []:
+                if not isinstance(record, dict):
+                    continue
+                for added in record.get("messagesAdded") or []:
+                    if not isinstance(added, dict):
+                        continue
+                    msg = added.get("message")
+                    if isinstance(msg, dict) and msg.get("threadId"):
+                        touched_threads.add(str(msg["threadId"]).strip())
+                for msg in record.get("messages") or []:
+                    if isinstance(msg, dict) and msg.get("threadId"):
+                        touched_threads.add(str(msg["threadId"]).strip())
+
+            next_token = data.get("nextPageToken")
+            if not next_token:
+                break
+            page_token = str(next_token)
+
+        return touched_threads, latest_history_id
+
     async def get_thread(
         self,
         *,
         user_id: uuid.UUID,
         gmail_thread_id: str,
         account_email: str | None = None,
+        fmt: str = "metadata",
     ) -> dict[str, Any]:
-        """Fetch Gmail thread metadata/messages for threading or watcher inspection."""
+        """Fetch Gmail thread metadata or full messages for threading or watcher inspection."""
         cred, access_token = await self._load_and_ensure_access_token(
             user_id=user_id,
             account_email=account_email,
@@ -331,7 +607,7 @@ class GmailAPIClient:
             "GET",
             f"/users/me/threads/{gmail_thread_id}",
             access_token=access_token,
-            params=[("format", "metadata")],
+            params=[("format", fmt)],
         )
         if resp.status_code == 401:
             _, access_token = await self._load_and_ensure_access_token(
@@ -343,7 +619,7 @@ class GmailAPIClient:
                 "GET",
                 f"/users/me/threads/{gmail_thread_id}",
                 access_token=access_token,
-                params=[("format", "metadata")],
+                params=[("format", fmt)],
             )
         if resp.status_code >= 400:
             raise GmailSenderError(f"Gmail threads.get failed (HTTP {resp.status_code}).")
