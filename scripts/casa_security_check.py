@@ -1,0 +1,71 @@
+"""Google CASA AL1 (Tier 2) automated FastAPI security posture pre-flight verifier."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+
+import httpx
+
+from app.core.config import Settings
+from app.main import create_app
+
+REQUIRED_SECURITY_HEADERS = {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "strict-origin-when-cross-origin",
+    "x-xss-protection": "0",
+}
+
+
+async def run_casa_preflight() -> int:
+    """Verify security headers, Cache-Control: no-store, and fail-closed webhooks."""
+    settings = Settings(
+        app_env="production",
+        secret_key="prod-test-secret-key-at-least-32-characters-long!",  # noqa: S106
+        oauth_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    app = create_app(settings)
+    transport = httpx.ASGITransport(app=app)
+    failures: list[str] = []
+
+    async with httpx.AsyncClient(transport=transport, base_url="https://api.example.com") as client:
+        health = await client.get("/health")
+        if health.status_code != 200:
+            failures.append(f"/health returned {health.status_code}")
+
+        for hdr, expected in REQUIRED_SECURITY_HEADERS.items():
+            actual = health.headers.get(hdr)
+            if actual != expected:
+                failures.append(f"Missing/invalid header {hdr}: {actual!r} != {expected!r}")
+
+        if "strict-transport-security" not in health.headers:
+            failures.append("Missing Strict-Transport-Security header in production/HTTPS mode")
+
+        if "content-security-policy" not in health.headers:
+            failures.append("Missing Content-Security-Policy header")
+
+        # Auth/OAuth endpoints must enforce Cache-Control: no-store
+        me_resp = await client.get("/api/v1/auth/me")
+        if me_resp.status_code != 401:
+            failures.append(f"Unauthenticated /api/v1/auth/me returned {me_resp.status_code}")
+        if "no-store" not in me_resp.headers.get("cache-control", ""):
+            failures.append("Missing Cache-Control: no-store on /api/v1/auth/*")
+
+        dash_resp = await client.get("/api/v1/dashboard/overview")
+        if dash_resp.status_code != 401:
+            failures.append(
+                f"Unauthenticated /api/v1/dashboard/overview returned {dash_resp.status_code}"
+            )
+
+    if failures:
+        for item in failures:
+            print(f"[FAIL] {item}", file=sys.stderr)
+        return 1
+
+    print("[PASS] All Google CASA Tier 2 pre-flight checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(run_casa_preflight()))

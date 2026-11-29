@@ -1,0 +1,12 @@
+# OWASP ZAP Baseline rules configuration for Google CASA AL1 (Tier 2) pre-scan.
+# Format: <rule_id>\t<IGNORE|WARN|FAIL>\t<notes>
+10010	WARN	Cookie No HttpOnly Flag (evaluated per endpoint)
+10011	WARN	Cookie Without Secure Flag (expected on localhost HTTP; enforced in staging/prod)
+10015	WARN	Re-examine Cache-control Directives (API returns no-store on OAuth/Auth)
+10021	FAIL	X-Content-Type-Options Header Missing
+10020	FAIL	Anti-clickjacking Header Missing
+10035	WARN	Strict-Transport-Security Header Not Set (localhost HTTP only; enforced in prod)
+10038	FAIL	Content Security Policy (CSP) Header Not Set
+10096	WARN	Timestamp Disclosure
+10098	FAIL	Cross-Domain Misconfiguration
+10202	WARN	Absence of Anti-CSRF Tokens (stateless Bearer / Signed Cookie + OAuth state)

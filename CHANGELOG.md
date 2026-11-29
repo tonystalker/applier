@@ -566,3 +566,70 @@ uv run mypy backend/app
 # 2. Run all unit + integration tests (including Part 9 4-case watcher, OOO edge cases, bounce recovery & social fallback)
 uv run pytest -v
 ```
+
+---
+
+## [Part 10] — Web App Trust Front-Door, Sendblue (iMessage/RCS) Adapter, Billing (MoR) & Production Hardening (2026-11-29)
+
+### 1. What Was Built
+- Extended configuration, dependencies, and environment docs (`pyproject.toml`, `backend/app/core/config.py`, `.env.example`, `Makefile`, `.gitignore`):
+  - Added `python-multipart` for resume PDF multipart uploads, Sendblue settings (`SENDBLUE_WEBHOOK_SECRET`, `SENDBLUE_FROM_NUMBER`, `SENDBLUE_BASE_URL`), Dodo Payments & Paddle MoR settings (`BILLING_DEFAULT_PROVIDER`, `DODO_*`, `PADDLE_*`), and hardening/session controls (`FRONTEND_URL`, `SESSION_TTL_SECONDS`, `RATE_LIMIT_*`, `MAX_WEBHOOK_BODY_BYTES`).
+- Created pure domain contracts (`backend/app/domain/billing.py`, `backend/app/domain/saas.py`, exported in `backend/app/domain/__init__.py`):
+  - `BillingProvider` (`dodo`, `paddle`), `SubscriptionStatus`, `PlanEntitlement`, `PLAN_ENTITLEMENTS` (`FREE` 0/day, `WEEKLY_SPRINT` 10/day, `JOB_PRO` 15/day, `GROWTH` 30/day), `BillingSubscriptionRecord`, `BillingWebhookEvent`, `CheckoutSessionResult`, `resolve_plan_tier_from_hint()`, `should_downgrade_to_free()`.
+  - `SendblueServiceType` (`iMessage`, `RCS`, `SMS`), `normalize_e164_phone()`, `generate_verification_code()`, `extract_verify_code()`, `SendblueVerifyChallenge`, `ChannelOptionStatus`, `LedgerRowView`, `PlaybookAnalyticsRow`, and `DashboardAnalyticsSummary`.
+- Extended persistence & channel identity stores (`backend/app/db/repositories.py`, `backend/app/services/channel_identity.py`):
+  - `WorkspaceRepository.get_or_create_user_by_email()`, `get_user_by_id()`, `get_user_by_email()`, `update_user_plan_tier()` (syncing `User.plan_tier` and `Workspace.daily_cap`), `EmailTypeRepository.deactivate_workspace_playbook()`, and `ApplicationLedgerRepository.get_dashboard_ledger_and_analytics()`.
+  - `ChannelIdentityStore.create_verify_code()`, `consume_verify_code()`, and `list_connected_channels()` across Redis and in-memory implementations.
+- Built Sendblue (iMessage/RCS/SMS) adapter and inbound-first Verify webhook (`backend/app/adapters/sendblue.py`, `backend/app/api/webhooks/sendblue.py`, `backend/app/api/webhooks/telegram.py`, `backend/app/api/webhooks/__init__.py`):
+  - `SendblueAdapter` verifying `X-Sendblue-Signature` HMAC-SHA256 / `sb-signing-secret`, parsing `iMessage`/`RCS`/`SMS` payloads and audio/PDF `media_url` attachments with SSRF guards, and rendering clean plain-text mobile cards via `POST /api/send-message`.
+  - `POST /api/v1/webhooks/sendblue/webhook` supporting inbound-first 6-character `Sendblue Verify` linking and automatic routing into `MessageIntakeService` (Groq Whisper STT + 4s Redis debouncer).
+- Built Merchant of Record billing service & webhooks (`backend/app/services/billing.py`, `backend/app/api/webhooks/billing.py`):
+  - `verify_dodo_webhook_signature()` (Standard Webhooks + `X-Dodo-Signature`), `verify_paddle_webhook_signature()` (`Paddle-Signature`), `parse_dodo_webhook_event()`, `parse_paddle_webhook_event()`, `RedisBillingStore` (atomic webhook deduplication), and `BillingService` managing checkout sessions (`Dodo` / `Paddle`) and real-time daily send quota enforcement.
+- Built Web App auth, Trust Front-Door REST API, and Next.js 15 frontend (`backend/app/services/web_auth.py`, `backend/app/api/auth.py`, `backend/app/api/dashboard.py`, `frontend/`):
+  - Signed HMAC-SHA256 session tokens (`Bearer` + `HttpOnly` cookie) with Redis OTP magic-link verification (`dev_code` strictly suppressed in `staging`/`production`), token revocation, and strict `get_authenticated_context` tenant isolation.
+  - `/api/v1/dashboard/*` endpoints for overview, `JOB_HUNT` / `PRODUCT_MARKETING` mode switching, SSRF-guarded link ingestion, PDF resume upload, custom `email_types` playbook editing, live Layer 3 Application Ledger & reply analytics, **"Pick Your Daily Copilot Channel"**, and MoR billing checkout.
+  - Complete `frontend/` Next.js 15 + React 19 + TypeScript + Tailwind CSS application (`AuthGate`, `OnboardingView`, `PlaybookEditor`, `LedgerAnalytics`, `ChannelSelector`, `BillingPanel`, `TrustDashboard`) + Vitest / React Testing Library suite (`frontend/tests/TrustDashboard.test.tsx`).
+- Added Production & Google CASA Tier 2 Hardening (`backend/app/core/hardening.py`, `backend/app/main.py`, `scripts/casa_security_check.py`, `scripts/casa_zap_baseline.sh`, `scripts/casa_zap_rules.tsv`, `CONTRIBUTING.md`, `ARCHITECTURE.md`):
+  - OWASP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`, and `Cache-Control: no-store` on `/api/v1/auth/*` and `/api/v1/oauth/*`), Redis-backed fixed-window rate limiting (`429` + `Retry-After`), webhook `Content-Length` size caps (`413`), and automated CASA preflight + OWASP ZAP baseline scripts.
+- Added unit and integration tests:
+  - `tests/unit/test_sendblue_and_billing_domain.py`
+  - `tests/integration/test_web_auth_dashboard_sendblue_billing_hardening.py`
+  - `frontend/tests/TrustDashboard.test.tsx`
+
+### 2. High-Level & Low-Level Design Summary
+- **HLD:** US/EU users land on the Next.js Trust Front-Door (`frontend/`), authenticate via 6-digit magic-link codes (`auth.py`), connect Gmail with minimal scopes (`gmail.send`, `gmail.readonly`), upload their resume PDF & proof links, choose `JOB_HUNT` or `PRODUCT_MARKETING` mode, customize `email_types` playbooks, monitor live Layer 3 reply analytics, and pick their daily copilot channel (Slack OAuth, Sendblue iMessage/RCS via inbound-first `Verify`, or Telegram). Meanwhile, Dodo Payments / Paddle MoR webhooks synchronize `User.plan_tier` and `Workspace.daily_cap` in real time, and every API/webhook request passes through FastAPI's OWASP security header, payload-limit, and Redis rate-limit middleware.
+- **LLD:**
+  - `resolve_request_settings(request.app.state)` ensures app-scoped `Settings` govern `dev_code` suppression, cookie `Secure` flags, and webhook secrets across multi-config test and production deployments.
+  - `get_authenticated_context()` extracts Bearer/cookie tokens before checking `WebSessionService` so unauthenticated requests fail closed with `401` rather than `503`.
+  - `BillingService.process_webhook()` deduplicates by `(provider, event_id)` in Redis (`SET NX`), resolves `user_id` via metadata/customer index/email, and updates `User.plan_tier` + `Workspace.daily_cap` atomically so `WarmupRateLimiter` immediately enforces `0/10/15/30` daily send limits.
+- **Behind the Scenes:** Sendblue inbound-first `Verify` issues a 6-character code stored in Redis (`channel:verify:sendblue:{CODE}`) with a 15-minute TTL. When the user texts that code to the dedicated Sendblue number from iMessage or RCS, `sendblue_webhook()` atomically consumes the code via `GETDEL`, binds their E.164 phone number to `(tenant_id, workspace_id)`, sets `PreferredChat` to `SENDBLUE`, sends a welcome confirmation, and routes subsequent voice memos (`media_url` `.m4a`/`.caf`) straight into Groq Whisper Turbo + the 4s Redis debouncer.
+
+### 3. Architectural Decisions — Why We Built It This Way
+- **Decision A: Web App Trust Front-Door + "Pick Your Daily Copilot Channel" Selector for US/EU Conversion**
+  - **Rationale:** Western US and European professionals will not grant Gmail OAuth access to an anonymous chat bot. A clean Next.js Trust Front-Door explaining minimal scopes, Fernet encryption, and approval-first sending establishes buyer trust while letting users choose their daily habit channel (Slack for B2B/tech, Sendblue iMessage/RCS for US consumers, Telegram for global power users).
+- **Decision B: Sendblue ($100/mo Inbound-First `Verify`) Before Branded Carrier SimplyRCS ($1,050+ Upfront)**
+  - **Rationale:** Sendblue ships in under an hour with $0 setup, native iMessage blue bubbles + RCS + voice memos, and breaks even at 4–6 paying subscribers, whereas SimplyRCS requires $1,050–$1,250+ upfront carrier/10DLC fees and 2–4 weeks of vetting. Because the core brain sits behind `ChannelAdapter`, SimplyRCS or WhatsApp can be swapped in during Phase 3 without changing LangGraph or memory code.
+- **Decision C: Merchant of Record (Dodo Payments / Paddle) vs. Raw Stripe**
+  - **Rationale:** Selling globally across US states and the EU triggers complex sales tax and VAT registration/remittance obligations from early revenue. Offloading tax compliance, invoicing, and chargebacks to an MoR (Dodo Payments or Paddle) keeps global expansion frictionless while preserving 70–85% gross margins.
+
+### 4. Rejected Alternatives — Why NOT the Other Way
+- **Alternative A: Bot-Only Onboarding With No Web Dashboard Before Gmail OAuth**
+  - **Why Rejected:** High drop-off among US/EU buyers when prompted to authorize Gmail from a raw chat link, and poor ergonomics for editing multi-field `email_types` JSON playbooks or inspecting reply analytics.
+- **Alternative B: Paying $1,050+ Upfront for SimplyRCS + 10DLC Carrier Vetting on Day 1**
+  - **Why Rejected:** Burns capital and delays launch by 2–4 weeks before validating consumer texting demand, whereas Sendblue validates US iMessage/RCS demand immediately at $100/mo.
+- **Alternative C: Raw Stripe Integration Without MoR Tax Handling**
+  - **Why Rejected:** Forces the founder to register, calculate, and remit US state sales tax and EU VAT across dozens of jurisdictions manually.
+
+### 5. Verification & How to Review / Test
+```bash
+# 1. Backend lint, format check, strict mypy, full pytest suite & CASA preflight
+uv run ruff format --check backend tests
+uv run ruff check backend tests
+uv run mypy backend/app
+uv run pytest -v
+uv run python scripts/casa_security_check.py
+
+# 2. Frontend typecheck, lint, Vitest unit tests, and Next.js production build
+cd frontend && npm run typecheck && npm run lint && npm test && npm run build
+```
+

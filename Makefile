@@ -1,4 +1,4 @@
-.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl run-morning-drop run-send-queue run-followup run-inbox-watcher gen-key
+.PHONY: help install lint format typecheck test test-unit up down logs migrate run-api run-worker run-recrawl run-morning-drop run-send-queue run-followup run-inbox-watcher gen-key frontend-install frontend-check run-frontend casa-check zap-baseline
 
 help:
 	@echo "Available commands:"
@@ -18,6 +18,11 @@ help:
 	@echo "  make run-send-queue   Start jittered Gmail send queue worker"
 	@echo "  make run-followup     Start 3/4/5-day follow-up scheduler worker"
 	@echo "  make run-inbox-watcher Start 4-case Gmail inbox watcher worker"
+	@echo "  make frontend-install Install Next.js frontend dependencies"
+	@echo "  make frontend-check   Run frontend typecheck, lint, test, and build"
+	@echo "  make run-frontend     Start Next.js frontend dev server"
+	@echo "  make casa-check       Run Google CASA Tier 2 security preflight check"
+	@echo "  make zap-baseline     Run OWASP ZAP baseline scan via Docker"
 	@echo "  make gen-key          Generate a new Fernet encryption key"
 
 install:
@@ -74,3 +79,18 @@ run-inbox-watcher:
 
 gen-key:
 	uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+
+frontend-install:
+	cd frontend && npm install
+
+frontend-check:
+	cd frontend && npm run typecheck && npm run lint && npm test && npm run build
+
+run-frontend:
+	cd frontend && npm run dev
+
+casa-check:
+	uv run python scripts/casa_security_check.py
+
+zap-baseline:
+	bash scripts/casa_zap_baseline.sh http://host.docker.internal:8000

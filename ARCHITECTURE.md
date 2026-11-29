@@ -30,19 +30,24 @@ This monorepo implements a **global, channel-agnostic, voice-first, human-in-the
 applier/
 ├── CHANGELOG.md                                # Living part-by-part build & ADR decision log
 ├── ARCHITECTURE.md                             # Maintained system overview & onboarding guide
+├── CONTRIBUTING.md                             # 15-minute contributor & security onboarding guide
 ├── alembic.ini                                 # Async Alembic configuration
 ├── docker-compose.yml                          # Local Postgres (pgvector:pg16) + Redis 7 + API/Worker
 ├── Dockerfile                                  # Python 3.12 container image
-├── Makefile                                    # lint, typecheck, test, migrate, run-api, worker targets
+├── Makefile                                    # lint, typecheck, test, migrate, run-api, frontend-check, casa-check
 ├── pyproject.toml                              # uv/PEP 621 dependencies, ruff, mypy strict, pytest
 ├── .env.example                                # Documented environment variables
+├── scripts/
+│   ├── casa_security_check.py                  # Automated Google CASA Tier 2 preflight verifier
+│   ├── casa_zap_baseline.sh                    # OWASP ZAP baseline container scan script
+│   └── casa_zap_rules.tsv                      # ZAP scan policy rules
 ├── backend/
 │   ├── alembic/                                # Async DB migrations (20261128_0001 initial schema)
 │   └── app/
-│       ├── main.py                             # FastAPI entrypoint, lifespan wiring, request-ID middleware
-│       ├── core/                               # config.py, logging.py, crypto.py, security.py
+│       ├── main.py                             # FastAPI entrypoint, lifespan wiring, security & rate-limit middleware
+│       ├── core/                               # config.py, logging.py, crypto.py, security.py, hardening.py
 │       ├── domain/                             # Pure models: enums, memory, channels, crawler, agent,
-│       │                                       # discovery, drafting, email_dispatch, inbox_watcher
+│       │                                       # discovery, drafting, email_dispatch, inbox_watcher, billing, saas
 │       ├── db/                                 # base.py, session.py, models.py, repositories.py
 │       ├── memory/                             # store.py, crawlers.py, distiller.py, pipeline.py
 │       ├── agents/                             # context.py, profile_manager.py, tools.py,
@@ -52,13 +57,20 @@ applier/
 │       │                                       # contact_waterfall.py, matching.py, micro_audit.py,
 │       │                                       # drafter.py, hitl_router.py, gmail_oauth.py,
 │       │                                       # gmail_sender.py, send_queue.py, followup_engine.py,
-│       │                                       # calendar_service.py, reply_prep.py, inbox_watcher.py
-│       ├── adapters/                           # base.py, registry.py, slack.py, telegram.py
+│       │                                       # calendar_service.py, reply_prep.py, inbox_watcher.py,
+│       │                                       # web_auth.py, billing.py
+│       ├── adapters/                           # base.py, registry.py, slack.py, telegram.py, sendblue.py
 │       ├── workers/                            # __main__.py, debounce_worker.py, recrawl_worker.py,
 │       │                                       # morning_drop_worker.py, send_queue_worker.py,
 │       │                                       # followup_worker.py, inbox_watcher_worker.py
-│       └── api/                                # health.py, oauth_google.py, webhooks/{slack,telegram,exa}.py
-├── frontend/                                   # Next.js / React trust front-door (planned Part 10)
+│       └── api/                                # health.py, auth.py, dashboard.py, oauth_google.py,
+│                                               # webhooks/{slack,telegram,sendblue,billing,exa}.py
+├── frontend/                                   # Next.js 15 / React 19 / TypeScript Trust Front-Door
+│   ├── src/app/                                # layout.tsx, globals.css, page.tsx
+│   ├── src/components/                         # AuthGate, OnboardingView, PlaybookEditor,
+│   │                                           # LedgerAnalytics, ChannelSelector, BillingPanel, TrustDashboard
+│   ├── src/lib/                                # api.ts, types.ts
+│   └── tests/                                  # TrustDashboard.test.tsx (Vitest + RTL)
 └── tests/
     ├── conftest.py
     ├── unit/
@@ -68,21 +80,25 @@ applier/
 
 ---
 
-## 3. High-Level System Topology (Parts 1–9)
+## 3. High-Level System Topology (Parts 1–10)
 
 ```mermaid
 flowchart LR
-    Slack["Slack (Events / Block Kit / OAuth2)"] -->|"HMAC-SHA256"| API["FastAPI App (app.main)"]
+    WebApp["Next.js Trust Front-Door (frontend/)"] -->|"Signed Session / Bearer + HttpOnly Cookie"| API["FastAPI App + Security Headers + Rate Limiter"]
+    Slack["Slack (Events / Block Kit / OAuth2)"] -->|"HMAC-SHA256"| API
     Telegram["Telegram (Updates / Inline Keyboards)"] -->|"Secret Token"| API
+    Sendblue["Sendblue (iMessage / RCS / SMS + Verify)"] -->|"HMAC-SHA256 / Secret"| API
+    MoR["Dodo Payments / Paddle (MoR Billing)"] -->|"Standard Webhooks / Paddle-Signature"| API
     GoogleOAuth["Google OAuth2 (/api/v1/oauth/google/*)"] -->|"Encrypted Tokens"| API
     ExaMon["Exa Monitors Webhook"] -->|"X-Exa-Signature HMAC"| API
-    API -->|"Verify & Resolve Tenant"| Identity["ChannelIdentityStore (Encrypted Bot Tokens)"]
+    API -->|"Sync PlanTier & Daily Quotas"| Billing["BillingService (FREE / WEEKLY_SPRINT / JOB_PRO / GROWTH)"]
+    API -->|"Verify & Resolve Tenant"| Identity["ChannelIdentityStore (Encrypted Bot Tokens + Verify Codes)"]
     API -->|"BUTTON_ACTION (Immediate)"| Intake["MessageIntakeService"]
     API -->|"MESSAGE Burst"| Intake
     API -->|"Ingest Startups"| Discovery["SharedDiscoveryService"]
-    Intake -->|"First message ack"| Adapters["AdapterRegistry (Slack / Telegram)"]
+    Intake -->|"First message ack"| Adapters["AdapterRegistry (Slack / Telegram / Sendblue)"]
     Intake -->|"HITL Button Resume"| Bridge["OutreachHITLChannelBridge"]
-    Intake -->|"Audio (.ogg)"| STT["Groq Whisper Turbo"]
+    Intake -->|"Audio (.ogg / .m4a / .caf)"| STT["Groq Whisper Turbo"]
     Intake -->|"PDF + Resume Bytes"| PDF["pypdf Extractor + TenantMemoryStore"]
     Intake -->|"RPUSH + 4s Sliding ZSET"| Redis[("Redis 7 Alpine")]
     Worker["DebounceWorker (--mode debounce)"] -->|"WATCH/MULTI Pop MergedTurn"| Redis
@@ -174,6 +190,13 @@ flowchart LR
 - **Gmail Polling, Google Calendar & Reply Prep (`services/gmail_sender.py`, `services/calendar_service.py`, `services/reply_prep.py`):** `GmailAPIClient` adds `get_profile()`, `list_history()` (with HTTP 404 expired-`historyId` recovery), `get_thread(fmt="full")`, and `parse_gmail_message()` (decoding nested MIME + `message/delivery-status` DSN parts). `GoogleCalendarService` queries `calendar/v3/freeBusy` when authorized (falling back cleanly to suggested business-hour slots when Calendar scope is absent). `ReplyPrepService` builds 60-second Reply Prep Briefs (company/funding summary, founder context, 3 likely questions, and 2 one-tap reply drafts wired through `ReplyBriefActionHandler` in `OutreachHITLChannelBridge`) plus 2-line LinkedIn/X DM cards.
 - **4-Case State Machine & Social Fallback Worker (`services/inbox_watcher.py`, `workers/inbox_watcher_worker.py`):** `GmailInboxWatcherService` (`--mode inbox-watcher` / `make run-inbox-watcher`) monitors `ACTIVE` and `OOO_PAUSED` threads: (1) `FOUNDER_REPLY` marks `REPLIED`, cancels queued follow-ups in Redis & SQL, and pushes the instant Reply Prep Brief; (2) `USER_MANUAL_REPLY` detects the user's own Gmail address outside `sent_emails`, marks `USER_HANDLING`, and cancels follow-ups; (3) `OOO_PAUSED` extracts the return date, pauses until `return_date + 1 day`, and auto-resumes when due; (4) `BOUNCED` globally flags `shared_contacts.is_bounced=True`, resolves an unsaturated verified co-founder via `ContactWaterfallService`, and triggers a fresh HITL approval card. For `ACTIVE` threads unreplied after Follow-Up #1 + `social_fallback_delay_days`, pushes a 2-line LinkedIn/X DM card with a direct profile URL button (`url=...`) once per thread.
 
+### 3.9 Web App Trust Front-Door, Sendblue (iMessage/RCS), MoR Billing & CASA Hardening (Part 10)
+- **Domain Contracts (`domain/billing.py`, `domain/saas.py`):** `BillingProvider` (`dodo`, `paddle`), `SubscriptionStatus`, `PlanEntitlement`, `PLAN_ENTITLEMENTS` (`FREE` 0/day, `WEEKLY_SPRINT` 10/day, `JOB_PRO` 15/day, `GROWTH` 30/day), `BillingSubscriptionRecord`, `BillingWebhookEvent`, `CheckoutSessionResult`, `normalize_e164_phone()`, `generate_verification_code()`, `extract_verify_code()`, `SendblueVerifyChallenge`, `LedgerRowView`, and `DashboardAnalyticsSummary`.
+- **Web App Trust Front-Door (`frontend/`, `services/web_auth.py`, `api/auth.py`, `api/dashboard.py`):** Signed HMAC-SHA256 session tokens (`Bearer` + `HttpOnly` cookie) with Redis OTP magic-link verification and token revocation (`POST /api/v1/auth/*`). Tenant-isolated `/api/v1/dashboard/*` endpoints power the Next.js 15 App (`frontend/`) for Gmail OAuth connect/revoke, `JOB_HUNT` / `PRODUCT_MARKETING` workspace switching, SSRF-guarded link ingestion, PDF resume upload, custom `email_types` playbook editing, live Layer 3 Application Ledger & reply analytics, and **"Pick Your Daily Copilot Channel"** selection.
+- **Sendblue Adapter (`adapters/sendblue.py`, `api/webhooks/sendblue.py`):** Supports `iMessage`, `RCS`, and `SMS` with HMAC-SHA256 / `sb-signing-secret` webhook verification, inbound-first 6-character `Sendblue Verify` phone linking (`POST /api/v1/dashboard/channels/sendblue/verify-code`), SSRF-guarded audio/PDF `media_url` downloading into Groq Whisper Turbo + 4s debouncing, and clean plain-text card rendering (`POST /api/send-message`).
+- **Merchant of Record Billing (`services/billing.py`, `api/webhooks/billing.py`):** `verify_dodo_webhook_signature()` (Standard Webhooks + `X-Dodo-Signature`), `verify_paddle_webhook_signature()` (`Paddle-Signature` `ts=...;h1=...`), Redis-backed idempotent webhook deduplication, checkout creation, and real-time PostgreSQL `User.plan_tier` + `Workspace.daily_cap` synchronization enforced by `WarmupRateLimiter`.
+- **Production & Google CASA Tier 2 Hardening (`core/hardening.py`, `scripts/casa_security_check.py`, `scripts/casa_zap_baseline.sh`, `CONTRIBUTING.md`):** Adds OWASP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`, and `Cache-Control: no-store` on `/api/v1/auth/*` and `/api/v1/oauth/*`), Redis-backed fixed-window rate limiting (`429` + `Retry-After`, exempting `/health` & `/ready`), webhook `Content-Length` payload caps (`413`), and automated CASA preflight + OWASP ZAP baseline scripts.
+
 ---
 
 ## 4. Local Quickstart (15-Minute Onboarding)
@@ -181,10 +204,12 @@ flowchart LR
 1. **Copy environment config:**
    ```bash
    cp .env.example .env
+   cp frontend/.env.example frontend/.env.local
    ```
-2. **Install dependencies with `uv`:**
+2. **Install dependencies (`uv` + `npm`):**
    ```bash
    uv sync --all-groups
+   cd frontend && npm install && cd ..
    ```
 3. **Start local PostgreSQL (`pgvector`) and Redis:**
    ```bash
@@ -194,16 +219,19 @@ flowchart LR
    ```bash
    uv run alembic upgrade head
    ```
-5. **Run quality checks:**
+5. **Run quality checks (backend + CASA preflight + frontend):**
    ```bash
    uv run ruff format --check backend tests
    uv run ruff check backend tests
    uv run mypy backend/app
    uv run pytest -v
+   uv run python scripts/casa_security_check.py
+   cd frontend && npm run typecheck && npm run lint && npm test && npm run build
    ```
-6. **Boot the API server & background workers (each in its own terminal):**
+6. **Boot the API server, Next.js Trust Front-Door & background workers (each in its own terminal):**
    ```bash
    uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
+   cd frontend && npm run dev
    uv run python -m app.workers --mode debounce
    uv run python -m app.workers --mode morning-drop
    uv run python -m app.workers --mode send-queue
@@ -211,12 +239,10 @@ flowchart LR
    uv run python -m app.workers --mode inbox-watcher
    uv run python -m app.workers --mode recrawl
    ```
-   Then verify `http://localhost:8000/health` and `http://localhost:8000/ready`.
+   Then verify `http://localhost:8000/health`, `http://localhost:8000/ready`, and `http://localhost:3000`.
 
 ---
 
-## 5. Build Progress & Remaining Roadmap
+## 5. Build Progress (Parts 1–10 Complete)
 
-- **Implemented (Parts 1–9):** Core foundation, PostgreSQL + `pgvector` schema & 3-layer memory, Slack & Telegram adapters with 4s Redis debouncer + Groq Whisper STT + `pypdf`, multi-source link crawler & Proof-Card distiller + weekly re-crawl, conversational LangGraph onboarding & Rules-That-Replace agent, dual-mode startup discovery + verified-only contact waterfall + 14-day anti-saturation + Morning Drop worker, zero-slop drafter + micro-audit + durable LangGraph HITL approval loop, minimal-scope Google OAuth2 + warm-up jittered Gmail dispatcher + Day +3/+7/+12 follow-up engine, and the 4-case Gmail inbox watcher + 60-second Reply Prep Briefs + Google Calendar free slots + manual-send Social Fallback DMs.
-- **Planned (Part 10):**
-  - **Part 10:** Next.js Trust Front-Door (`frontend/`), Sendblue (iMessage/RCS/SMS) adapter, Merchant of Record billing webhooks (Dodo/Paddle), and Google CASA Tier 2 production hardening.
+- **Implemented (Parts 1–10):** Core foundation, PostgreSQL + `pgvector` schema & 3-layer memory, Slack & Telegram adapters with 4s Redis debouncer + Groq Whisper STT + `pypdf`, multi-source link crawler & Proof-Card distiller + weekly re-crawl, conversational LangGraph onboarding & Rules-That-Replace agent, dual-mode startup discovery + verified-only contact waterfall + 14-day anti-saturation + Morning Drop worker, zero-slop drafter + micro-audit + durable LangGraph HITL approval loop, minimal-scope Google OAuth2 + warm-up jittered Gmail dispatcher + Day +3/+7/+12 follow-up engine, 4-case Gmail inbox watcher + 60-second Reply Prep Briefs + Google Calendar free slots + manual-send Social Fallback DMs, Next.js Trust Front-Door (`frontend/`), Sendblue (`iMessage`/`RCS`/`SMS`) adapter with inbound-first `Verify`, Merchant of Record billing webhooks (Dodo Payments / Paddle), and Google CASA Tier 2 production hardening (`CONTRIBUTING.md`, security headers, rate limiting, OWASP ZAP baseline).
