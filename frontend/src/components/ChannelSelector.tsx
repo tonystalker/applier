@@ -12,8 +12,6 @@ import type {
 
 interface ChannelSelectorProps {
   token: string | null;
-  userId: string;
-  workspaceId: string;
   preferredChannel: ChannelType;
   channels: ChannelOptionStatus[];
   onRefresh: () => Promise<void>;
@@ -21,8 +19,6 @@ interface ChannelSelectorProps {
 
 export function ChannelSelector({
   token,
-  userId,
-  workspaceId,
   preferredChannel,
   channels,
   onRefresh,
@@ -84,7 +80,7 @@ export function ChannelSelector({
     setErrorMessage(null);
     setBusy(true);
     try {
-      const { install_url } = await apiClient.getSlackInstallUrl(userId, workspaceId);
+      const { install_url } = await apiClient.getSlackInstallUrl(token);
       window.location.assign(install_url);
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : "Could not start Slack OAuth.");

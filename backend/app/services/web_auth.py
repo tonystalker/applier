@@ -65,7 +65,9 @@ class WebSessionService:
         self._magic_ttl = magic_link_ttl_seconds
         self._clock = clock or time.time
         self._local_magic_codes: dict[str, tuple[str, str | None, int]] = {}
+        self._local_magic_attempts: dict[str, tuple[int, int]] = {}
         self._local_revoked: set[str] = set()
+        self._max_magic_attempts = 5
 
     @classmethod
     def from_settings(
@@ -90,14 +92,17 @@ class WebSessionService:
         code = f"{secrets.randbelow(900000) + 100000}"
         payload = json.dumps({"email": normalized_email, "full_name": full_name})
         key = f"auth:magic:{normalized_email}:{code}"
+        attempts_key = f"auth:magic_attempts:{normalized_email}"
         if self._redis is not None:
             await self._redis.set(key, payload, ex=self._magic_ttl)
+            await self._redis.delete(attempts_key)
         else:
             self._local_magic_codes[key] = (
                 normalized_email,
                 full_name,
                 int(self._clock()) + self._magic_ttl,
             )
+            self._local_magic_attempts.pop(normalized_email, None)
         return code
 
     async def consume_magic_code(
@@ -106,25 +111,44 @@ class WebSessionService:
         email: str,
         code: str,
     ) -> tuple[str, str | None] | None:
-        """Consume a single-use magic login code for email."""
+        """Consume a single-use magic login code for email with brute-force lockout."""
         normalized_email = email.strip().lower()
         cleaned_code = code.strip()
         if not normalized_email or not cleaned_code:
             return None
         key = f"auth:magic:{normalized_email}:{cleaned_code}"
+        attempts_key = f"auth:magic_attempts:{normalized_email}"
+
         if self._redis is not None:
+            raw_attempts = await self._redis.get(attempts_key)
+            if raw_attempts and int(raw_attempts) >= self._max_magic_attempts:
+                return None
             raw = await self._redis.getdel(key)
             if not raw:
+                count = int(await self._redis.incr(attempts_key))
+                if count == 1:
+                    await self._redis.expire(attempts_key, self._magic_ttl)
                 return None
+            await self._redis.delete(attempts_key)
             data: dict[str, Any] = json.loads(raw)
             return str(data["email"]), data.get("full_name")
 
+        now_sec = int(self._clock())
+        attempts, lock_exp = self._local_magic_attempts.get(normalized_email, (0, 0))
+        if now_sec <= lock_exp and attempts >= self._max_magic_attempts:
+            return None
         entry = self._local_magic_codes.pop(key, None)
         if entry is None:
+            next_attempts = (attempts + 1) if now_sec <= lock_exp else 1
+            self._local_magic_attempts[normalized_email] = (
+                next_attempts,
+                now_sec + self._magic_ttl,
+            )
             return None
         stored_email, full_name, exp = entry
-        if int(self._clock()) > exp:
+        if now_sec > exp:
             return None
+        self._local_magic_attempts.pop(normalized_email, None)
         return stored_email, full_name
 
     def issue_session_token(

@@ -193,6 +193,7 @@ class Settings(BaseSettings):
     rate_limit_auth_requests_per_minute: int = Field(default=20, ge=5, le=1000)
     rate_limit_webhook_requests_per_minute: int = Field(default=240, ge=10, le=20000)
     max_webhook_body_bytes: int = Field(default=1_048_576, ge=4096, le=10_485_760)
+    trust_proxy_headers: bool = False
 
     @property
     def use_json_logs(self) -> bool:

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { LogOut, ShieldCheck } from "lucide-react";
-import { apiClient } from "@/lib/api";
+import { ApiError, apiClient } from "@/lib/api";
 import type {
   BillingSummaryResponse,
   ChannelOptionStatus,
@@ -60,10 +60,16 @@ export function TrustDashboard() {
       setLedger(led);
       setChannelsState(ch);
       setBilling(bill);
-    } catch {
-      setLoadError("Session expired or API unreachable. Please sign in again.");
-      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-      setToken(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setLoadError("Session expired. Please sign in again.");
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        setToken(null);
+      } else {
+        setLoadError(
+          err instanceof ApiError ? err.message : "API temporarily unreachable. Please retry."
+        );
+      }
     }
   }, []);
 
@@ -175,6 +181,11 @@ export function TrustDashboard() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
+        {loadError && (
+          <div role="alert" className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+            {loadError}
+          </div>
+        )}
         {activeTab === "onboarding" && (
           <OnboardingView
             token={token}
@@ -197,8 +208,6 @@ export function TrustDashboard() {
         {activeTab === "channels" && channelsState && (
           <ChannelSelector
             token={token}
-            userId={overview.user.id}
-            workspaceId={overview.workspace.id}
             preferredChannel={channelsState.preferred_channel}
             channels={channelsState.channels}
             onRefresh={() => loadAll(token)}

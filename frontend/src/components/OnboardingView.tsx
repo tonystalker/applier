@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Briefcase,
   CheckCircle2,
@@ -39,6 +39,13 @@ export function OnboardingView({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setTargetRolesInput(overview.profile.target_roles.join(", "));
+    setSignOffInput(overview.profile.sign_off ?? "");
+    setDailyCapInput(String(overview.workspace.daily_cap));
+    setTimezoneInput(overview.workspace.timezone);
+  }, [overview]);
 
   async function handleModeSwitch(mode: WorkspaceMode) {
     setErrorMessage(null);
@@ -88,11 +95,7 @@ export function OnboardingView({
     setErrorMessage(null);
     setBusy(true);
     try {
-      const { authorize_url } = await apiClient.getGmailAuthorizeUrl(
-        overview.user.id,
-        overview.workspace.id,
-        includeCalendar
-      );
+      const { authorize_url } = await apiClient.getGmailAuthorizeUrl(token, includeCalendar);
       window.location.assign(authorize_url);
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : "Could not start Gmail OAuth.");
@@ -104,7 +107,7 @@ export function OnboardingView({
     setErrorMessage(null);
     setBusy(true);
     try {
-      await apiClient.revokeGmail(overview.user.id);
+      await apiClient.revokeGmail(token);
       setStatusMessage("Gmail OAuth token revoked.");
       await onRefresh();
     } catch (err) {
@@ -132,7 +135,8 @@ export function OnboardingView({
   }
 
   async function handleResumeUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
     setErrorMessage(null);
     setBusy(true);
@@ -145,6 +149,7 @@ export function OnboardingView({
     } catch (err) {
       setErrorMessage(err instanceof ApiError ? err.message : "Failed to upload resume PDF.");
     } finally {
+      inputEl.value = "";
       setBusy(false);
     }
   }

@@ -571,7 +571,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 bucket_info = resolve_rate_limit_bucket(request.url.path, resolved_settings)
                 if bucket_info is not None:
                     bucket, limit = bucket_info
-                    client_id = resolve_client_identifier(request)
+                    client_id = resolve_client_identifier(request, settings=resolved_settings)
                     rl = await rate_limiter.check(bucket, client_id, limit=limit)
                     rate_headers["X-RateLimit-Limit"] = str(rl.limit)
                     rate_headers["X-RateLimit-Remaining"] = str(rl.remaining)

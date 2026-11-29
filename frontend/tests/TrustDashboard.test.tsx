@@ -209,11 +209,44 @@ describe("TrustDashboard", () => {
         features: ["15 sends/day"],
       },
       subscription: null,
-      plans: [],
+      plans: [
+        {
+          tier: "JOB_PRO",
+          name: "Job Seeker Pro",
+          price_display: "$19",
+          billing_interval: "month",
+          daily_send_limit: 15,
+          max_workspaces: 2,
+          gmail_send_enabled: true,
+          followups_enabled: true,
+          custom_playbooks_enabled: true,
+          reply_prep_enabled: true,
+          ab_analytics_enabled: false,
+          slack_enabled: true,
+          sendblue_enabled: true,
+          features: ["15 sends/day"],
+        },
+        {
+          tier: "GROWTH",
+          name: "Growth / Product Marketing",
+          price_display: "$39",
+          billing_interval: "month",
+          daily_send_limit: 30,
+          max_workspaces: 5,
+          gmail_send_enabled: true,
+          followups_enabled: true,
+          custom_playbooks_enabled: true,
+          reply_prep_enabled: true,
+          ab_analytics_enabled: true,
+          slack_enabled: true,
+          sendblue_enabled: true,
+          features: ["30 sends/day"],
+        },
+      ],
     });
   });
 
-  it("authenticates via magic-link code and switches mode, playbooks, ledger, and Sendblue Verify", async () => {
+  it("authenticates via magic-link code and switches mode, playbooks, ledger, Sendblue Verify, and billing", async () => {
     vi.mocked(apiClient.requestMagicLink).mockResolvedValue({
       status: "sent",
       expires_in_seconds: 900,
@@ -248,6 +281,10 @@ describe("TrustDashboard", () => {
       sms_uri: "sms:+15551234567?&body=K9M4P2",
       expires_in_seconds: 900,
       instructions: "Text K9M4P2 to +15551234567",
+    });
+    vi.mocked(apiClient.createCheckout).mockResolvedValue({
+      checkout_url: "https://checkout.dodopayments.com/chk_growth",
+      session_id: "chk_growth",
     });
 
     render(<TrustDashboard />);
@@ -285,5 +322,69 @@ describe("TrustDashboard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Daily Copilot Channel" }));
     fireEvent.click(screen.getByRole("button", { name: /Generate Sendblue Verify Code/i }));
     await waitFor(() => expect(screen.getByText("K9M4P2")).toBeInTheDocument());
+
+    // Plan & Billing tab -> checkout
+    fireEvent.click(screen.getByRole("button", { name: "Plan & Billing" }));
+    fireEvent.click(screen.getByRole("button", { name: /Upgrade to Growth/i }));
+    await waitFor(() =>
+      expect(apiClient.createCheckout).toHaveBeenCalledWith("tok_abc", "GROWTH", "dodo")
+    );
+  });
+
+  it("supports custom playbook deletion, PDF resume upload, and preserves session on non-401 refresh error", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_saved");
+    vi.mocked(apiClient.listPlaybooks).mockResolvedValue({
+      active_slug: "custom_audit",
+      playbooks: [
+        {
+          slug: "founder_technical_pitch",
+          name: "Founder Technical Pitch",
+          description: "Zero slop pitch",
+          max_words: 120,
+          tone: "direct",
+          structure: ["hook", "proof"],
+          highlight_targets: ["metric"],
+        },
+        {
+          slug: "custom_audit",
+          name: "Custom Audit",
+          description: "Short audit",
+          max_words: 85,
+          tone: "direct",
+          structure: ["hook"],
+          highlight_targets: ["metric"],
+        },
+      ],
+    });
+    vi.mocked(apiClient.deletePlaybook).mockResolvedValue({ status: "deleted" });
+    vi.mocked(apiClient.uploadResume).mockResolvedValue({
+      status: "uploaded",
+      resume: {
+        filename: "cv.pdf",
+        content_type: "application/pdf",
+        size_bytes: 2048,
+        sha256: "abc",
+        uploaded_at: "2026-11-29T00:00:00Z",
+      },
+      extracted_chars: 512,
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+
+    // Delete custom playbook
+    fireEvent.click(screen.getByRole("button", { name: "Playbooks" }));
+    fireEvent.click(screen.getByRole("button", { name: /Delete Playbook/i }));
+    await waitFor(() =>
+      expect(apiClient.deletePlaybook).toHaveBeenCalledWith("tok_saved", "custom_audit")
+    );
+
+    // Upload resume PDF
+    fireEvent.click(screen.getByRole("button", { name: "Onboarding & Setup" }));
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).not.toBeNull();
+    const pdfFile = new File(["%PDF-1.4"], "cv.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [pdfFile] } });
+    await waitFor(() => expect(apiClient.uploadResume).toHaveBeenCalledWith("tok_saved", pdfFile));
   });
 });

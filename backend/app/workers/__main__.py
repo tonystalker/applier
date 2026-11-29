@@ -13,6 +13,7 @@ from langgraph.store.postgres.base import PostgresIndexConfig
 from redis.asyncio import Redis
 
 from app.adapters.registry import AdapterRegistry
+from app.adapters.sendblue import SendblueAdapter
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
 from app.agents.conversational import ConversationalMemoryAgent
@@ -54,6 +55,15 @@ def _install_signal_handlers(stop_event: asyncio.Event) -> None:
             loop.add_signal_handler(sig, stop_event.set)
 
 
+def _build_adapter_registry(settings: Settings, http_client: httpx.AsyncClient) -> AdapterRegistry:
+    """Register Slack, Telegram, and Sendblue channel adapters for worker outbound delivery."""
+    adapters = AdapterRegistry()
+    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(SendblueAdapter.from_settings(settings, http_client=http_client))
+    return adapters
+
+
 def _build_proof_index_config(
     settings: Settings,
     *,
@@ -89,9 +99,7 @@ async def _run_debounce_worker() -> None:
     cipher = TokenCipher.from_settings(settings)
     identity_store = RedisChannelIdentityStore(redis_client, cipher)
 
-    adapters = AdapterRegistry()
-    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
-    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+    adapters = _build_adapter_registry(settings, http_client)
 
     debouncer = RedisDebounceBuffer(
         redis_client,
@@ -297,9 +305,7 @@ async def _run_morning_drop_worker() -> None:
 
         cipher = TokenCipher.from_settings(settings)
         identity_store = RedisChannelIdentityStore(redis_client, cipher)
-        adapters = AdapterRegistry()
-        adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
-        adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+        adapters = _build_adapter_registry(settings, http_client)
 
         session_provider = AsyncSessionProvider(session_factory=db.session_factory)
         memory_store = TenantMemoryStore(persistence.store)
@@ -415,9 +421,7 @@ async def _run_followup_worker() -> None:
     http_client = httpx.AsyncClient(timeout=30.0)
     cipher = TokenCipher.from_settings(settings)
     identity_store = RedisChannelIdentityStore(redis_client, cipher)
-    adapters = AdapterRegistry()
-    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
-    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+    adapters = _build_adapter_registry(settings, http_client)
     persistence = LangGraphPersistenceManager.from_settings(
         settings,
         index_config=_build_proof_index_config(settings, http_client=http_client),
@@ -474,9 +478,7 @@ async def _run_inbox_watcher_worker() -> None:
     http_client = httpx.AsyncClient(timeout=30.0)
     cipher = TokenCipher.from_settings(settings)
     identity_store = RedisChannelIdentityStore(redis_client, cipher)
-    adapters = AdapterRegistry()
-    adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
-    adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
+    adapters = _build_adapter_registry(settings, http_client)
     persistence = LangGraphPersistenceManager.from_settings(
         settings,
         index_config=_build_proof_index_config(settings, http_client=http_client),

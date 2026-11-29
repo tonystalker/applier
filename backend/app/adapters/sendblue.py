@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 from collections.abc import Mapping
 from pathlib import PurePosixPath
@@ -149,7 +150,7 @@ class SendblueAdapter(ChannelAdapter):
             headers, "Sendblue-Signature"
         )
         if hmac_sig:
-            cleaned = hmac_sig.strip()
+            cleaned = hmac_sig.strip().lower()
             prefix = "sha256=" if cleaned.startswith("sha256=") else ""
             return verify_hmac_sha256(self._webhook_secret, raw_body, cleaned, prefix=prefix)
 
@@ -202,9 +203,14 @@ class SendblueAdapter(ChannelAdapter):
         group_id = str(payload.get("group_id") or "").strip() or None
         chat_id = group_id or sender_phone
         msg_handle = str(payload.get("message_handle") or "").strip() or None
-        event_id = (
-            f"sb_{msg_handle}" if msg_handle else f"sb_{sender_phone}_{hash(text + media_url)}"
-        )
+        if msg_handle:
+            event_id = f"sb_{msg_handle}"
+        else:
+            ts_part = str(payload.get("date_sent") or payload.get("date_updated") or "")
+            digest = hashlib.sha256(
+                f"{sender_phone}:{ts_part}:{text}:{media_url}".encode()
+            ).hexdigest()[:16]
+            event_id = f"sb_{sender_phone}_{digest}"
         service = _normalize_service(payload.get("service"))
 
         return NormalizedInboundEvent(

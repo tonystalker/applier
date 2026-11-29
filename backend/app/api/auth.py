@@ -107,6 +107,11 @@ async def verify_magic_code(
             email=verified_email,
             full_name=full_name,
         )
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
         await EmailTypeRepository(db_session).ensure_system_playbooks()
         user_id_str = str(user.id)
         ws_id_str = str(workspace.id)
@@ -162,7 +167,13 @@ async def logout(
     token = extract_bearer_or_cookie_token(request, settings)
     if token:
         await sessions.revoke_token(token)
-    response.delete_cookie(key=settings.session_cookie_name, path="/")
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=settings.app_env in {"staging", "production"},
+    )
     return {"status": "logged_out"}
 
 
@@ -179,6 +190,11 @@ async def get_me(
         workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
             user_uuid, ws_uuid
         )
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
         tier = PlanTier(user.plan_tier)
         entitlement = get_plan_entitlement(tier)
         return {

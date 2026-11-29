@@ -239,3 +239,47 @@ def test_dodo_and_paddle_webhook_signatures_and_parsing() -> None:
     assert PLAN_ENTITLEMENTS[PlanTier.FREE].daily_send_limit == 0
     assert PLAN_ENTITLEMENTS[PlanTier.GROWTH].daily_send_limit == 30
     assert resolve_plan_tier_from_hint("weekly_sprint") == PlanTier.WEEKLY_SPRINT
+
+
+def test_dodo_missing_event_id_paddle_price_precedence_and_worker_registry(
+    test_settings: object,
+) -> None:
+    """Dodo events without id never collide on subscription_id, and workers register Sendblue."""
+    from app.core.config import Settings
+    from app.workers.__main__ import _build_adapter_registry
+
+    assert isinstance(test_settings, Settings)
+    registry = _build_adapter_registry(test_settings, httpx.AsyncClient())
+    assert registry.has(ChannelType.SLACK)
+    assert registry.has(ChannelType.TELEGRAM)
+    assert registry.has(ChannelType.SENDBLUE)
+
+    ev_active = parse_dodo_webhook_event(
+        {
+            "type": "subscription.active",
+            "data": {"subscription_id": "sub_same", "status": "active"},
+        }
+    )
+    ev_cancel = parse_dodo_webhook_event(
+        {
+            "type": "subscription.cancelled",
+            "data": {"subscription_id": "sub_same", "status": "cancelled"},
+        }
+    )
+    assert ev_active.event_id != ev_cancel.event_id
+
+    # Authoritative Paddle price_id wins over stale checkout custom_data.plan_tier
+    upgraded = parse_paddle_webhook_event(
+        {
+            "event_id": "evt_up_99",
+            "event_type": "subscription.updated",
+            "data": {
+                "id": "sub_pdl_99",
+                "status": "active",
+                "custom_data": {"plan_tier": "JOB_PRO"},
+                "items": [{"price": {"id": "pri_growth"}}],
+            },
+        },
+        product_map={"pri_growth": PlanTier.GROWTH},
+    )
+    assert upgraded.plan_tier == PlanTier.GROWTH

@@ -552,11 +552,206 @@ async def test_production_hardening_rate_limit_payload_guard_and_no_dev_code_in_
         health = await api.get("/health")
         assert health.status_code == 200
 
-        # Oversized webhook Content-Length -> 413
+        # Spoofing X-Forwarded-For does NOT bypass rate limiter when trust_proxy_headers=False
+        spoofed = await api.post(
+            "/api/v1/auth/magic-link",
+            json={"email": "ceo@acme.ai"},
+            headers={"X-Forwarded-For": "203.0.113.99"},
+        )
+        assert spoofed.status_code == 429
+
+        # Oversized webhook Content-Length -> 413, negative Content-Length -> 400
         big_wh = await api.post(
             "/api/v1/webhooks/sendblue/webhook",
             content=b"x" * 5000,
         )
         assert big_wh.status_code == 413
 
+        neg_wh = await api.post(
+            "/api/v1/webhooks/sendblue/webhook",
+            content=b"{}",
+            headers={"Content-Length": "-5"},
+        )
+        assert neg_wh.status_code == 400
+
+        # OAuth authorize/revoke/install fail closed (401) without session in production
+        unauth_google = await api.get(
+            "/api/v1/oauth/google/authorize",
+            params={"user_id": str(uuid.uuid4())},
+        )
+        assert unauth_google.status_code == 401
+        unauth_revoke = await api.post(
+            "/api/v1/oauth/google/revoke",
+            params={"user_id": str(uuid.uuid4())},
+        )
+        assert unauth_revoke.status_code == 401
+        unauth_slack = await api.get(
+            "/api/v1/oauth/slack/install",
+            params={"user_id": str(uuid.uuid4())},
+        )
+        assert unauth_slack.status_code == 401
+
     await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_otp_lockout_oauth_idor_playbook_reset_and_custom_cap_preservation(
+    test_settings: Settings,
+) -> None:
+    """Verify OTP brute-force lockout, authenticated OAuth IDOR blocks, playbook delete, & cap."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    raw_store = InMemoryStore()
+    configured = test_settings.model_copy(
+        update={
+            "google_client_id": "g_client",
+            "google_client_secret": SecretStr("g_secret"),
+            "slack_client_id": "s_client",
+            "slack_client_secret": SecretStr("s_secret"),
+            "dodo_webhook_secret": SecretStr("dodo_sec"),
+            "dodo_product_job_pro": "prod_job_pro",
+            "rate_limit_auth_requests_per_minute": 50,
+        }
+    )
+
+    app = create_app(configured)
+    app.state.redis_client = fake_redis
+    wire_messaging_services(app, redis_client=fake_redis, settings=configured)
+    wire_web_and_billing_services(
+        app,
+        db_engine=engine,
+        redis_client=fake_redis,
+        settings=configured,
+        raw_store=raw_store,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as api:
+        # 1. OTP lockout after 5 bad attempts blocks even the real code
+        ml = await api.post("/api/v1/auth/magic-link", json={"email": "lock@example.com"})
+        real_code = ml.json()["dev_code"]
+        for i in range(5):
+            bad = await api.post(
+                "/api/v1/auth/verify",
+                json={"email": "lock@example.com", "code": f"00000{i}"},
+            )
+            assert bad.status_code == 401
+        locked = await api.post(
+            "/api/v1/auth/verify",
+            json={"email": "lock@example.com", "code": real_code},
+        )
+        assert locked.status_code == 401
+
+        # Re-issuing magic link resets attempt counter
+        ml2 = await api.post("/api/v1/auth/magic-link", json={"email": "lock@example.com"})
+        ok = await api.post(
+            "/api/v1/auth/verify",
+            json={"email": "lock@example.com", "code": ml2.json()["dev_code"]},
+        )
+        assert ok.status_code == 200
+        tok = ok.json()["access_token"]
+        uid = ok.json()["user"]["id"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        # 2. Authenticated dashboard Gmail & Slack OAuth start succeed, while IDOR returns 403
+        g_auth = await api.get("/api/v1/dashboard/gmail/authorize", headers=headers)
+        assert g_auth.status_code == 200
+        assert "accounts.google.com" in g_auth.json()["authorize_url"]
+
+        s_auth = await api.get("/api/v1/dashboard/channels/slack/install", headers=headers)
+        assert s_auth.status_code == 200
+        assert "slack.com/oauth" in s_auth.json()["install_url"]
+
+        other_uid = str(uuid.uuid4())
+        idor_revoke = await api.post(
+            "/api/v1/oauth/google/revoke",
+            params={"user_id": other_uid},
+            headers=headers,
+        )
+        assert idor_revoke.status_code == 403
+        idor_slack = await api.get(
+            "/api/v1/oauth/slack/install",
+            params={"user_id": other_uid},
+            headers=headers,
+        )
+        assert idor_slack.status_code == 403
+
+        # 3. Invalid timezone rejected with 400
+        bad_tz = await api.patch(
+            "/api/v1/dashboard/workspace",
+            headers=headers,
+            json={"timezone": "Mars/Olympus"},
+        )
+        assert bad_tz.status_code == 400
+
+        # 4. Deleting active custom playbook resets active_email_type_slug & 2nd delete returns 404
+        put_pb = await api.put(
+            "/api/v1/dashboard/playbooks/temp_pb?set_active=true",
+            headers=headers,
+            json={
+                "slug": "temp_pb",
+                "name": "Temp Playbook",
+                "description": "Short test",
+                "max_words": 80,
+                "tone": "direct",
+                "structure": ["hook", "cta"],
+                "highlight_targets": ["metric"],
+            },
+        )
+        assert put_pb.status_code == 200
+        del1 = await api.delete("/api/v1/dashboard/playbooks/temp_pb", headers=headers)
+        assert del1.status_code == 200
+        del2 = await api.delete("/api/v1/dashboard/playbooks/temp_pb", headers=headers)
+        assert del2.status_code == 404
+        pbs = await api.get("/api/v1/dashboard/playbooks", headers=headers)
+        assert pbs.json()["active_slug"] == "founder_technical_pitch"
+
+        # 5. Custom lower workspace daily_cap is preserved across renewal webhooks
+        wh1 = json.dumps(
+            {
+                "id": "evt_cap_1",
+                "type": "subscription.active",
+                "data": {
+                    "subscription_id": "sub_cap_1",
+                    "product_id": "prod_job_pro",
+                    "status": "active",
+                    "metadata": {"user_id": uid},
+                },
+            }
+        ).encode("utf-8")
+        await api.post(
+            "/api/v1/webhooks/billing/dodo",
+            content=wh1,
+            headers=_dodo_hex_headers("dodo_sec", wh1),
+        )
+        await api.patch(
+            "/api/v1/dashboard/workspace",
+            headers=headers,
+            json={"daily_cap": 8},
+        )
+        wh2 = json.dumps(
+            {
+                "id": "evt_cap_2",
+                "type": "subscription.renewed",
+                "data": {
+                    "subscription_id": "sub_cap_1",
+                    "product_id": "prod_job_pro",
+                    "status": "active",
+                    "metadata": {"user_id": uid},
+                },
+            }
+        ).encode("utf-8")
+        await api.post(
+            "/api/v1/webhooks/billing/dodo",
+            content=wh2,
+            headers=_dodo_hex_headers("dodo_sec", wh2),
+        )
+        ov_after = await api.get("/api/v1/dashboard/overview", headers=headers)
+        assert ov_after.json()["workspace"]["daily_cap"] == 8
+
+    await fake_redis.aclose()
+    await engine.dispose()

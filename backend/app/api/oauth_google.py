@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select
 
 from app.agents.profile_manager import AsyncSessionProvider
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, resolve_request_settings
 from app.core.crypto import TokenCipher
 from app.core.logging import bind_request_context, get_logger
 from app.db.models import User
@@ -21,6 +21,7 @@ from app.services.gmail_oauth import (
     GoogleOAuthService,
     GoogleOAuthStateStore,
 )
+from app.services.web_auth import get_authenticated_context
 
 router = APIRouter(tags=["google-oauth"])
 logger = get_logger(__name__)
@@ -72,19 +73,43 @@ def get_token_cipher(request: Request) -> TokenCipher:
     return cipher
 
 
+def _get_app_settings(request: Request) -> Settings:
+    return resolve_request_settings(request.app.state)
+
+
+async def _enforce_oauth_session_owner(
+    request: Request,
+    user_id: uuid.UUID = Query(...),
+) -> None:
+    """Require authenticated Web session whenever sessions are enabled or in staging/prod."""
+    settings = resolve_request_settings(request.app.state)
+    has_sessions = getattr(request.app.state, "web_session_service", None) is not None
+    if not has_sessions and settings.app_env not in {"staging", "production"}:
+        return
+    ctx = await get_authenticated_context(request)
+    if ctx.user_id != str(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot initiate or revoke OAuth for another user.",
+        )
+
+
 @router.get("/api/v1/oauth/google/authorize")
 async def google_oauth_authorize(
+    request: Request,
     user_id: uuid.UUID = Query(...),
     workspace_id: uuid.UUID | None = Query(default=None),
     login_hint: str | None = Query(default=None),
     include_calendar: bool = Query(default=False),
     redirect: bool = Query(default=False),
+    _: None = Depends(_enforce_oauth_session_owner),
     oauth_service: GoogleOAuthService = Depends(get_google_oauth_service),
     state_store: GoogleOAuthStateStore = Depends(get_google_oauth_state_store),
     session_provider: AsyncSessionProvider = Depends(get_session_provider),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(_get_app_settings),
 ) -> Response:
     """Generate a minimal-scope Google OAuth2 authorization URL with single-use CSRF state."""
+    del request
     async with session_provider.acquire() as session:
         user = await session.scalar(
             select(User).where(User.id == user_id, User.is_active.is_(True))
@@ -219,6 +244,7 @@ async def google_oauth_callback(
 async def google_oauth_revoke(
     user_id: uuid.UUID = Query(...),
     account_email: str | None = Query(default=None),
+    _: None = Depends(_enforce_oauth_session_owner),
     oauth_service: GoogleOAuthService = Depends(get_google_oauth_service),
     session_provider: AsyncSessionProvider = Depends(get_session_provider),
     cipher: TokenCipher = Depends(get_token_cipher),

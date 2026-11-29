@@ -157,22 +157,20 @@ export const apiClient = {
     );
   },
 
-  getGmailAuthorizeUrl(userId: string, workspaceId: string, includeCalendar: boolean) {
+  getGmailAuthorizeUrl(token: string | null, includeCalendar: boolean) {
     const params = new URLSearchParams({
-      user_id: userId,
-      workspace_id: workspaceId,
       include_calendar: String(includeCalendar),
     });
     return requestJson<{ authorize_url: string; state: string; scopes: string[] }>(
-      `/api/v1/oauth/google/authorize?${params.toString()}`
+      `/api/v1/dashboard/gmail/authorize?${params.toString()}`,
+      { token }
     );
   },
 
-  revokeGmail(userId: string) {
-    const params = new URLSearchParams({ user_id: userId });
+  revokeGmail(token: string | null) {
     return requestJson<{ status: string; revoked_locally: boolean }>(
-      `/api/v1/oauth/google/revoke?${params.toString()}`,
-      { method: "POST" }
+      "/api/v1/dashboard/gmail/revoke",
+      { method: "POST", token }
     );
   },
 
@@ -252,10 +250,10 @@ export const apiClient = {
     );
   },
 
-  getSlackInstallUrl(userId: string, workspaceId: string) {
-    const params = new URLSearchParams({ user_id: userId, workspace_id: workspaceId });
+  getSlackInstallUrl(token: string | null) {
     return requestJson<{ install_url: string; state: string }>(
-      `/api/v1/oauth/slack/install?${params.toString()}`
+      "/api/v1/dashboard/channels/slack/install",
+      { token }
     );
   },
 

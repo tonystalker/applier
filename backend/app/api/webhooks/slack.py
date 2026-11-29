@@ -17,10 +17,12 @@ from app.api.webhooks.deps import (
     get_identity_store,
     get_intake_service,
 )
+from app.core.config import resolve_request_settings
 from app.core.logging import bind_request_context, get_logger
 from app.domain.channels import ChannelType
 from app.services.channel_identity import ChannelIdentityStore
 from app.services.debouncer import MessageIntakeService
+from app.services.web_auth import get_authenticated_context
 
 router = APIRouter(tags=["slack"])
 logger = get_logger(__name__)
@@ -36,11 +38,29 @@ def _get_slack_adapter(registry: AdapterRegistry) -> SlackAdapter:
     return adapter
 
 
+async def _enforce_slack_oauth_owner(
+    request: Request,
+    user_id: str = Query(min_length=1),
+) -> None:
+    """Require authenticated Web session whenever sessions are enabled or in staging/prod."""
+    settings = resolve_request_settings(request.app.state)
+    has_sessions = getattr(request.app.state, "web_session_service", None) is not None
+    if not has_sessions and settings.app_env not in {"staging", "production"}:
+        return
+    ctx = await get_authenticated_context(request)
+    if ctx.user_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot initiate Slack OAuth for another user.",
+        )
+
+
 @router.get("/api/v1/oauth/slack/install")
 async def slack_oauth_install(
     user_id: str = Query(min_length=1),
     workspace_id: str | None = Query(default=None),
     redirect: bool = Query(default=False),
+    _: None = Depends(_enforce_slack_oauth_owner),
     registry: AdapterRegistry = Depends(get_adapter_registry),
     identity_store: ChannelIdentityStore = Depends(get_identity_store),
 ) -> Response:

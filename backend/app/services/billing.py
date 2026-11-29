@@ -172,7 +172,7 @@ def verify_paddle_webhook_signature(
 
     signed_payload = f"{ts_raw}:".encode() + raw_body
     expected = hmac.new(secret.strip().encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, h1_raw)
+    return hmac.compare_digest(expected, h1_raw.lower())
 
 
 def _map_status(raw_status: str | None, event_type: str) -> SubscriptionStatus:
@@ -210,13 +210,14 @@ def parse_dodo_webhook_event(
 
     event_type = str(payload.get("type") or payload.get("event_type") or "subscription.updated")
     hdr_id = _get_header_ci(headers, "webhook-id") if headers else None
-    event_id = str(
-        payload.get("id")
-        or payload.get("event_id")
-        or hdr_id
-        or data.get("subscription_id")
-        or uuid.uuid4().hex
-    )
+    raw_event_id = payload.get("id") or payload.get("event_id") or hdr_id
+    if raw_event_id:
+        event_id = str(raw_event_id)
+    else:
+        digest = hashlib.sha256(
+            f"{event_type}:{data.get('subscription_id')}:{data.get('status')}:{raw_data}".encode()
+        ).hexdigest()[:24]
+        event_id = f"dodo_{digest}"
 
     user_id = metadata.get("user_id") or data.get("user_id")
     customer_email = customer.get("email") or data.get("customer_email") or metadata.get("email")
@@ -225,7 +226,10 @@ def parse_dodo_webhook_event(
     product_id = data.get("product_id") or metadata.get("product_id")
 
     plan_tier = resolve_plan_tier_from_hint(
-        str(metadata.get("plan_tier") or product_id or ""),
+        str(product_id) if product_id else None,
+        product_map=product_map,
+    ) or resolve_plan_tier_from_hint(
+        str(metadata.get("plan_tier") or ""),
         product_map=product_map,
     )
     raw_status = data.get("status")
@@ -279,7 +283,10 @@ def parse_paddle_webhook_event(
     customer_email = custom_data.get("email") or data.get("customer_email")
 
     plan_tier = resolve_plan_tier_from_hint(
-        str(custom_data.get("plan_tier") or price_id or ""),
+        str(price_id) if price_id else None,
+        product_map=product_map,
+    ) or resolve_plan_tier_from_hint(
+        str(custom_data.get("plan_tier") or ""),
         product_map=product_map,
     )
     raw_status = data.get("status")
@@ -312,6 +319,11 @@ class BillingStore(ABC):
     async def claim_webhook_event(self, provider: BillingProvider, event_id: str) -> bool:
         """Return True if this webhook event_id has not been processed yet."""
 
+    async def release_webhook_event(self, provider: BillingProvider, event_id: str) -> None:
+        """Release a claimed webhook event_id if transient processing failed."""
+        del provider, event_id
+        return None
+
     @abstractmethod
     async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
         """Persist subscription record and customer/subscription lookup indexes."""
@@ -341,6 +353,9 @@ class RedisBillingStore(BillingStore):
         key = f"billing:dedup:{provider.value}:{event_id}"
         acquired = await self._redis.set(key, "1", nx=True, ex=_DEDUP_TTL_SECONDS)
         return bool(acquired)
+
+    async def release_webhook_event(self, provider: BillingProvider, event_id: str) -> None:
+        await self._redis.delete(f"billing:dedup:{provider.value}:{event_id}")
 
     async def save_subscription(self, record: BillingSubscriptionRecord) -> None:
         await self._redis.set(f"billing:sub:{record.user_id}", record.model_dump_json())
@@ -442,45 +457,49 @@ class BillingService:
             except ValueError:
                 user_uuid = None
 
-        async with self._sessions.acquire() as session:
-            repo = WorkspaceRepository(session)
-            if user_uuid is None and event.customer_email:
-                by_email = await repo.get_user_by_email(event.customer_email)
-                if by_email is not None:
-                    user_uuid = by_email.id
-                    user_id = str(by_email.id)
+        try:
+            async with self._sessions.acquire() as session:
+                repo = WorkspaceRepository(session)
+                if user_uuid is None and event.customer_email:
+                    by_email = await repo.get_user_by_email(event.customer_email)
+                    if by_email is not None:
+                        user_uuid = by_email.id
+                        user_id = str(by_email.id)
 
-            if user_uuid is None:
-                logger.warning(
-                    "billing_webhook_unmatched_user",
-                    provider=event.provider.value,
-                    event_id=event.event_id,
-                )
-                return BillingWebhookResult(
-                    status="ignored_unmatched_user",
-                    provider=event.provider,
-                    event_id=event.event_id,
-                )
+                if user_uuid is None:
+                    logger.warning(
+                        "billing_webhook_unmatched_user",
+                        provider=event.provider.value,
+                        event_id=event.event_id,
+                    )
+                    return BillingWebhookResult(
+                        status="ignored_unmatched_user",
+                        provider=event.provider,
+                        event_id=event.event_id,
+                    )
 
-            existing_user = await repo.get_user_by_id(user_uuid)
-            if existing_user is None:
-                return BillingWebhookResult(
-                    status="ignored_user_missing",
-                    provider=event.provider,
-                    event_id=event.event_id,
-                )
+                existing_user = await repo.get_user_by_id(user_uuid)
+                if existing_user is None:
+                    return BillingWebhookResult(
+                        status="ignored_user_missing",
+                        provider=event.provider,
+                        event_id=event.event_id,
+                    )
 
-            existing_sub = await self._store.get_subscription(str(user_uuid))
-            if should_downgrade_to_free(event.status):
-                effective_tier = PlanTier.FREE
-            else:
-                effective_tier = (
-                    event.plan_tier
-                    or (existing_sub.plan_tier if existing_sub else None)
-                    or PlanTier(existing_user.plan_tier)
-                )
+                existing_sub = await self._store.get_subscription(str(user_uuid))
+                if should_downgrade_to_free(event.status):
+                    effective_tier = PlanTier.FREE
+                else:
+                    effective_tier = (
+                        event.plan_tier
+                        or (existing_sub.plan_tier if existing_sub else None)
+                        or PlanTier(existing_user.plan_tier)
+                    )
 
-            await repo.update_user_plan_tier(user_uuid, effective_tier, sync_workspace_cap=True)
+                await repo.update_user_plan_tier(user_uuid, effective_tier, sync_workspace_cap=True)
+        except Exception:
+            await self._store.release_webhook_event(event.provider, event.event_id)
+            raise
 
         record = BillingSubscriptionRecord(
             user_id=str(user_uuid),

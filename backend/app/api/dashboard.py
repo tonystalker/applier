@@ -5,10 +5,13 @@ from __future__ import annotations
 import uuid
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.adapters.registry import AdapterRegistry
+from app.adapters.slack import SlackAdapter
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings, resolve_request_settings
 from app.core.crypto import TokenCipher
@@ -37,6 +40,7 @@ from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import TenantMemoryStore
 from app.services.billing import BillingError, BillingService
 from app.services.channel_identity import ChannelIdentityStore, PreferredChat
+from app.services.gmail_oauth import GoogleOAuthError, GoogleOAuthService, GoogleOAuthStateStore
 from app.services.pdf_parser import PDFExtractionError, PDFParserService
 from app.services.send_queue import JitteredSendQueueService
 from app.services.web_auth import get_authenticated_context
@@ -206,6 +210,11 @@ async def get_dashboard_overview(
         workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
             user_uuid, ws_uuid
         )
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
         gmail_cred = await OAuthCredentialRepository(db_session, cipher).get_active_credential(
             user_id=user_uuid,
             provider=OAuthProvider.GOOGLE_GMAIL,
@@ -243,7 +252,9 @@ async def get_dashboard_overview(
         )
 
     proof_cards = (
-        await memory_store.list_proof_cards(user_id=ctx.user_id) if memory_store is not None else []
+        await memory_store.list_all_proof_cards(user_id=ctx.user_id)
+        if memory_store is not None
+        else []
     )
     resume_meta = (
         await memory_store.get_resume_metadata(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
@@ -318,6 +329,15 @@ async def update_workspace(
 ) -> dict[str, Any]:
     """Switch workspace mode (Job Hunt / Product Marketing) and update cap/timezone."""
     assert ctx.user_id is not None and ctx.workspace_id is not None
+    if body.timezone is not None:
+        cleaned_tz = body.timezone.strip()
+        try:
+            ZoneInfo(cleaned_tz)
+        except ZoneInfoNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid IANA timezone: {cleaned_tz}",
+            ) from exc
     user_uuid = uuid.UUID(ctx.user_id)
     ws_uuid = uuid.UUID(ctx.workspace_id)
 
@@ -486,7 +506,7 @@ async def list_proof_cards(
     memory_store = _get_memory_store(request)
     if memory_store is None:
         return {"proof_cards": []}
-    cards = await memory_store.list_proof_cards(user_id=ctx.user_id)
+    cards = await memory_store.list_all_proof_cards(user_id=ctx.user_id)
     return {"proof_cards": [c.model_dump(mode="json") for c in cards]}
 
 
@@ -644,6 +664,7 @@ async def upsert_playbook(
 @router.delete("/playbooks/{slug}")
 async def delete_playbook(
     slug: str,
+    request: Request,
     ctx: RequestContext = Depends(get_authenticated_context),
     session_provider: AsyncSessionProvider = Depends(_get_session_provider),
 ) -> dict[str, Any]:
@@ -660,7 +681,18 @@ async def delete_playbook(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Custom playbook not found (system playbooks cannot be deleted).",
         )
-    return {"status": "deleted", "slug": slug}
+    memory_store = _get_memory_store(request)
+    if memory_store is not None:
+        profile = await memory_store.get_profile(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
+        if profile.active_email_type_slug == slug.strip().lower():
+            await memory_store.save_profile(
+                user_id=ctx.user_id,
+                workspace_id=ctx.workspace_id,
+                profile=profile.model_copy(
+                    update={"active_email_type_slug": "founder_technical_pitch"}
+                ),
+            )
+    return {"status": "deleted", "slug": slug.strip().lower()}
 
 
 @router.get("/ledger")
@@ -681,6 +713,11 @@ async def get_application_ledger(
         workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
             user_uuid, ws_uuid
         )
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
         rows, analytics = await ApplicationLedgerRepository(
             db_session
         ).get_dashboard_ledger_and_analytics(
@@ -912,6 +949,138 @@ async def issue_telegram_verify_code(
         "deep_link": deep_link,
         "expires_in_seconds": 900,
     }
+
+
+@router.get("/gmail/authorize")
+async def start_gmail_oauth(
+    request: Request,
+    include_calendar: bool = Query(default=False),
+    login_hint: str | None = Query(default=None),
+    ctx: RequestContext = Depends(get_authenticated_context),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, Any]:
+    """Start minimal-scope Gmail OAuth2 for the authenticated user & workspace."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    oauth_service: GoogleOAuthService | None = getattr(
+        request.app.state, "google_oauth_service", None
+    )
+    state_store: GoogleOAuthStateStore | None = getattr(
+        request.app.state, "google_oauth_state_store", None
+    )
+    if oauth_service is None or state_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth service is not initialized.",
+        )
+
+    state = await state_store.create_state(
+        user_id=ctx.user_id,
+        workspace_id=ctx.workspace_id,
+    )
+    extra_scopes = list(oauth_service.scopes)
+    if include_calendar:
+        for scope in settings.google_calendar_scopes:
+            if scope not in extra_scopes:
+                extra_scopes.append(scope)
+    try:
+        authorize_url = oauth_service.build_authorization_url(
+            state=state,
+            login_hint=login_hint,
+            scopes=extra_scopes if include_calendar else None,
+        )
+    except GoogleOAuthError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "authorize_url": authorize_url,
+        "state": state,
+        "scopes": extra_scopes,
+    }
+
+
+@router.post("/gmail/revoke")
+async def revoke_gmail_oauth(
+    request: Request,
+    account_email: str | None = Query(default=None),
+    ctx: RequestContext = Depends(get_authenticated_context),
+    session_provider: AsyncSessionProvider = Depends(_get_session_provider),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, Any]:
+    """Revoke authenticated user's Gmail OAuth2 tokens upstream and locally."""
+    assert ctx.user_id is not None
+    oauth_service: GoogleOAuthService | None = getattr(
+        request.app.state, "google_oauth_service", None
+    )
+    if oauth_service is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google OAuth service is not initialized.",
+        )
+    cipher = _get_token_cipher(request, settings)
+    user_uuid = uuid.UUID(ctx.user_id)
+    token_to_revoke: str | None = None
+    revoked_locally = False
+
+    async with session_provider.acquire() as db_session:
+        repo = OAuthCredentialRepository(db_session, cipher)
+        active = await repo.get_active_credential(
+            user_id=user_uuid,
+            provider=OAuthProvider.GOOGLE_GMAIL,
+            account_email=account_email,
+        )
+        if active is not None:
+            token_to_revoke = active.refresh_token or active.access_token
+            revoked_locally = await repo.revoke_credential(
+                user_id=user_uuid,
+                provider=OAuthProvider.GOOGLE_GMAIL,
+                account_email=active.account_email,
+            )
+
+    upstream_revoked = (
+        await oauth_service.revoke_token(token_to_revoke) if token_to_revoke else False
+    )
+    return {
+        "status": "revoked" if revoked_locally else "not_found",
+        "revoked_locally": revoked_locally,
+        "revoked_upstream": upstream_revoked,
+    }
+
+
+@router.get("/channels/slack/install")
+async def start_slack_install(
+    request: Request,
+    ctx: RequestContext = Depends(get_authenticated_context),
+) -> dict[str, Any]:
+    """Generate an authenticated Slack OAuth v2 install URL for the current user/workspace."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    registry: AdapterRegistry | None = getattr(request.app.state, "adapter_registry", None)
+    identity_store = _get_identity_store(request)
+    if registry is None or identity_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Slack OAuth services are not initialized.",
+        )
+    adapter = registry.get(ChannelType.SLACK)
+    if not isinstance(adapter, SlackAdapter):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Slack adapter is not configured.",
+        )
+    state = await identity_store.create_oauth_state(
+        tenant_id=ctx.user_id,
+        workspace_id=ctx.workspace_id,
+    )
+    try:
+        install_url = adapter.build_oauth_install_url(state=state)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    return {"install_url": install_url, "state": state}
 
 
 @router.get("/billing")

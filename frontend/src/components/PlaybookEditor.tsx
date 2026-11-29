@@ -1,9 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import { Check, Plus, Save } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Plus, Save, Trash2 } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import type { EmailTypeConfig } from "@/lib/types";
+
+const SYSTEM_PLAYBOOK_SLUGS = new Set([
+  "founder_technical_pitch",
+  "short_audit",
+  "short_referral",
+  "product_beta_invite",
+  "b2b_partnership",
+]);
 
 interface PlaybookEditorProps {
   token: string | null;
@@ -33,6 +41,17 @@ export function PlaybookEditor({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const matched = playbooks.find((p) => p.slug === draft.slug);
+    if (matched) {
+      setDraft(matched);
+    } else if (playbooks.length > 0 && draft.slug === activeSlug) {
+      const nextActive = playbooks.find((p) => p.slug === activeSlug) ?? playbooks[0];
+      setDraft(nextActive);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playbooks, activeSlug]);
 
   function handleSelect(pb: EmailTypeConfig) {
     setDraft(pb);
@@ -75,6 +94,28 @@ export function PlaybookEditor({
       setBusy(false);
     }
   }
+
+  async function handleDelete() {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      await apiClient.deletePlaybook(token, draft.slug);
+      setStatusMessage(`Deleted custom playbook "${draft.slug}".`);
+      const fallback = playbooks.find((p) => p.slug !== draft.slug);
+      if (fallback) {
+        setDraft(fallback);
+      }
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof ApiError ? err.message : "Failed to delete playbook.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const isCustomExisting =
+    playbooks.some((p) => p.slug === draft.slug) && !SYSTEM_PLAYBOOK_SLUGS.has(draft.slug);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -123,7 +164,9 @@ export function PlaybookEditor({
       </section>
 
       <section className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
-        <h2 className="text-lg font-semibold text-slate-900">Playbook Editor (`email_types`)</h2>
+        <h2 className="text-lg font-semibold text-slate-900">
+          Playbook Editor (<code className="font-mono text-base">email_types</code>)
+        </h2>
         <p className="text-sm text-slate-600 mt-1">
           Configure word limits, tone, structure, and auto-highlight targets for zero-slop drafts.
         </p>
@@ -265,14 +308,27 @@ export function PlaybookEditor({
             Set as active default playbook for Morning Drops
           </label>
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
-          >
-            <Save className="w-4 h-4" />
-            {busy ? "Saving..." : "Save Playbook"}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={busy}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+            >
+              <Save className="w-4 h-4" />
+              {busy ? "Saving..." : "Save Playbook"}
+            </button>
+            {isCustomExisting && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleDelete}
+                className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="w-4 h-4" />
+                Delete Playbook
+              </button>
+            )}
+          </div>
         </form>
       </section>
     </div>

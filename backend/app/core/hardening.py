@@ -77,13 +77,18 @@ class FixedWindowRateLimiter:
         )
 
 
-def resolve_client_identifier(request: Request) -> str:
-    """Resolve stable client identifier respecting trusted reverse-proxy X-Forwarded-For."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        first_hop = forwarded.split(",", 1)[0].strip()
-        if first_hop:
-            return first_hop[:128]
+def resolve_client_identifier(
+    request: Request,
+    *,
+    settings: Settings | None = None,
+) -> str:
+    """Resolve stable client identifier, honoring X-Forwarded-For only when trusted."""
+    if settings is not None and settings.trust_proxy_headers:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            first_hop = forwarded.split(",", 1)[0].strip()
+            if first_hop:
+                return first_hop[:128]
     if request.client and request.client.host:
         return request.client.host[:128]
     return "unknown"
@@ -151,6 +156,11 @@ def check_webhook_content_length(request: Request, settings: Settings) -> JSONRe
     try:
         length = int(raw_len)
     except ValueError:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "Invalid Content-Length header."},
+        )
+    if length < 0:
         return JSONResponse(
             status_code=400,
             content={"detail": "Invalid Content-Length header."},

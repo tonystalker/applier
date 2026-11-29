@@ -58,6 +58,37 @@ async def run_casa_preflight() -> int:
                 f"Unauthenticated /api/v1/dashboard/overview returned {dash_resp.status_code}"
             )
 
+        oauth_auth_resp = await client.get(
+            "/api/v1/oauth/google/authorize",
+            params={"user_id": "11111111-1111-1111-1111-111111111111"},
+        )
+        if oauth_auth_resp.status_code != 401:
+            failures.append(
+                "Unauthenticated /api/v1/oauth/google/authorize returned "
+                f"{oauth_auth_resp.status_code}"
+            )
+        if "no-store" not in oauth_auth_resp.headers.get("cache-control", ""):
+            failures.append("Missing Cache-Control: no-store on /api/v1/oauth/*")
+
+        oauth_rev_resp = await client.post(
+            "/api/v1/oauth/google/revoke",
+            params={"user_id": "11111111-1111-1111-1111-111111111111"},
+        )
+        if oauth_rev_resp.status_code != 401:
+            failures.append(
+                "Unauthenticated /api/v1/oauth/google/revoke returned "
+                f"{oauth_rev_resp.status_code}"
+            )
+
+        slack_resp = await client.get(
+            "/api/v1/oauth/slack/install",
+            params={"user_id": "11111111-1111-1111-1111-111111111111"},
+        )
+        if slack_resp.status_code != 401:
+            failures.append(
+                f"Unauthenticated /api/v1/oauth/slack/install returned {slack_resp.status_code}"
+            )
+
     if failures:
         for item in failures:
             print(f"[FAIL] {item}", file=sys.stderr)

@@ -238,6 +238,7 @@ class WorkspaceRepository:
         user = await self.get_user_by_id(user_id)
         if user is None:
             raise TenantAccessError("Authenticated user not found.")
+        previous_cap = PLAN_DAILY_SEND_CAPS.get(PlanTier(user.plan_tier), 0)
         user.plan_tier = plan_tier.value
         if sync_workspace_cap:
             tier_cap = PLAN_DAILY_SEND_CAPS[plan_tier]
@@ -245,7 +246,7 @@ class WorkspaceRepository:
             for ws in workspaces:
                 if tier_cap == 0:
                     ws.daily_cap = 0
-                elif ws.daily_cap <= 0 or ws.daily_cap > tier_cap or ws.daily_cap < tier_cap:
+                elif ws.daily_cap <= 0 or ws.daily_cap == previous_cap or ws.daily_cap > tier_cap:
                     ws.daily_cap = tier_cap
         await self._session.flush()
         return user
@@ -701,6 +702,7 @@ class EmailTypeRepository:
             EmailType.workspace_id == workspace_id,
             EmailType.slug == cleaned,
             EmailType.is_system.is_(False),
+            EmailType.is_active.is_(True),
         )
         row = await self._session.scalar(stmt)
         if row is None:
