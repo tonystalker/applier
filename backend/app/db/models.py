@@ -50,6 +50,9 @@ class User(TimestampMixin, Base):
     oauth_credentials: Mapped[list[OAuthCredential]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    billing_subscriptions: Mapped[list[BillingSubscription]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Workspace(TimestampMixin, Base):
@@ -287,6 +290,7 @@ class EmailThread(TimestampMixin, Base):
     gmail_thread_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     last_message_id_header: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_checked_msg_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    email_type_slug: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     subject: Mapped[str] = mapped_column(String(500), nullable=False)
     proof_points_used: Mapped[list[str]] = mapped_column(
         StringArrayCompat, default=list, nullable=False
@@ -333,6 +337,7 @@ class SentEmail(TimestampMixin, Base):
     gmail_message_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     rfc_message_id_header: Mapped[str] = mapped_column(String(255), nullable=False)
     recipient_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    email_type_slug: Mapped[str | None] = mapped_column(String(64), nullable=True)
     subject: Mapped[str] = mapped_column(String(500), nullable=False)
     plain_body: Mapped[str] = mapped_column(Text, nullable=False)
     proof_points_used: Mapped[list[str]] = mapped_column(
@@ -369,3 +374,53 @@ class FounderSaturationLog(TimestampMixin, Base):
         Uuid(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
     )
     matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class BillingSubscription(TimestampMixin, Base):
+    """Durable Merchant of Record (Dodo / Paddle) subscription state per user and provider."""
+
+    __tablename__ = "billing_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "provider", name="uq_billing_subscriptions_user_provider"),
+        Index("ix_billing_subscriptions_provider_sub", "provider", "subscription_id"),
+        Index("ix_billing_subscriptions_provider_cust", "provider", "customer_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    customer_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    subscription_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    plan_tier: Mapped[str] = mapped_column(String(32), default=PlanTier.FREE.value, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    current_period_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="billing_subscriptions")
+
+
+class BillingWebhookEventLog(TimestampMixin, Base):
+    """Durable idempotency and audit log for processed MoR billing webhooks."""
+
+    __tablename__ = "billing_webhook_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider",
+            "event_id",
+            name="uq_billing_webhook_events_provider_event",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(120), default="webhook", nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), default="claimed", nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -107,6 +107,7 @@ class LedgerRowView(BaseModel):
     email_source: str | None = None
     lead_status: str
     thread_status: str | None = None
+    email_type_slug: str | None = None
     subject: str | None = None
     followup_step: int = 0
     next_followup_at: datetime | None = None

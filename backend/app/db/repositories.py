@@ -11,11 +11,14 @@ from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.crypto import TokenCipher
 from app.db.models import (
+    BillingSubscription,
+    BillingWebhookEventLog,
     EmailThread,
     EmailType,
     FounderSaturationLog,
@@ -29,6 +32,11 @@ from app.db.models import (
     Workspace,
 )
 from app.domain.agent import ApplicationRecordSummary
+from app.domain.billing import (
+    BillingProvider,
+    BillingSubscriptionRecord,
+    SubscriptionStatus,
+)
 from app.domain.discovery import is_generic_company_email
 from app.domain.drafting import DEFAULT_EMAIL_PLAYBOOKS, resolve_default_playbook
 from app.domain.email_dispatch import PLAN_DAILY_SEND_CAPS
@@ -43,7 +51,7 @@ from app.domain.enums import (
     WorkspaceMode,
 )
 from app.domain.memory import EmailTypeConfig
-from app.domain.saas import DashboardAnalyticsSummary, LedgerRowView
+from app.domain.saas import DashboardAnalyticsSummary, LedgerRowView, PlaybookAnalyticsRow
 
 
 class TenantAccessError(PermissionError):
@@ -1268,6 +1276,7 @@ class ApplicationLedgerRepository:
         proof_points_used: list[str],
         next_followup_at: datetime | None = None,
         has_resume_attachment: bool = False,
+        email_type_slug: str | None = None,
         sent_at: datetime | None = None,
     ) -> tuple[EmailThread, SentEmail]:
         """Create or update an EmailThread and append an immutable SentEmail ledger entry."""
@@ -1284,6 +1293,11 @@ class ApplicationLedgerRepository:
         thread = await self._session.scalar(thread_stmt)
 
         normalized_contact_email = contact_email.strip().lower()
+        normalized_slug = (
+            email_type_slug.strip().lower()[:64]
+            if email_type_slug and email_type_slug.strip()
+            else None
+        )
         if thread is None:
             thread = EmailThread(
                 user_id=user_id,
@@ -1294,6 +1308,7 @@ class ApplicationLedgerRepository:
                 gmail_thread_id=gmail_thread_id,
                 last_message_id_header=rfc_message_id_header,
                 last_checked_msg_id=gmail_message_id,
+                email_type_slug=normalized_slug,
                 subject=subject,
                 proof_points_used=list(proof_points_used),
                 followup_step=0,
@@ -1313,6 +1328,8 @@ class ApplicationLedgerRepository:
             thread.gmail_thread_id = gmail_thread_id
             thread.last_message_id_header = rfc_message_id_header
             thread.last_checked_msg_id = gmail_message_id
+            if normalized_slug is not None:
+                thread.email_type_slug = normalized_slug
             thread.subject = subject
             thread.proof_points_used = list(proof_points_used)
             thread.followup_step = 0
@@ -1325,6 +1342,8 @@ class ApplicationLedgerRepository:
             thread.last_message_id_header = rfc_message_id_header
             thread.last_checked_msg_id = gmail_message_id
             thread.next_followup_at = next_followup_at
+            if thread.email_type_slug is None and normalized_slug is not None:
+                thread.email_type_slug = normalized_slug
             combined_proofs = list(dict.fromkeys([*thread.proof_points_used, *proof_points_used]))
             thread.proof_points_used = combined_proofs
 
@@ -1336,6 +1355,7 @@ class ApplicationLedgerRepository:
             gmail_message_id=gmail_message_id,
             rfc_message_id_header=rfc_message_id_header,
             recipient_email=contact_email.strip().lower(),
+            email_type_slug=normalized_slug or thread.email_type_slug,
             subject=subject,
             plain_body=plain_body,
             proof_points_used=list(proof_points_used),
@@ -1991,6 +2011,48 @@ class ApplicationLedgerRepository:
             elif t.status == EmailThreadStatus.COMPLETED.value:
                 completed_count += 1
 
+        playbook_names: dict[str, str] = {
+            slug: cfg.name for slug, cfg in DEFAULT_EMAIL_PLAYBOOKS.items()
+        }
+        pb_stmt = select(EmailType).where(
+            or_(
+                EmailType.workspace_id == workspace_id,
+                EmailType.workspace_id.is_(None),
+            )
+        )
+        pb_rows = list((await self._session.scalars(pb_stmt)).all())
+        for pb_row in pb_rows:
+            if pb_row.workspace_id is None:
+                playbook_names[pb_row.slug] = pb_row.name
+        for pb_row in pb_rows:
+            if pb_row.workspace_id == workspace_id:
+                playbook_names[pb_row.slug] = pb_row.name
+
+        playbook_counts: dict[str, tuple[int, int]] = {}
+        for t in thread_list:
+            slug = (t.email_type_slug or "").strip().lower() or "unspecified"
+            prev_sent, prev_replied = playbook_counts.get(slug, (0, 0))
+            is_replied = 1 if t.status == EmailThreadStatus.REPLIED.value else 0
+            playbook_counts[slug] = (prev_sent + 1, prev_replied + is_replied)
+
+        playbook_breakdown: list[PlaybookAnalyticsRow] = []
+        for slug, (pb_sent, pb_replied) in playbook_counts.items():
+            if slug == "unspecified":
+                pb_name = "Unspecified / Legacy"
+            else:
+                pb_name = playbook_names.get(slug) or slug.replace("_", " ").title()
+            pb_rate = round((pb_replied / pb_sent) * 100.0, 1) if pb_sent > 0 else 0.0
+            playbook_breakdown.append(
+                PlaybookAnalyticsRow(
+                    slug=slug,
+                    name=pb_name,
+                    sent_count=pb_sent,
+                    reply_count=pb_replied,
+                    reply_rate_pct=pb_rate,
+                )
+            )
+        playbook_breakdown.sort(key=lambda row: (-row.reply_rate_pct, -row.sent_count, row.slug))
+
         normalized_status = status_filter.strip().upper() if status_filter else None
         normalized_search = search.strip().lower() if search and search.strip() else None
 
@@ -2050,6 +2112,7 @@ class ApplicationLedgerRepository:
                         email_source=contact.email_source if contact else None,
                         lead_status=lead.status,
                         thread_status=thread.status if thread else None,
+                        email_type_slug=thread.email_type_slug if thread else None,
                         subject=thread.subject if thread else None,
                         followup_step=thread.followup_step if thread else 0,
                         next_followup_at=thread.next_followup_at if thread else None,
@@ -2078,5 +2141,187 @@ class ApplicationLedgerRepository:
             bounced_count=bounced_count,
             completed_count=completed_count,
             reply_rate_pct=reply_rate_pct,
+            playbook_breakdown=playbook_breakdown,
         )
         return views, analytics
+
+
+class BillingRepository:
+    """Durable PostgreSQL persistence for MoR billing subscriptions and webhook dedup."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def claim_webhook_event(
+        self,
+        provider: BillingProvider,
+        event_id: str,
+        *,
+        event_type: str = "webhook",
+        now: datetime | None = None,
+    ) -> bool:
+        """Atomically claim (provider, event_id); return False when already processed."""
+        existing_stmt = select(BillingWebhookEventLog.id).where(
+            BillingWebhookEventLog.provider == provider.value,
+            BillingWebhookEventLog.event_id == event_id,
+        )
+        if await self._session.scalar(existing_stmt) is not None:
+            return False
+
+        row = BillingWebhookEventLog(
+            provider=provider.value,
+            event_id=event_id,
+            event_type=event_type[:120],
+            status="claimed",
+            processed_at=now or datetime.now(UTC),
+        )
+        try:
+            async with self._session.begin_nested():
+                self._session.add(row)
+                await self._session.flush()
+            return True
+        except IntegrityError:
+            return False
+
+    async def release_webhook_event(
+        self,
+        provider: BillingProvider,
+        event_id: str,
+    ) -> None:
+        """Delete a claimed webhook event row after transient failure so retry is allowed."""
+        stmt = delete(BillingWebhookEventLog).where(
+            BillingWebhookEventLog.provider == provider.value,
+            BillingWebhookEventLog.event_id == event_id,
+        )
+        await self._session.execute(stmt)
+        await self._session.flush()
+
+    async def mark_webhook_event(
+        self,
+        provider: BillingProvider,
+        event_id: str,
+        *,
+        event_type: str,
+        user_id: uuid.UUID | None,
+        status: str,
+        now: datetime | None = None,
+    ) -> None:
+        """Update audit metadata on a claimed webhook event row."""
+        stmt = select(BillingWebhookEventLog).where(
+            BillingWebhookEventLog.provider == provider.value,
+            BillingWebhookEventLog.event_id == event_id,
+        )
+        row = await self._session.scalar(stmt)
+        if row is None:
+            return
+        row.event_type = event_type[:120]
+        row.user_id = user_id
+        row.status = status[:32]
+        row.processed_at = now or datetime.now(UTC)
+        await self._session.flush()
+
+    async def upsert_subscription(
+        self,
+        record: BillingSubscriptionRecord,
+    ) -> BillingSubscription:
+        """Insert or update the durable subscription record for (user_id, provider)."""
+        user_uuid = uuid.UUID(record.user_id)
+        stmt = select(BillingSubscription).where(
+            BillingSubscription.user_id == user_uuid,
+            BillingSubscription.provider == record.provider.value,
+        )
+        existing = await self._session.scalar(stmt)
+        if existing is not None:
+            existing.customer_id = record.customer_id
+            existing.subscription_id = record.subscription_id
+            existing.plan_tier = record.plan_tier.value
+            existing.status = record.status.value
+            existing.current_period_end = record.current_period_end
+            existing.cancel_at_period_end = record.cancel_at_period_end
+            existing.updated_at = record.updated_at
+            await self._session.flush()
+            return existing
+
+        row = BillingSubscription(
+            user_id=user_uuid,
+            provider=record.provider.value,
+            customer_id=record.customer_id,
+            subscription_id=record.subscription_id,
+            plan_tier=record.plan_tier.value,
+            status=record.status.value,
+            current_period_end=record.current_period_end,
+            cancel_at_period_end=record.cancel_at_period_end,
+            updated_at=record.updated_at,
+        )
+        self._session.add(row)
+        await self._session.flush()
+        return row
+
+    @staticmethod
+    def _to_record(row: BillingSubscription) -> BillingSubscriptionRecord:
+        return BillingSubscriptionRecord(
+            user_id=str(row.user_id),
+            provider=BillingProvider(row.provider),
+            customer_id=row.customer_id,
+            subscription_id=row.subscription_id,
+            plan_tier=PlanTier(row.plan_tier),
+            status=SubscriptionStatus(row.status),
+            current_period_end=row.current_period_end,
+            cancel_at_period_end=row.cancel_at_period_end,
+            updated_at=row.updated_at,
+        )
+
+    async def get_subscription(
+        self,
+        user_id: uuid.UUID,
+        *,
+        provider: BillingProvider | None = None,
+    ) -> BillingSubscriptionRecord | None:
+        """Load the latest durable subscription record for user_id (optionally by provider)."""
+        stmt = select(BillingSubscription).where(BillingSubscription.user_id == user_id)
+        if provider is not None:
+            stmt = stmt.where(BillingSubscription.provider == provider.value)
+        stmt = stmt.order_by(
+            BillingSubscription.updated_at.desc(),
+            BillingSubscription.created_at.desc(),
+        ).limit(1)
+        row = await self._session.scalar(stmt)
+        if row is None:
+            return None
+        return self._to_record(row)
+
+    async def resolve_user_id(
+        self,
+        provider: BillingProvider,
+        *,
+        customer_id: str | None = None,
+        subscription_id: str | None = None,
+    ) -> uuid.UUID | None:
+        """Resolve owning user_id from provider subscription_id or customer_id."""
+        if subscription_id:
+            sub_stmt = (
+                select(BillingSubscription.user_id)
+                .where(
+                    BillingSubscription.provider == provider.value,
+                    BillingSubscription.subscription_id == subscription_id,
+                )
+                .order_by(BillingSubscription.updated_at.desc())
+                .limit(1)
+            )
+            matched = await self._session.scalar(sub_stmt)
+            if matched is not None:
+                return matched
+        if customer_id:
+            cust_stmt = (
+                select(BillingSubscription.user_id)
+                .where(
+                    BillingSubscription.provider == provider.value,
+                    BillingSubscription.customer_id == customer_id,
+                )
+                .order_by(BillingSubscription.updated_at.desc())
+                .limit(1)
+            )
+            matched = await self._session.scalar(cust_stmt)
+            if matched is not None:
+                return matched
+        return None

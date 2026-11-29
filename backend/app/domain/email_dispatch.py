@@ -104,6 +104,7 @@ class QueuedEmailJob(BaseModel):
     company_name: str
     recipient_email: str
     target_kind: Literal["founder", "company"] = "founder"
+    email_type_slug: str | None = None
     subject: str
     plain_body: str
     proof_ids_used: list[str] = Field(default_factory=list)
