@@ -1,0 +1,289 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TrustDashboard } from "@/components/TrustDashboard";
+import { apiClient } from "@/lib/api";
+
+vi.mock("@/lib/api", () => ({
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  },
+  apiClient: {
+    apiBaseUrl: "http://localhost:8000",
+    requestMagicLink: vi.fn(),
+    verifyMagicCode: vi.fn(),
+    logout: vi.fn().mockResolvedValue({ status: "logged_out" }),
+    getOverview: vi.fn(),
+    updateWorkspace: vi.fn(),
+    updateProfile: vi.fn(),
+    ingestLink: vi.fn(),
+    listProofCards: vi.fn(),
+    deleteProofCard: vi.fn(),
+    uploadResume: vi.fn(),
+    getGmailAuthorizeUrl: vi.fn(),
+    revokeGmail: vi.fn(),
+    listPlaybooks: vi.fn(),
+    savePlaybook: vi.fn(),
+    deletePlaybook: vi.fn(),
+    getLedger: vi.fn(),
+    getChannels: vi.fn(),
+    selectChannel: vi.fn(),
+    issueSendblueVerifyCode: vi.fn(),
+    issueTelegramVerifyCode: vi.fn(),
+    getSlackInstallUrl: vi.fn(),
+    getBilling: vi.fn(),
+    createCheckout: vi.fn(),
+  },
+}));
+
+const mockOverview = {
+  user: { id: "u1", email: "alice@builder.dev", full_name: "Alice", plan_tier: "JOB_PRO" as const },
+  workspace: {
+    id: "w1",
+    name: "Default",
+    mode: "JOB_HUNT" as const,
+    timezone: "America/New_York",
+    daily_cap: 15,
+    warmup_enabled: true,
+    warmup_started_at: null,
+  },
+  gmail: {
+    connected: true,
+    account_email: "alice@gmail.com",
+    scopes: ["https://www.googleapis.com/auth/gmail.send"],
+    has_calendar_scope: false,
+  },
+  warmup: {
+    plan_tier: "JOB_PRO" as const,
+    warmup_enabled: true,
+    warmup_day: 2,
+    warmup_cap: 3,
+    plan_cap: 15,
+    workspace_daily_cap: 15,
+    effective_daily_limit: 3,
+    sent_today: 1,
+    queued_today: 0,
+    remaining_today: 2,
+    local_date: "2026-11-29",
+  },
+  profile: {
+    full_name: "Alice",
+    headline: null,
+    workspace_mode: "JOB_HUNT" as const,
+    target_roles: ["Founding Engineer"],
+    preferred_locations: ["SF"],
+    excluded_companies: [],
+    excluded_industries: [],
+    active_links: { github: "https://github.com/alice" },
+    resume_summary: null,
+    value_proposition: null,
+    sign_off: "Best,\nAlice",
+    daily_cap: 15,
+    timezone: "America/New_York",
+    active_email_type_slug: "founder_technical_pitch",
+    followup_auto_send: false,
+    writing_rules: {},
+  },
+  proof_count: 1,
+  resume: null,
+  onboarding: { is_complete: true, missing_fields: [], prompt_message: null },
+  preferred_channel: "slack" as const,
+  connected_channels: { slack: "T_1" },
+};
+
+describe("TrustDashboard", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.clearAllMocks();
+    vi.mocked(apiClient.getOverview).mockResolvedValue(mockOverview);
+    vi.mocked(apiClient.listProofCards).mockResolvedValue({
+      proof_cards: [
+        {
+          proof_id: "p1",
+          source_url: "https://github.com/alice/kv",
+          category: "project",
+          headline: "Built Bitcask Go KV",
+          concrete_details: "100k ops/sec",
+          tags: ["go"],
+          last_crawled_at: "2026-11-29T00:00:00Z",
+        },
+      ],
+    });
+    vi.mocked(apiClient.listPlaybooks).mockResolvedValue({
+      active_slug: "founder_technical_pitch",
+      playbooks: [
+        {
+          slug: "founder_technical_pitch",
+          name: "Founder Technical Pitch",
+          description: "Zero slop pitch",
+          max_words: 120,
+          tone: "direct",
+          structure: ["hook", "proof"],
+          highlight_targets: ["metric"],
+        },
+      ],
+    });
+    vi.mocked(apiClient.getLedger).mockResolvedValue({
+      rows: [
+        {
+          lead_id: "l1",
+          thread_id: "t1",
+          startup_id: "s1",
+          company_name: "Acme AI",
+          domain: "acme.ai",
+          website_url: "https://acme.ai",
+          contact_name: "Jane Founder",
+          contact_email: "jane@acme.ai",
+          email_source: "https://acme.ai/about",
+          lead_status: "SENT",
+          thread_status: "REPLIED",
+          subject: "Go KV storage",
+          followup_step: 1,
+          next_followup_at: null,
+          sent_at: "2026-11-29T09:00:00Z",
+          updated_at: "2026-11-29T10:00:00Z",
+          match_score: 0.94,
+          match_reason: "Go systems overlap",
+        },
+      ],
+      analytics: {
+        total_leads: 1,
+        draft_ready_count: 0,
+        retrying_contact_count: 0,
+        sent_count: 1,
+        active_threads: 0,
+        replied_count: 1,
+        user_handling_count: 0,
+        ooo_paused_count: 0,
+        bounced_count: 0,
+        completed_count: 0,
+        reply_rate_pct: 100.0,
+      },
+      warmup: mockOverview.warmup,
+    });
+    vi.mocked(apiClient.getChannels).mockResolvedValue({
+      preferred_channel: "slack",
+      channels: [
+        {
+          channel: "slack",
+          label: "Slack Copilot",
+          region_note: "US & Europe B2B / Tech",
+          cost_note: "$0 API cost",
+          status: "connected",
+          connected: true,
+          is_preferred: true,
+          detail: "T_1",
+          recommended: true,
+        },
+        {
+          channel: "sendblue",
+          label: "iMessage / RCS (Sendblue)",
+          region_note: "US Native Texting",
+          cost_note: "Inbound-first Verify",
+          status: "ready",
+          connected: false,
+          is_preferred: false,
+          detail: "+15551234567",
+          recommended: true,
+        },
+      ],
+    });
+    vi.mocked(apiClient.getBilling).mockResolvedValue({
+      current_entitlement: {
+        tier: "JOB_PRO",
+        name: "Job Seeker Pro",
+        price_display: "$19",
+        billing_interval: "month",
+        daily_send_limit: 15,
+        max_workspaces: 2,
+        gmail_send_enabled: true,
+        followups_enabled: true,
+        custom_playbooks_enabled: true,
+        reply_prep_enabled: true,
+        ab_analytics_enabled: false,
+        slack_enabled: true,
+        sendblue_enabled: true,
+        features: ["15 sends/day"],
+      },
+      subscription: null,
+      plans: [],
+    });
+  });
+
+  it("authenticates via magic-link code and switches mode, playbooks, ledger, and Sendblue Verify", async () => {
+    vi.mocked(apiClient.requestMagicLink).mockResolvedValue({
+      status: "sent",
+      expires_in_seconds: 900,
+      dev_code: "654321",
+    });
+    vi.mocked(apiClient.verifyMagicCode).mockResolvedValue({
+      access_token: "tok_abc",
+      token_type: "bearer",
+      expires_at: 9999999999,
+      created_account: true,
+      user: mockOverview.user,
+      workspace: { id: "w1", name: "Default", mode: "JOB_HUNT" },
+    });
+    vi.mocked(apiClient.updateWorkspace).mockResolvedValue({
+      workspace: { ...mockOverview.workspace, mode: "PRODUCT_MARKETING" },
+    });
+    vi.mocked(apiClient.savePlaybook).mockResolvedValue({
+      status: "saved",
+      playbook: {
+        slug: "founder_technical_pitch",
+        name: "Founder Technical Pitch",
+        description: "Zero slop pitch",
+        max_words: 95,
+        tone: "direct",
+        structure: ["hook"],
+        highlight_targets: ["metric"],
+      },
+    });
+    vi.mocked(apiClient.issueSendblueVerifyCode).mockResolvedValue({
+      code: "K9M4P2",
+      dedicated_number: "+15551234567",
+      sms_uri: "sms:+15551234567?&body=K9M4P2",
+      expires_in_seconds: 900,
+      instructions: "Text K9M4P2 to +15551234567",
+    });
+
+    render(<TrustDashboard />);
+
+    fireEvent.change(screen.getByLabelText(/Work or Personal Email/i), {
+      target: { value: "alice@builder.dev" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Magic Code/i }));
+
+    await waitFor(() => screen.getByRole("button", { name: /Verify & Enter Workspace/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Verify & Enter Workspace/i }));
+
+    await waitFor(() => screen.getByText(/Gmail OAuth Connection/i));
+    expect(screen.getByText(/Built Bitcask Go KV/i)).toBeInTheDocument();
+
+    // Switch workspace mode
+    fireEvent.click(screen.getByRole("button", { name: /Product Marketing/i }));
+    await waitFor(() =>
+      expect(apiClient.updateWorkspace).toHaveBeenCalledWith("tok_abc", {
+        mode: "PRODUCT_MARKETING",
+      })
+    );
+
+    // Playbooks tab
+    fireEvent.click(screen.getByRole("button", { name: "Playbooks" }));
+    fireEvent.click(screen.getByRole("button", { name: /Save Playbook/i }));
+    await waitFor(() => expect(apiClient.savePlaybook).toHaveBeenCalled());
+
+    // Ledger & Analytics tab
+    fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
+    expect(screen.getByText("Acme AI")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+
+    // Daily Copilot Channel -> Sendblue Verify code
+    fireEvent.click(screen.getByRole("button", { name: "Daily Copilot Channel" }));
+    fireEvent.click(screen.getByRole("button", { name: /Generate Sendblue Verify Code/i }));
+    await waitFor(() => expect(screen.getByText("K9M4P2")).toBeInTheDocument());
+  });
+});

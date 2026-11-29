@@ -1,0 +1,222 @@
+export type WorkspaceMode = "JOB_HUNT" | "PRODUCT_MARKETING";
+export type PlanTier = "FREE" | "WEEKLY_SPRINT" | "JOB_PRO" | "GROWTH";
+export type ChannelType = "slack" | "telegram" | "sendblue" | "whatsapp" | "web";
+
+export interface UserSummary {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  plan_tier: PlanTier;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  mode: WorkspaceMode;
+  timezone: string;
+  daily_cap: number;
+  warmup_enabled: boolean;
+  warmup_started_at: string | null;
+}
+
+export interface GmailStatus {
+  connected: boolean;
+  account_email: string | null;
+  scopes: string[];
+  has_calendar_scope: boolean;
+}
+
+export interface WarmupStatus {
+  plan_tier: PlanTier;
+  warmup_enabled: boolean;
+  warmup_day: number;
+  warmup_cap: number;
+  plan_cap: number;
+  workspace_daily_cap: number;
+  effective_daily_limit: number;
+  sent_today: number;
+  queued_today: number;
+  remaining_today: number;
+  local_date: string;
+}
+
+export interface UserProfile {
+  full_name: string | null;
+  headline: string | null;
+  workspace_mode: WorkspaceMode;
+  target_roles: string[];
+  preferred_locations: string[];
+  excluded_companies: string[];
+  excluded_industries: string[];
+  active_links: Record<string, string>;
+  resume_summary: string | null;
+  value_proposition: string | null;
+  sign_off: string | null;
+  daily_cap: number;
+  timezone: string;
+  active_email_type_slug: string;
+  followup_auto_send: boolean;
+  writing_rules: Record<string, string>;
+}
+
+export interface ResumeMetadata {
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  uploaded_at: string;
+}
+
+export interface OnboardingAssessment {
+  is_complete: boolean;
+  missing_fields: string[];
+  prompt_message: string | null;
+}
+
+export interface DashboardOverview {
+  user: UserSummary;
+  workspace: WorkspaceSummary;
+  gmail: GmailStatus;
+  warmup: WarmupStatus;
+  profile: UserProfile;
+  proof_count: number;
+  resume: ResumeMetadata | null;
+  onboarding: OnboardingAssessment;
+  preferred_channel: ChannelType;
+  connected_channels: Record<string, string>;
+}
+
+export interface ProofCard {
+  proof_id: string;
+  source_url: string;
+  category: string;
+  headline: string;
+  concrete_details: string;
+  tags: string[];
+  last_crawled_at: string;
+}
+
+export interface EmailTypeConfig {
+  slug: string;
+  name: string;
+  description: string;
+  max_words: number;
+  tone: string;
+  structure: string[];
+  highlight_targets: string[];
+}
+
+export interface LedgerRow {
+  lead_id: string;
+  thread_id: string | null;
+  startup_id: string;
+  company_name: string;
+  domain: string;
+  website_url: string;
+  contact_name: string | null;
+  contact_email: string | null;
+  email_source: string | null;
+  lead_status: string;
+  thread_status: string | null;
+  subject: string | null;
+  followup_step: number;
+  next_followup_at: string | null;
+  sent_at: string | null;
+  updated_at: string;
+  match_score: number;
+  match_reason: string;
+}
+
+export interface DashboardAnalyticsSummary {
+  total_leads: number;
+  draft_ready_count: number;
+  retrying_contact_count: number;
+  sent_count: number;
+  active_threads: number;
+  replied_count: number;
+  user_handling_count: number;
+  ooo_paused_count: number;
+  bounced_count: number;
+  completed_count: number;
+  reply_rate_pct: number;
+}
+
+export interface LedgerResponse {
+  rows: LedgerRow[];
+  analytics: DashboardAnalyticsSummary;
+  warmup: WarmupStatus;
+}
+
+export interface ChannelOptionStatus {
+  channel: ChannelType;
+  label: string;
+  region_note: string;
+  cost_note: string;
+  status: string;
+  connected: boolean;
+  is_preferred: boolean;
+  detail: string | null;
+  recommended: boolean;
+}
+
+export interface SendblueVerifyChallenge {
+  code: string;
+  dedicated_number: string;
+  sms_uri: string | null;
+  expires_in_seconds: number;
+  instructions: string;
+}
+
+export interface TelegramVerifyChallenge {
+  code: string;
+  command: string;
+  deep_link: string | null;
+  expires_in_seconds: number;
+}
+
+export interface PlanEntitlement {
+  tier: PlanTier;
+  name: string;
+  price_display: string;
+  billing_interval: string;
+  daily_send_limit: number;
+  max_workspaces: number;
+  gmail_send_enabled: boolean;
+  followups_enabled: boolean;
+  custom_playbooks_enabled: boolean;
+  reply_prep_enabled: boolean;
+  ab_analytics_enabled: boolean;
+  slack_enabled: boolean;
+  sendblue_enabled: boolean;
+  features: string[];
+}
+
+export interface BillingSubscriptionRecord {
+  user_id: string;
+  provider: "dodo" | "paddle";
+  customer_id: string | null;
+  subscription_id: string | null;
+  plan_tier: PlanTier;
+  status: string;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+}
+
+export interface BillingSummaryResponse {
+  current_entitlement: PlanEntitlement;
+  subscription: BillingSubscriptionRecord | null;
+  plans: PlanEntitlement[];
+}
+
+export interface VerifyAuthResponse {
+  access_token: string;
+  token_type: string;
+  expires_at: number;
+  created_account: boolean;
+  user: UserSummary;
+  workspace: {
+    id: string;
+    name: string;
+    mode: WorkspaceMode;
+  };
+}
