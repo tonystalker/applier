@@ -124,7 +124,9 @@ class GrowthService:
                     location=location,
                     target_roles=list(startup.target_roles or []),
                     remote_ok=startup.remote_ok,
-                    founder_blurred_name=blur_person_name(primary.full_name if primary else None),
+                    founder_blurred_name=(
+                        blur_person_name(primary.full_name) if primary else "Founder / Hiring Lead"
+                    ),
                     founder_role=primary.role_title if primary else "Founder / Hiring Lead",
                     email_preview=blur_email_address(
                         primary.contact_email if primary else f"team@{startup.domain}"

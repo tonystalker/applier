@@ -160,14 +160,17 @@ export const apiClient = {
   uploadResume(token: string | null, file: File) {
     const form = new FormData();
     form.append("file", file);
-    return requestJson<{ status: string; resume: DashboardOverview["resume"]; extracted_chars: number }>(
-      "/api/v1/dashboard/onboarding/resume",
-      {
-        method: "POST",
-        token,
-        body: form,
-      }
-    );
+    return requestJson<{
+      status: string;
+      resume: DashboardOverview["resume"];
+      extracted_chars: number;
+      inferred_years_of_experience?: number | null;
+      inferred_seniority_level?: string | null;
+    }>("/api/v1/dashboard/onboarding/resume", {
+      method: "POST",
+      token,
+      body: form,
+    });
   },
 
   getGmailAuthorizeUrl(token: string | null, includeCalendar: boolean) {

@@ -624,7 +624,7 @@ async def test_part12_guardrails_tailor_phase3_channels_and_growth(
             assert alice_ref_after.json()["bonus_days_balance"] == 14
             assert bob_ref_after.json()["bonus_days_balance"] == 14
 
-            # Duplicate & self-referral protections
+            # Duplicate, self-referral, and circular referral protections
             self_red = await api.post(
                 "/api/v1/growth/referrals/redeem",
                 headers=alice_headers,
@@ -638,6 +638,24 @@ async def test_part12_guardrails_tailor_phase3_channels_and_growth(
             )
             assert dup_red.status_code == 200
             assert dup_red.json()["status"] == "already_redeemed"
+
+            bob_code = bob_ref_after.json()["referral_code"]
+            circ_red = await api.post(
+                "/api/v1/growth/referrals/redeem",
+                headers=alice_headers,
+                json={"referral_code": bob_code},
+            )
+            assert circ_red.status_code == 400
+
+            # Clearing years_of_experience / seniority_level via explicit null works
+            clr_resp = await api.patch(
+                "/api/v1/dashboard/profile",
+                headers=alice_headers,
+                json={"years_of_experience": None, "seniority_level": None},
+            )
+            assert clr_resp.status_code == 200
+            assert clr_resp.json()["profile"]["years_of_experience"] is None
+            assert clr_resp.json()["profile"]["seniority_level"] is None
 
             # Reply Receipt JSON + downloadable SVG card (anonymized, no recipient leaked)
             rec_resp = await api.get("/api/v1/growth/reply-receipt", headers=alice_headers)

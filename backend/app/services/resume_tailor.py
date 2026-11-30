@@ -128,10 +128,13 @@ def render_single_page_resume_pdf(
         for wrapped in textwrap.wrap(link_str, width=90):
             lines_spec.append(("F1", wrapped, 9, 13))
 
+    summary = (profile.resume_summary or profile.value_proposition or "").strip()
+    card_limit = 4 if summary else 5
+
     lines_spec.append(("F1", "", 6, 8))
     lines_spec.append(("F2", f"SELECTED HIGHLIGHTS FOR {company_name.upper()}", 11, 16))
 
-    for card in ordered_cards[:5]:
+    for card in ordered_cards[:card_limit]:
         matched = matched_tags_by_proof.get(card.proof_id) or []
         tag_suffix = f" [Matched: {', '.join(matched[:4])}]" if matched else ""
         head_line = f"* {card.headline.strip()}{tag_suffix}"
@@ -149,7 +152,6 @@ def render_single_page_resume_pdf(
             lines_spec.append(("F1", wrapped, 9, 13))
         lines_spec.append(("F1", "", 5, 7))
 
-    summary = (profile.resume_summary or profile.value_proposition or "").strip()
     if summary:
         lines_spec.append(("F2", "EXPERIENCE SUMMARY", 11, 15))
         for wrapped in textwrap.wrap(summary[:900], width=90):
@@ -178,8 +180,14 @@ def render_single_page_resume_pdf(
             b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> "
             b"/Contents 6 0 R >>\nendobj\n"
         ),
-        b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n",
+        (
+            b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+            b"/Encoding /WinAnsiEncoding >>\nendobj\n"
+        ),
+        (
+            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold "
+            b"/Encoding /WinAnsiEncoding >>\nendobj\n"
+        ),
         (
             f"6 0 obj\n<< /Length {len(content_bytes)} >>\nstream\n".encode("ascii")
             + content_bytes

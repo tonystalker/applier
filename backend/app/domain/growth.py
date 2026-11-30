@@ -176,7 +176,7 @@ def build_reply_receipt_card(
     safe_sent = max(0, emails_sent)
     safe_replies = max(0, replies_received)
     safe_days = max(1, window_days)
-    rate = round((safe_replies / safe_sent) * 100.0, 1) if safe_sent > 0 else 0.0
+    rate = min(100.0, round((safe_replies / safe_sent) * 100.0, 1)) if safe_sent > 0 else 0.0
 
     audience = "buyer" if workspace_mode == WorkspaceMode.PRODUCT_MARKETING else "founder"
     reply_word = "reply" if safe_replies == 1 else "replies"

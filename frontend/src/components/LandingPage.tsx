@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   Lock,
+  LockOpen,
   Mail,
   MessageSquare,
   Paperclip,
@@ -20,7 +21,8 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type { VerifyAuthResponse, WorkspaceMode } from "@/lib/types";
+import { apiClient } from "@/lib/api";
+import type { PublicDigestResponse, VerifyAuthResponse, WorkspaceMode } from "@/lib/types";
 import { AuthGate } from "./AuthGate";
 import {
   Accordion,
@@ -578,9 +580,45 @@ export function LandingPage({
   const [activeScene, setActiveScene] = useState<TimelineKey>("five_min");
   const [selectedShowcaseRow, setSelectedShowcaseRow] = useState<ShowcaseSampleRow | null>(null);
   const [copiedShowcaseEmailId, setCopiedShowcaseEmailId] = useState<string | null>(null);
+  const [publicDigest, setPublicDigest] = useState<PublicDigestResponse | null>(null);
+  const [referralHeadline, setReferralHeadline] = useState<string | null>(null);
   const showcaseCopyTimerRef = useRef<number | null>(null);
   const showcaseTriggerRef = useRef<HTMLElement | null>(null);
   const showcaseCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .getPublicDigest(6)
+      .then((res) => {
+        if (active && res && Array.isArray(res.items)) {
+          setPublicDigest(res);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!referralCode) {
+      setReferralHeadline(null);
+      return;
+    }
+    let active = true;
+    apiClient
+      .getPublicReferralOffer(referralCode)
+      .then((offer) => {
+        if (active && offer?.valid && offer.headline) {
+          setReferralHeadline(offer.headline);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [referralCode]);
 
   useEffect(() => {
     return () => {
@@ -841,6 +879,7 @@ export function LandingPage({
               variant="hero"
               onAuthenticated={onAuthenticated}
               referralCode={referralCode}
+              referralHeadline={referralHeadline}
             />
           </div>
 
@@ -2013,6 +2052,90 @@ export function LandingPage({
           </div>
         </div>
       </section>
+
+      {/* Public Daily Startup Digest (Founders Blurred -> 1-Click Unlock) */}
+      {publicDigest && publicDigest.items.length > 0 && (
+        <section
+          id="daily-digest"
+          className="bg-[var(--surface-stone)] py-16 sm:py-20 border-b border-[var(--border-subtle)]"
+        >
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+              <div>
+                <Badge variant="peach" className="px-3 py-1 uppercase tracking-[0.08em]">
+                  Public Daily Digest • {publicDigest.date_label}
+                </Badge>
+                <h2 className="font-editorial text-3xl sm:text-4xl text-[var(--ink-primary)] mt-3 leading-[1.08]">
+                  Hiring &amp; Funded Startups Today
+                </h2>
+                <p className="text-sm text-[var(--ink-secondary)] mt-2 max-w-2xl">
+                  Freshly funded and hiring teams updated daily. Sign in free to 1-click unlock
+                  verified founder contacts and review a personalized intro draft.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="obsidian"
+                size="sm"
+                onClick={focusSignIn}
+                className="rounded-xl self-start sm:self-auto"
+              >
+                <LockOpen className="w-3.5 h-3.5" />
+                Unlock in Workspace
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {publicDigest.items.map((item) => (
+                <Card key={item.startup_id} className="p-5 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-sm text-[var(--ink-primary)]">
+                          {item.company_name}
+                        </div>
+                        <div className="text-xs font-mono text-[var(--ink-muted)]">
+                          {item.domain}
+                          {item.location ? ` • ${item.location}` : ""}
+                        </div>
+                      </div>
+                      {item.funding_stage && (
+                        <Badge variant="darkLavender">{item.funding_stage}</Badge>
+                      )}
+                    </div>
+                    {item.funding_summary && (
+                      <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                        {item.funding_summary}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                    <div className="text-xs min-w-0">
+                      <span className="font-medium select-none blur-[2px]">
+                        {item.founder_blurred_name}
+                      </span>
+                      <div className="text-[11px] text-[var(--ink-secondary)] truncate">
+                        {item.founder_role ?? "Founder"} • {item.email_preview}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="cobaltOutline"
+                      onClick={focusSignIn}
+                      className="rounded-xl shrink-0"
+                    >
+                      <LockOpen className="w-3.5 h-3.5" />
+                      Unlock
+                    </Button>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Pricing & Service Offerings Split */}
       <section id="pricing" className="bg-white py-20 sm:py-24 border-b border-[var(--border-subtle)]">

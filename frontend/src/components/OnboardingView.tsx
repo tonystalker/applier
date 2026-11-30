@@ -162,12 +162,24 @@ export function OnboardingView({
           .filter(Boolean);
       }
       if (overview.workspace.mode === "JOB_HUNT") {
-        const parsedYears = Number.parseFloat(yearsExpInput);
-        if (!Number.isNaN(parsedYears) && parsedYears >= 0 && parsedYears <= 60) {
-          profilePayload.years_of_experience = parsedYears;
+        const trimmedYears = yearsExpInput.trim();
+        if (trimmedYears === "") {
+          if (
+            overview.profile.years_of_experience !== null &&
+            overview.profile.years_of_experience !== undefined
+          ) {
+            profilePayload.years_of_experience = null;
+          }
+        } else {
+          const parsedYears = Number.parseFloat(trimmedYears);
+          if (!Number.isNaN(parsedYears) && parsedYears >= 0 && parsedYears <= 60) {
+            profilePayload.years_of_experience = parsedYears;
+          }
         }
         if (seniorityInput) {
           profilePayload.seniority_level = seniorityInput as SeniorityLevel;
+        } else if (overview.profile.seniority_level) {
+          profilePayload.seniority_level = null;
         }
       }
       if (

@@ -126,10 +126,11 @@ export function GrowthPanel({ token, workspaceMode, onRefresh }: GrowthPanelProp
   }
 
   async function handleDownloadSvg() {
-    if (!token) return;
     try {
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch(apiClient.getReplyReceiptSvgUrl(30), {
-        headers: { Authorization: `Bearer ${token}` },
+        headers,
         credentials: "include",
       });
       if (!res.ok) throw new Error("Failed");

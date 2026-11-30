@@ -155,6 +155,40 @@ def test_whatsapp_card_rendering_and_template_mode() -> None:
     assert tpl_rendered["type"] == "template"
     assert tpl_rendered["template"]["name"] == "outreach_morning_drop_v1"
 
+    # use_template=True uses default_template_name and strips newlines from parameters
+    auto_tpl_card = card.model_copy(
+        update={
+            "body": "Line 1\n\nLine 2\twith tabs",
+            "metadata": {"use_template": True},
+        }
+    )
+    auto_tpl = adapter.render_card(auto_tpl_card)
+    assert auto_tpl["type"] == "template"
+    assert auto_tpl["template"]["name"] == "outreach_morning_drop_v1"
+    body_param = auto_tpl["template"]["components"][0]["parameters"][1]["text"]
+    assert "\n" not in body_param and "\t" not in body_param
+
+    # >3 non-URL reply buttons render interactive list so Skip is never silently dropped
+    five_btn_card = OutboundCard(
+        card_id="c_list",
+        channel=ChannelType.WHATSAPP,
+        chat_id="+447700900123",
+        title="Draft Ready",
+        body="Jane, saw your launch.",
+        buttons=[
+            CardActionButton(action_id="hitl_send", label="Send to Founder", value="l1"),
+            CardActionButton(action_id="hitl_send_co", label="Send to Company", value="l1"),
+            CardActionButton(action_id="hitl_switch", label="Switch Playbook", value="l1"),
+            CardActionButton(action_id="hitl_resume", label="Resume PDF: OFF", value="l1"),
+            CardActionButton(action_id="hitl_skip", label="Skip", value="l1"),
+        ],
+    )
+    list_rendered = adapter.render_card(five_btn_card)
+    assert list_rendered["interactive"]["type"] == "list"
+    row_titles = [r["title"] for r in list_rendered["interactive"]["action"]["sections"][0]["rows"]]
+    assert "Skip" in row_titles
+    assert len(row_titles) == 5
+
 
 @pytest.mark.asyncio
 async def test_whatsapp_media_download_ssrf_and_send() -> None:
@@ -185,6 +219,20 @@ async def test_whatsapp_media_download_ssrf_and_send() -> None:
                     url="http://127.0.0.1:8080/internal.ogg",
                 )
             )
+
+        def _failing_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("network down", request=request)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_failing_handler)) as bad_client:
+            bad_adapter = WhatsAppAdapter(
+                access_token="wa_tok",
+                phone_number_id="12345",
+                http_client=bad_client,
+            )
+            with pytest.raises(ChannelAdapterError):
+                await bad_adapter.download_attachment(
+                    InboundAttachment(type=AttachmentType.AUDIO, file_id="media_1")
+                )
 
         receipt = await adapter.send_card(
             OutboundCard(

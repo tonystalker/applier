@@ -51,6 +51,16 @@ def test_infer_candidate_experience_from_text() -> None:
     )
     assert sen_intern == SeniorityLevel.INTERN
 
+    # Must NOT false-positive "internal" or "international" as INTERN
+    assert infer_candidate_experience_from_text(
+        "Built internal developer tools and international payment APIs."
+    ) == (None, None)
+
+    # En-dash work history span (2022 - 2025)
+    yrs_en, sen_en = infer_candidate_experience_from_text("Software Engineer, 2022\u20132025.")
+    assert yrs_en == 3.0
+    assert sen_en == SeniorityLevel.MID
+
     assert infer_candidate_experience_from_text("") == (None, None)
 
 
@@ -78,11 +88,29 @@ def test_parse_startup_hiring_requirements() -> None:
     assert min_yrs2 is None
     assert remote2 is False
 
+    # Non-remote explicit phrasing ("no remote", "not remote") + Senior Mobile + 5-8 range
+    req_sen3, min_yrs3, roles3, remote3 = parse_startup_hiring_requirements(
+        title="Onsite Co",
+        description=(
+            "Hiring Senior Mobile Engineer with 5-8 years of experience. Onsite only, no remote."
+        ),
+        location="New York, NY",
+    )
+    assert req_sen3 == SeniorityLevel.SENIOR
+    assert min_yrs3 == 5.0
+    assert "Mobile Engineer" in roles3
+    assert remote3 is False
+
 
 def test_matches_preferred_locations() -> None:
     assert matches_preferred_locations(
         preferred_locations=["SF", "NYC"],
         startup_location="San Francisco, CA",
+    ) == (True, None)
+
+    assert matches_preferred_locations(
+        preferred_locations=["United States"],
+        startup_location="Austin, TX",
     ) == (True, None)
 
     assert matches_preferred_locations(
@@ -95,7 +123,7 @@ def test_matches_preferred_locations() -> None:
         preferred_locations=["Remote"],
         startup_location="San Francisco, CA",
         startup_remote_ok=False,
-        startup_description="Onsite only in SF",
+        startup_description="Onsite only in SF, no remote work",
     )
     assert ok is False
     assert reason is not None and "location_mismatch" in reason
@@ -126,6 +154,16 @@ def test_evaluate_candidate_eligibility_hard_blocks_early_career_from_senior_sta
     )
     assert ok_sr is False
     assert reason_sr is not None and "seniority_mismatch" in reason_sr
+
+    # Hard-blocked from Staff+ role even if min_years & required_seniority omitted
+    ok_staff_role, reason_staff_role = evaluate_candidate_eligibility(
+        profile=early_profile,
+        startup_required_seniority=None,
+        startup_target_roles=["Staff Software Engineer"],
+        startup_remote_ok=True,
+    )
+    assert ok_staff_role is False
+    assert reason_staff_role is not None and "seniority_mismatch" in reason_staff_role
 
     # Hard-blocked from Staff+ role even if min_years omitted
     ok_staff, _ = evaluate_candidate_eligibility(
@@ -212,6 +250,39 @@ def test_dynamic_1page_resume_tailoring_reorders_proofs_and_falls_back() -> None
     assert extracted.index("Built Bitcask Go storage engine") < extracted.index(
         "Built accessible React component kit"
     )
+
+    # Accented Latin-1 + 5 verbose cards preserve CORE SKILLS & EXPERIENCE SUMMARY on 1 page
+    accented_profile = profile.model_copy(update={"full_name": "José García"})
+    extra_cards = [
+        go_card,
+        react_card,
+        *[
+            ProofCardSchema(
+                proof_id=f"proof_extra_{i}",
+                source_url=f"https://github.com/alice/proj{i}",
+                category=ProofCategory.PROJECT,
+                headline=f"Built distributed pipeline component {i} for cloud infrastructure",
+                concrete_details=" ".join(["Detailed latency benchmark metrics."] * 10),
+                tags=[f"tag{i}"],
+            )
+            for i in range(3)
+        ],
+    ]
+    built_accented = service.build_tailored_attachment(
+        profile=accented_profile,
+        proof_cards=extra_cards,
+        company_name="FastVault",
+        startup_description="Distributed Go storage",
+    )
+    assert built_accented is not None
+    _, acc_bytes = built_accented
+    assert b"/WinAnsiEncoding" in acc_bytes
+    acc_reader = PdfReader(io.BytesIO(acc_bytes))
+    assert len(acc_reader.pages) == 1
+    acc_text = PDFParserService().extract_text_sync(acc_bytes)
+    assert "José García" in acc_text
+    assert "CORE SKILLS" in acc_text
+    assert "EXPERIENCE SUMMARY" in acc_text
 
     # Clean fallback to uploaded PDF when no proof cards or summary exist
     empty_profile = UserProfileSchema()

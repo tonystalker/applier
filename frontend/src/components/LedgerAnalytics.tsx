@@ -240,6 +240,7 @@ export function LedgerAnalytics({
   const [receiptPreview, setReceiptPreview] = useState<ReplyReceiptResponse | null>(null);
   const [receiptLoading, setReceiptLoading] = useState(false);
   const [copiedReceiptPost, setCopiedReceiptPost] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
 
   const threadRequestSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
@@ -376,12 +377,14 @@ export function LedgerAnalytics({
   }
 
   async function handleOpenReplyReceipt() {
+    setReceiptError(null);
     setReceiptLoading(true);
     try {
       const res = await apiClient.getReplyReceipt(token ?? null, 30);
       setReceiptPreview(res);
     } catch {
       setReceiptPreview(null);
+      setReceiptError("Could not generate Reply Receipt right now.");
     } finally {
       setReceiptLoading(false);
     }
@@ -395,6 +398,28 @@ export function LedgerAnalytics({
       window.setTimeout(() => setCopiedReceiptPost(false), 1800);
     } catch {
       // ignore clipboard errors in non-secure test env
+    }
+  }
+
+  async function handleDownloadReceiptSvg() {
+    setReceiptError(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(apiClient.getReplyReceiptSvgUrl(30), {
+        headers,
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "reply-receipt.svg";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setReceiptError("Could not download Reply Receipt card.");
     }
   }
 
@@ -417,6 +442,12 @@ export function LedgerAnalytics({
         </Button>
       </div>
 
+      {receiptError && (
+        <Alert variant="danger" role="alert">
+          {receiptError}
+        </Alert>
+      )}
+
       {receiptPreview && (
         <Card variant="obsidianElevated" className="relative overflow-hidden p-5 text-white space-y-3">
           <Spotlight size={220} />
@@ -433,15 +464,15 @@ export function LedgerAnalytics({
                 )}
                 {copiedReceiptPost ? "Copied" : "Copy Share Post"}
               </Button>
-              <Button asChild type="button" variant="outlineDark" size="sm" className="rounded-xl">
-                <a
-                  href={apiClient.getReplyReceiptSvgUrl(30)}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Card SVG
-                </a>
+              <Button
+                type="button"
+                variant="outlineDark"
+                size="sm"
+                onClick={handleDownloadReceiptSvg}
+                className="rounded-xl"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Card SVG
               </Button>
               <button
                 type="button"

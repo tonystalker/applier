@@ -443,6 +443,17 @@ async def update_profile(
     if memory_store is not None:
         profile = await memory_store.get_profile(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
         updates = body.model_dump(exclude_none=True)
+        for nullable_field in (
+            "full_name",
+            "headline",
+            "years_of_experience",
+            "seniority_level",
+            "value_proposition",
+            "resume_summary",
+            "sign_off",
+        ):
+            if nullable_field in body.model_fields_set and getattr(body, nullable_field) is None:
+                updates[nullable_field] = None
         if body.writing_rules:
             updates["writing_rules"] = {**profile.writing_rules, **body.writing_rules}
         if body.sign_off is not None:

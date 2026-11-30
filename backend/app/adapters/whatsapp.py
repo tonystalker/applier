@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -309,7 +310,12 @@ class WhatsAppAdapter(ChannelAdapter):
         if not media_url:
             if not attachment.file_id:
                 raise ChannelAdapterError("WhatsApp attachment missing file_id and url.")
-            meta_resp = await _get(f"{self._api_base_url}/{attachment.file_id}")
+            try:
+                meta_resp = await _get(f"{self._api_base_url}/{attachment.file_id}")
+            except httpx.HTTPError as exc:
+                raise ChannelAdapterError(
+                    f"WhatsApp media metadata request failed: {type(exc).__name__}"
+                ) from exc
             if meta_resp.status_code >= 400:
                 raise ChannelAdapterError(
                     f"WhatsApp media metadata lookup returned HTTP {meta_resp.status_code}."
@@ -321,7 +327,12 @@ class WhatsAppAdapter(ChannelAdapter):
         except InvalidSourceURLError as exc:
             raise ChannelAdapterError(f"Blocked unsafe WhatsApp media URL: {exc}") from exc
 
-        resp = await _get(safe_url)
+        try:
+            resp = await _get(safe_url)
+        except httpx.HTTPError as exc:
+            raise ChannelAdapterError(
+                f"WhatsApp media download failed: {type(exc).__name__}"
+            ) from exc
         if resp.status_code >= 400:
             raise ChannelAdapterError(f"WhatsApp media download returned HTTP {resp.status_code}.")
         return resp.content
@@ -336,7 +347,11 @@ class WhatsAppAdapter(ChannelAdapter):
                 recipient = recipient.lstrip("+")
 
         template_name = str(card.metadata.get("whatsapp_template_name") or "").strip()
+        if not template_name and card.metadata.get("use_template"):
+            template_name = self._default_template_name
         if template_name:
+            safe_title = re.sub(r"\s+", " ", (card.title or "Outreach Drop")).strip()[:120]
+            safe_body = re.sub(r"\s+", " ", card.body).strip()[:900]
             return {
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
@@ -349,8 +364,8 @@ class WhatsAppAdapter(ChannelAdapter):
                         {
                             "type": "body",
                             "parameters": [
-                                {"type": "text", "text": (card.title or "Outreach Drop")[:120]},
-                                {"type": "text", "text": card.body[:900]},
+                                {"type": "text", "text": safe_title},
+                                {"type": "text", "text": safe_body},
                             ],
                         }
                     ],
@@ -378,7 +393,42 @@ class WhatsAppAdapter(ChannelAdapter):
         if len(full_text) > _WHATSAPP_MAX_TEXT:
             full_text = full_text[: _WHATSAPP_MAX_TEXT - 3].rstrip() + "..."
 
-        reply_buttons = [btn for btn in card.buttons if not btn.url][:_WHATSAPP_MAX_REPLY_BUTTONS]
+        all_reply_buttons = [btn for btn in card.buttons if not btn.url]
+        if len(all_reply_buttons) > _WHATSAPP_MAX_REPLY_BUTTONS:
+            rows = []
+            for btn in all_reply_buttons[:10]:
+                btn_id = (
+                    f"{btn.action_id}|{btn.value}"
+                    if btn.value and btn.value != btn.action_id
+                    else btn.action_id
+                )
+                rows.append(
+                    {
+                        "id": btn_id[:200],
+                        "title": btn.label.strip()[:24],
+                    }
+                )
+            return {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": recipient,
+                "type": "interactive",
+                "interactive": {
+                    "type": "list",
+                    "body": {"text": full_text[:1024]},
+                    "action": {
+                        "button": "Actions",
+                        "sections": [
+                            {
+                                "title": "Approval Actions",
+                                "rows": rows,
+                            }
+                        ],
+                    },
+                },
+            }
+
+        reply_buttons = all_reply_buttons[:_WHATSAPP_MAX_REPLY_BUTTONS]
         if reply_buttons:
             interactive_buttons = []
             for btn in reply_buttons:

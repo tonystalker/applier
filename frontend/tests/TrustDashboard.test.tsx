@@ -1324,4 +1324,56 @@ describe("TrustDashboard", () => {
     expect(screen.getByText(/jane@novainfra\.ai/)).toBeInTheDocument();
     expect(screen.getAllByText(/ALICE2026/).length).toBeGreaterThanOrEqual(1);
   });
+
+  it("renders public daily digest and referral offer on landing page and allows clearing experience fields", async () => {
+    window.history.replaceState({}, "", "/?ref=ALICE2026");
+    vi.mocked(apiClient.getPublicReferralOffer).mockResolvedValue({
+      code: "ALICE2026",
+      valid: true,
+      referee_bonus_days: 14,
+      referrer_bonus_days: 14,
+      headline: "Invite active: get 14 free days when you create your workspace.",
+    });
+
+    const { unmount } = render(<TrustDashboard />);
+    await waitFor(() => screen.getByText("Hiring & Funded Startups Today"));
+    expect(screen.getByText("NovaInfra")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Invite active: get 14 free days when you create your workspace\./i),
+    ).toBeInTheDocument();
+    unmount();
+
+    // Clearing years_of_experience and seniority_level sends explicit nulls
+    window.localStorage.setItem("outreach_copilot_token", "tok_clear_exp");
+    vi.mocked(apiClient.getOverview).mockResolvedValueOnce({
+      ...mockOverview,
+      profile: {
+        ...mockOverview.profile,
+        years_of_experience: 2,
+        seniority_level: "early_career",
+      },
+    });
+    vi.mocked(apiClient.updateProfile).mockResolvedValue({
+      profile: {
+        ...mockOverview.profile,
+        years_of_experience: null,
+        seniority_level: null,
+      },
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByLabelText(/Years of Experience/i));
+    fireEvent.change(screen.getByLabelText(/Years of Experience/i), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText(/Seniority Level/i), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Targeting & Sign-Off/i }));
+    await waitFor(() =>
+      expect(apiClient.updateProfile).toHaveBeenCalledWith(
+        "tok_clear_exp",
+        expect.objectContaining({
+          years_of_experience: null,
+          seniority_level: null,
+        }),
+      ),
+    );
+  });
 });

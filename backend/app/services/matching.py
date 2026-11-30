@@ -96,6 +96,8 @@ def _startup_composite_text(startup: SharedStartup) -> str:
         startup.funding_stage or "",
         industry,
         location,
+        " ".join(startup.target_roles or []),
+        startup.required_seniority or "",
     ]
     return " | ".join(p.strip() for p in parts if p and p.strip())
 

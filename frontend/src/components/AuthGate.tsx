@@ -13,12 +13,14 @@ interface AuthGateProps {
   onAuthenticated: (auth: VerifyAuthResponse) => void;
   variant?: "standalone" | "hero";
   referralCode?: string | null;
+  referralHeadline?: string | null;
 }
 
 export function AuthGate({
   onAuthenticated,
   variant = "standalone",
   referralCode = null,
+  referralHeadline = null,
 }: AuthGateProps) {
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
@@ -80,8 +82,8 @@ export function AuthGate({
       {referralCode && (
         <Alert variant="success" className="mb-3 py-2 text-xs">
           <span>
-            Referral invite active (<strong className="font-mono">{referralCode}</strong>): bonus
-            free days will be credited when you verify.
+            Referral invite active (<strong className="font-mono">{referralCode}</strong>):{" "}
+            {referralHeadline || "bonus free days will be credited when you verify."}
           </span>
         </Alert>
       )}

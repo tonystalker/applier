@@ -37,7 +37,7 @@ from app.domain.email_dispatch import (
     compute_next_followup_at,
     compute_warmup_status,
 )
-from app.domain.enums import EmailThreadStatus, LeadStatus, OAuthProvider, PlanTier
+from app.domain.enums import EmailThreadStatus, LeadStatus, OAuthProvider, PlanTier, WorkspaceMode
 from app.memory.store import TenantMemoryStore
 from app.services.gmail_sender import (
     GmailAPIClient,
@@ -655,7 +655,7 @@ class JitteredSendQueueService:
                 user_id=job.user_id,
                 workspace_id=job.workspace_id,
             )
-            if self._resume_tailor is not None:
+            if self._resume_tailor is not None and profile.workspace_mode == WorkspaceMode.JOB_HUNT:
                 proof_cards = await self._memory.list_all_proof_cards(user_id=job.user_id)
                 async with self._sessions.acquire() as session:
                     startup = await SharedStartupRepository(session).get_startup_by_id(startup_uuid)

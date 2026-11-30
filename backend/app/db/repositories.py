@@ -2615,6 +2615,8 @@ class GrowthRepository:
             raise ValueError("Referral code not found.")
         if referrer.id == referee.id:
             raise ValueError("You cannot redeem your own referral code.")
+        if referrer.referred_by_user_id == referee.id:
+            raise ValueError("Circular referral redemption is not allowed.")
 
         try:
             async with self._session.begin_nested():
@@ -2687,7 +2689,7 @@ class GrowthRepository:
         thread_stmt = select(EmailThread).where(
             EmailThread.user_id == user_id,
             EmailThread.workspace_id == workspace_id,
-            EmailThread.created_at >= cutoff,
+            EmailThread.updated_at >= cutoff,
         )
         threads = list((await self._session.scalars(thread_stmt)).all())
         replies_received = sum(1 for th in threads if th.status == EmailThreadStatus.REPLIED.value)

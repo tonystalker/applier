@@ -45,3 +45,12 @@ def test_reply_receipt_card_and_svg_zero_em_dash_and_anonymized() -> None:
     assert "25.0%" in svg
     assert "Founder Technical Pitch" in svg
     assert "\u2014" not in svg
+
+    # Reply rate clamps cleanly to 100.0% even if replies_received > emails_sent in window
+    clamped = build_reply_receipt_card(
+        emails_sent=1,
+        replies_received=2,
+        window_days=30,
+        workspace_mode=WorkspaceMode.PRODUCT_MARKETING,
+    )
+    assert clamped.reply_rate_pct == 100.0
