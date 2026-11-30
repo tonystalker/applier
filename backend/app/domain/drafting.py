@@ -433,7 +433,7 @@ def build_draft_preview_card(
     notice: str | None = None,
 ) -> OutboundCard:
     """Build a channel-agnostic OutboundCard keeping `body` strictly plain text."""
-    title = f"{draft.company_name} — {draft.subject}"[:150]
+    title = f"{draft.company_name} | {draft.subject}"[:150]
 
     footer_parts = [
         f"To: {draft.recipient_email}",

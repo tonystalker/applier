@@ -511,7 +511,7 @@ def build_followup_preview_card(
         thread_id=thread_id,
         target_message_id=target_message_id,
         external_team_id=external_team_id,
-        title=f"Follow-Up #{followup.sequence_step}: {followup.company_name} — {followup.subject}"[
+        title=f"Follow-Up #{followup.sequence_step}: {followup.company_name} | {followup.subject}"[
             :150
         ],
         body=followup.plain_body,

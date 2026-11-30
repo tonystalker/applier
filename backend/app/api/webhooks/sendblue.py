@@ -91,7 +91,7 @@ async def sendblue_webhook(
                     chat_id,
                     (
                         "Connected! You're linked over iMessage/RCS. Drop a voice note, "
-                        "resume PDF, or portfolio link anytime — nothing sends without approval."
+                        "resume PDF, or portfolio link anytime. Nothing sends without approval."
                     ),
                 )
             except ChannelAdapterError as exc:

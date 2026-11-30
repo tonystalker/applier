@@ -108,7 +108,7 @@ function getFollowupTiming(row: LedgerRow, nowMs: number): FollowupTimingInfo {
 
   if (statusKey === "REPLIED") {
     return {
-      label: "Replied — stopped",
+      label: "Replied (stopped)",
       detail: "Auto follow-ups halted",
       variant: "success",
       dueNow: false,
@@ -116,7 +116,7 @@ function getFollowupTiming(row: LedgerRow, nowMs: number): FollowupTimingInfo {
   }
   if (statusKey === "USER_HANDLING") {
     return {
-      label: "You replied — paused",
+      label: "You replied (paused)",
       detail: "Manual thread active",
       variant: "info",
       dueNow: false,
@@ -132,7 +132,7 @@ function getFollowupTiming(row: LedgerRow, nowMs: number): FollowupTimingInfo {
   }
   if (statusKey === "BOUNCED") {
     return {
-      label: "Bounced — recovering",
+      label: "Bounced (recovering)",
       detail: "Routing to verified contact",
       variant: "danger",
       dueNow: false,

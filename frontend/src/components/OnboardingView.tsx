@@ -99,8 +99,8 @@ export function OnboardingView({
       await apiClient.updateWorkspace(token, { mode });
       setStatusMessage(
         mode === "JOB_HUNT"
-          ? "Switched to Job Hunt Mode — targeting founders & hiring managers."
-          : "Switched to Product Marketing Mode — monitoring launch & intent triggers."
+          ? "Switched to Job Hunt Mode: targeting founders & hiring managers."
+          : "Switched to Product Marketing Mode: monitoring launch & intent triggers."
       );
       await onRefresh();
     } catch (err) {

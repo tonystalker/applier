@@ -104,13 +104,13 @@ const TIMELINE_SCENES_BY_MODE: Record<WorkspaceMode, Record<TimelineKey, Timelin
         "Only verified contacts with a public source link make the cut. Zero guessed addresses. Nothing leaves your Gmail until you tap Approve.",
       items: [
         {
-          label: "Acme AI (YC W25) — Jane Founder",
+          label: "Acme AI (YC W25) • Jane Founder",
           detail: "Source: yc.com/companies/acme-ai • Observation: v0.9 release latency note",
           status: "Needs you",
           tone: "gold",
         },
         {
-          label: "Vektor Labs — CTO",
+          label: "Vektor Labs • CTO",
           detail: "Source: vektorlabs.dev/about • 14-day outreach check: 1/3 slots",
           status: "Needs you",
           tone: "gold",
@@ -187,13 +187,13 @@ const TIMELINE_SCENES_BY_MODE: Record<WorkspaceMode, Record<TimelineKey, Timelin
         "Spot launches, new funding rounds, and team growth triggers, then send personalized notes from your real Gmail only after 1-tap approval.",
       items: [
         {
-          label: "Northstar Dev — Head of Eng",
+          label: "Northstar Dev • Head of Eng",
           detail: "Signal: Product Hunt v2 launch • Verified on northstar.dev/team",
           status: "Needs you",
           tone: "gold",
         },
         {
-          label: "Beacon Cloud — VP Product",
+          label: "Beacon Cloud • VP Product",
           detail: "Signal: $6M Seed announced • 14-day outreach check: 1/3 slots",
           status: "Needs you",
           tone: "gold",
@@ -294,7 +294,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           senderOrRecipient: "To: jane@acme.ai",
           hasResumeAttachment: true,
           body:
-            "Jane — noticed in your v0.9 changelog that cold-restart recovery still runs single-threaded.\n\n" +
+            "Jane, I noticed in your v0.9 changelog that cold-restart recovery still runs single-threaded.\n\n" +
             "I built an open-source storage engine hitting 100k ops/sec (github.com/alex/fast-store) that cut recovery latency by 63% using segmented hints.\n\n" +
             "Want me to send over the 15-line recovery benchmark?\n\nBest,\nAlex",
           proofPoints: ["github.com/alex/fast-store", "63% recovery speedup"],
@@ -308,7 +308,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Re: Open-source storage engine + Acme v0.9",
           senderOrRecipient: "To: jane@acme.ai (in-thread reply)",
           body:
-            "Jane — quick follow-up with a different angle: I also documented our crash-recovery consensus trace (alexrivera.dev/scaling-notes) showing zero dropped writes across 500 simulated restarts.\n\n" +
+            "Jane, quick follow-up with a different angle: I also documented our crash-recovery consensus trace (alexrivera.dev/scaling-notes) showing zero dropped writes across 500 simulated restarts.\n\n" +
             "Happy to share the benchmark script if it helps as you scale v0.9.\n\nBest,\nAlex",
           proofPoints: ["alexrivera.dev/scaling-notes"],
         },
@@ -324,7 +324,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
       subject: "Zero-copy compaction benchmark",
       sentAgo: "Sent 1 day ago",
       status: "Replied",
-      fup: "Replied — stopped",
+      fup: "Replied (stopped)",
       fupVariant: "success",
       matchScore: 92,
       matchReason:
@@ -339,7 +339,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Zero-copy compaction benchmark",
           senderOrRecipient: "To: sam@vektorlabs.dev",
           body:
-            "Sam — congrats on Vektor's $4.2M seed and the write-path architecture post.\n\n" +
+            "Sam, congrats on Vektor's $4.2M seed and the write-path architecture post.\n\n" +
             "I wrote up a zero-copy compaction benchmark (alexrivera.dev/scaling-notes) that dropped p99 write stalls by 44% under sustained ingestion.\n\n" +
             "Open to a 10-minute systems note swap this week?\n\nBest,\nAlex",
           proofPoints: ["alexrivera.dev/scaling-notes", "44% p99 stall drop"],
@@ -352,7 +352,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Re: Zero-copy compaction benchmark",
           senderOrRecipient: "From: Sam Chen <sam@vektorlabs.dev>",
           body:
-            "Hey Alex — actually read your compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?",
+            "Hey Alex, actually read your compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?",
         },
       ],
     },
@@ -382,7 +382,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           senderOrRecipient: "To: aria@pulsegrid.dev",
           hasResumeAttachment: true,
           body:
-            "Aria — saw PulseGrid is hiring systems engineers to harden your Go WAL pipeline.\n\n" +
+            "Aria, saw PulseGrid is hiring systems engineers to harden your Go WAL pipeline.\n\n" +
             "In my open-source storage engine (github.com/alex/fast-store, 412 stars), batched fsync groups cut tail latency by 63% without sacrificing durability.\n\n" +
             "Would it be useful to send a 2-minute trace breakdown?\n\nBest,\nAlex",
           proofPoints: ["github.com/alex/fast-store"],
@@ -396,7 +396,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Re: Cut tail latency 63% in Go WAL",
           senderOrRecipient: "To: aria@pulsegrid.dev (in-thread reply)",
           body:
-            "Aria — one quick addition: here's the failure-recovery chaos suite we used to verify zero data loss under abrupt node kills (alexrivera.dev/scaling-notes).\n\n" +
+            "Aria, one quick addition: here's the failure-recovery chaos suite we used to verify zero data loss under abrupt node kills (alexrivera.dev/scaling-notes).\n\n" +
             "Happy to walk through the Go WAL diffs if helpful.\n\nBest,\nAlex",
           proofPoints: ["alexrivera.dev/scaling-notes"],
         },
@@ -429,7 +429,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Cut CI flake rate 48% after your launch",
           senderOrRecipient: "To: maya@northstar.dev",
           body:
-            "Maya — congrats on the Northstar v2 launch on Product Hunt yesterday.\n\n" +
+            "Maya, congrats on the Northstar v2 launch on Product Hunt yesterday.\n\n" +
             "We helped Vektor cut flaky CI reruns by 48% right after their v2 release (tracepilot.dev/case/vektor).\n\n" +
             "Want a 90-second sandbox run against your public repository?\n\nBest,\nAlex",
           proofPoints: ["tracepilot.dev/case/vektor", "48% fewer flaky reruns"],
@@ -443,7 +443,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Re: Cut CI flake rate 48% after your launch",
           senderOrRecipient: "To: maya@northstar.dev (in-thread reply)",
           body:
-            "Maya — quick note in case launch week buried this: we just shipped a zero-config GitHub integration (tracepilot.dev/changelog) that runs read-only in 90 seconds without touching your existing runners.\n\n" +
+            "Maya, quick note in case launch week buried this: we just shipped a zero-config GitHub integration (tracepilot.dev/changelog) that runs read-only in 90 seconds without touching your existing runners.\n\n" +
             "Happy to send your team's sandbox preview link.\n\nBest,\nAlex",
           proofPoints: ["tracepilot.dev/changelog"],
         },
@@ -459,7 +459,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
       subject: "90s sandbox for Beacon onboarding",
       sentAgo: "Sent 1 day ago",
       status: "Replied",
-      fup: "Replied — stopped",
+      fup: "Replied (stopped)",
       fupVariant: "darkSuccess",
       matchScore: 91,
       matchReason:
@@ -474,7 +474,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "90s sandbox for Beacon onboarding",
           senderOrRecipient: "To: devon@beaconcloud.io",
           body:
-            "Devon — congrats on Beacon Cloud's $6M seed round.\n\n" +
+            "Devon, congrats on Beacon Cloud's $6M seed round.\n\n" +
             "Teams scaling post-seed use our zero-config GitHub integration (tracepilot.dev/changelog) to spot flaky test regressions before customer trials hit friction.\n\n" +
             "Open to trying a 90-second sandbox link with your infra lead?\n\nBest,\nAlex",
           proofPoints: ["tracepilot.dev/changelog"],
@@ -487,7 +487,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Re: 90s sandbox for Beacon onboarding",
           senderOrRecipient: "From: Devon Park <devon@beaconcloud.io>",
           body:
-            "Hey Alex — timing is spot on post-seed. Send over the 90s sandbox link and let's loop in our infra lead for Thursday afternoon.",
+            "Hey Alex, timing is spot on post-seed. Send over the 90s sandbox link and let's loop in our infra lead for Thursday afternoon.",
         },
       ],
     },
@@ -516,7 +516,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Co-marketing benchmark for Arcane",
           senderOrRecipient: "To: elena@arcanemetrics.com",
           body:
-            "Elena — saw Arcane Metrics is hiring its first DevRel lead to grow engineering benchmark content.\n\n" +
+            "Elena, saw Arcane Metrics is hiring its first DevRel lead to grow engineering benchmark content.\n\n" +
             "We just published real CI stability numbers with Vektor (tracepilot.dev/case/vektor) showing a 48% drop in rerun waste.\n\n" +
             "Would you be open to a quick joint reliability benchmark?\n\nBest,\nAlex",
           proofPoints: ["tracepilot.dev/case/vektor"],
@@ -530,7 +530,7 @@ const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
           subject: "Re: Co-marketing benchmark for Arcane",
           senderOrRecipient: "To: elena@arcanemetrics.com (in-thread reply)",
           body:
-            "Elena — sharing our 1-page partner overview (TracePilot_Overview.pdf) with sample anonymized datasets we can plug straight into an Arcane benchmark post.\n\n" +
+            "Elena, sharing our 1-page partner overview (TracePilot_Overview.pdf) with sample anonymized datasets we can plug straight into an Arcane benchmark post.\n\n" +
             "Let me know if worth a quick look.\n\nBest,\nAlex",
           proofPoints: ["TracePilot_Overview.pdf"],
         },
@@ -554,7 +554,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "How does iMessage / RCS linking work in seconds?",
-    a: "You generate a 6-character code in your workspace and text it once to our dedicated number. Your phone links immediately—so you can drop voice notes, links, and resume PDFs right from Messages.",
+    a: "You generate a 6-character code in your workspace and text it once to our dedicated number. Your phone links immediately, so you can drop voice notes, links, and resume PDFs right from Messages.",
   },
   {
     q: "Can one account run both Job Hunt and Product Marketing?",
@@ -562,7 +562,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "How do Day +3, +7, and +12 follow-ups avoid repeating the same pitch?",
-    a: "Each conversation tracks which highlights you have already shared. Follow-ups automatically pick an unused Proof Card and reply inline inside your original Gmail thread—stopping the instant you or the recipient replies.",
+    a: "Each conversation tracks which highlights you have already shared. Follow-ups automatically pick an unused Proof Card and reply inline inside your original Gmail thread, stopping the instant you or the recipient replies.",
   },
 ];
 
@@ -756,7 +756,7 @@ export function LandingPage({
         </div>
       </header>
 
-      {/* Hero Section — Backdoor Editorial (JOB_HUNT) vs PumpGTM Obsidian Command (PRODUCT_MARKETING) */}
+      {/* Hero Section (Backdoor Editorial in JOB_HUNT vs PumpGTM Obsidian Command in PRODUCT_MARKETING) */}
       <section
         id="hero"
         className={`relative overflow-hidden pt-12 sm:pt-20 pb-16 sm:pb-24 border-b transition-colors ${
@@ -829,7 +829,7 @@ export function LandingPage({
             }`}
           >
             {previewMode === "JOB_HUNT"
-              ? "A voice-first outreach copilot that turns your GitHub, portfolio, and resume into verified founder emails—approved by you in 5 seconds over iMessage, Slack, or Telegram."
+              ? "A voice-first outreach copilot that turns your GitHub, portfolio, and resume into verified founder emails, approved by you in 5 seconds over iMessage, Slack, or Telegram."
               : "Spot launch, YC, funding, and hiring triggers, match verified buyer contacts with public sources, and run thoughtful B2B outreach from your real Gmail with 1-tap approval."}
           </p>
 
@@ -951,7 +951,7 @@ export function LandingPage({
         </div>
       </section>
 
-      {/* Problem vs. Solution — Warm Stone Band */}
+      {/* Problem vs. Solution (Warm Stone Band) */}
       <section
         id="problem-solution"
         className="bg-[var(--surface-stone)] py-16 sm:py-24 border-b border-[var(--border-subtle)]"
@@ -1109,7 +1109,7 @@ export function LandingPage({
                   {previewMode === "JOB_HUNT" ? (
                     <>
                       <p>
-                        Jane — saw your{" "}
+                        Jane, saw your{" "}
                         <span className="bg-[var(--peach-highlight)]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
                           v0.9 cold-restart latency note
                         </span>{" "}
@@ -1127,7 +1127,7 @@ export function LandingPage({
                   ) : (
                     <>
                       <p>
-                        Maya — congrats on the{" "}
+                        Maya, congrats on the{" "}
                         <span className="bg-[var(--peach-highlight)]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
                           Northstar v2 product launch
                         </span>{" "}
@@ -1158,8 +1158,8 @@ export function LandingPage({
                   </div>
                   <p>
                     {previewMode === "JOB_HUNT"
-                      ? "“Hey Alex — actually read your compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?”"
-                      : "“Hey Alex — test flake rate jumped right after launch. Happy to try a sandbox run on Thursday afternoon if you send the link.”"}
+                      ? "“Hey Alex, actually read your compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?”"
+                      : "“Hey Alex, test flake rate jumped right after launch. Happy to try a sandbox run on Thursday afternoon if you send the link.”"}
                   </p>
                 </div>
               </div>
@@ -1247,8 +1247,8 @@ export function LandingPage({
                     </div>
                     <div className="mt-2 bg-[var(--surface-stone)] rounded-xl p-2 text-[11px] border border-[var(--border-subtle)] leading-snug">
                       {previewMode === "JOB_HUNT"
-                        ? "“Saw your v0.9 latency note — shipped a storage engine hitting 100k ops/s...”"
-                        : "“Congrats on Northstar v2 — we helped Vektor cut flaky reruns by 48%...”"}
+                        ? "“Saw your v0.9 latency note, shipped a storage engine hitting 100k ops/s...”"
+                        : "“Congrats on Northstar v2! We helped Vektor cut flaky reruns by 48%...”"}
                     </div>
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
                       <span className="px-2 py-0.5 rounded-md bg-[var(--success-ink)] text-white text-[10px] font-semibold">
@@ -1295,7 +1295,7 @@ export function LandingPage({
                 </div>
               </div>
               <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
-                Preferences update cleanly in place — no stale rules or contradictions.
+                Preferences update cleanly in place, with no stale rules or contradictions.
               </p>
             </Card>
 
@@ -1312,8 +1312,8 @@ export function LandingPage({
                   <div className="mr-auto max-w-[95%] bg-white border border-[var(--border-subtle)] text-[var(--ink-primary)] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs space-y-1.5 shadow-2xs">
                     <div className="font-semibold text-[var(--cobalt-600)]">
                       {previewMode === "JOB_HUNT"
-                        ? "Founder Reply Detected — Acme AI"
-                        : "Buyer Reply Detected — Northstar"}
+                        ? "Founder Reply Detected: Acme AI"
+                        : "Buyer Reply Detected: Northstar"}
                     </div>
                     <div className="text-[11px] text-[var(--ink-primary)]">
                       {previewMode === "JOB_HUNT"
@@ -1777,7 +1777,7 @@ export function LandingPage({
                 {previewMode === "JOB_HUNT" ? (
                   <>
                     <p>
-                      Jane — noticed in your{" "}
+                      Jane, noticed in your{" "}
                       <span className="bg-[var(--peach-highlight)]/20 text-[var(--peach-highlight)] px-1.5 py-0.5 rounded box-decoration-clone">
                         v0.9 changelog
                       </span>{" "}
@@ -1795,7 +1795,7 @@ export function LandingPage({
                 ) : (
                   <>
                     <p>
-                      Maya — congrats on the{" "}
+                      Maya, congrats on the{" "}
                       <span className="bg-[var(--peach-highlight)]/20 text-[var(--peach-highlight)] px-1.5 py-0.5 rounded box-decoration-clone">
                         Northstar v2 launch
                       </span>{" "}
@@ -2356,7 +2356,7 @@ export function LandingPage({
           </div>
         </div>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] text-slate-500">
-          <span>Outreach Copilot — Human-approved outreach from your own Gmail</span>
+          <span>Outreach Copilot • Human-approved outreach from your own Gmail</span>
           <span>Private workspaces • Minimal permissions • 1-click disconnect</span>
         </div>
       </footer>

@@ -42,13 +42,13 @@ Non-Negotiable Output Rules:
 1. Return ONLY a valid JSON object matching:
    {{
      "subject": "<concise plain-text subject under 70 chars>",
-     "plain_body": "<plain-text email body ONLY — NO closing, NO sign-off, NO signature>",
+     "plain_body": "<plain-text body ONLY: NO closing, NO sign-off, NO signature, NO em dashes>",
      "highlighted_phrases": ["<exact substring from plain_body>", ...],
      "proof_ids_used": ["<proof_id from provided Proof Cards>", ...]
    }}
 2. `plain_body` MUST be 100% plain text: ZERO HTML tags (no <b>, <u>, <a>, <br>), ZERO Markdown \
-formatting (no **bold**, *italics*, or [link](url) syntax — write bare URLs instead).
-3. Do NOT include any closing or signature (no "Best,", "Thanks,", "Cheers,", or sender name) — \
+formatting (no **bold**, *italics*, or [link](url); write bare URLs), and ZERO em dashes.
+3. Do NOT include any closing or signature (no "Best,", "Thanks,", "Cheers,", or sender name); \
 the system appends the user's saved sign-off programmatically.
 4. Start directly with the concrete problem-first micro-audit observation. NEVER use generic \
 slop ("hope this email finds you well", "congrats on your launch", "I came across your profile").
@@ -208,7 +208,7 @@ class ZeroSlopDrafterService:
             f"- Observation: {hook.observation}",
             f"- Suggested Opener: {hook.hook_sentence}",
             "",
-            f"Active Playbook ({playbook.slug} — {playbook.name}):",
+            f"Active Playbook ({playbook.slug} / {playbook.name}):",
             f"- Max Words: {playbook.max_words}",
             f"- Tone: {playbook.tone}",
             f"- Structure: {' -> '.join(playbook.structure) or 'opener -> proof -> cta'}",
@@ -278,14 +278,14 @@ class ZeroSlopDrafterService:
             if mode == WorkspaceMode.PRODUCT_MARKETING:
                 proof_sentence = (
                     f"We built {primary_proof.headline.rstrip('.')} "
-                    f"({primary_proof.concrete_details[:110].rstrip('.')}) — "
-                    f"details at {primary_proof.source_url}."
+                    f"({primary_proof.concrete_details[:110].rstrip('.')}). "
+                    f"Details at {primary_proof.source_url}."
                 )
             else:
                 proof_sentence = (
                     f"I recently {primary_proof.headline.rstrip('.')} "
-                    f"({primary_proof.concrete_details[:110].rstrip('.')}) — "
-                    f"{primary_proof.source_url}."
+                    f"({primary_proof.concrete_details[:110].rstrip('.')}), "
+                    f"documented at {primary_proof.source_url}."
                 )
             highlights.append(primary_proof.headline.rstrip("."))
             highlights.append(primary_proof.source_url)

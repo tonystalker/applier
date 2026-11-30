@@ -741,7 +741,7 @@ describe("TrustDashboard", () => {
           recipient_email: "sam@vektor.dev",
           email_type_slug: "founder_technical_pitch",
           subject: "WAL recovery latency",
-          plain_body: "Sam — saw your WAL note and built a 100k ops/s engine.\n\nBest,\nAlice",
+          plain_body: "Sam, saw your WAL note and built a 100k ops/s engine.\n\nBest,\nAlice",
           proof_points_used: ["proof_kv"],
           has_resume_attachment: true,
           sent_at: fourDaysAgo,
@@ -773,7 +773,7 @@ describe("TrustDashboard", () => {
       expect(apiClient.getLedgerThread).toHaveBeenCalledWith("tok_crm", "t_due")
     );
     expect(
-      screen.getByText(/Sam — saw your WAL note and built a 100k ops\/s engine\./i)
+      screen.getByText(/Sam, saw your WAL note and built a 100k ops\/s engine\./i)
     ).toBeInTheDocument();
     expect(screen.getByText("Resume PDF attached")).toBeInTheDocument();
 

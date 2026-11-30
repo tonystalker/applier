@@ -308,7 +308,7 @@ class ReplyPrepService:
         if sentiment == ReplySentiment.REJECTION:
             raw_body_1 = (
                 f"Hi {first_name},\n\n"
-                f"Totally understand — appreciate the quick note back. "
+                f"Totally understand, and I appreciate the quick note back. "
                 f"Wishing the {startup.company_name} team a strong quarter ahead."
             )
             raw_body_2 = (
@@ -330,7 +330,7 @@ class ReplyPrepService:
             )
             raw_body_2 = (
                 f"Hi {first_name},\n\n"
-                f"Great to hear from you — happy to walk through {focus} live. "
+                f"Great to hear from you! Happy to walk through {focus} live. "
                 f"I'm open {alt_slot_line}; feel free to pick whichever works best."
             )
             label_1 = "Quick 15-Min Slot"
@@ -508,14 +508,14 @@ class ReplyPrepService:
         if top_proof is not None:
             headline_clean = top_proof.headline.rstrip(".")
             fallback_dm = (
-                f"Hey {first_name} — sent a quick note to your inbox about "
+                f"Hey {first_name}, sent a quick note to your inbox about "
                 f"{startup.company_name}.\n"
                 f"Sharing my recent work on {headline_clean} ({top_proof.source_url}) "
                 "in case email buried it!"
             )
         else:
             fallback_dm = (
-                f"Hey {first_name} — floated a quick note to your inbox re: "
+                f"Hey {first_name}, floated a quick note to your inbox re: "
                 f"{startup.company_name}.\n"
                 "Would love to connect briefly here if easier than email."
             )

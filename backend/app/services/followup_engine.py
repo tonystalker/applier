@@ -62,12 +62,12 @@ _FOLLOWUP_SYSTEM_PROMPT = """You write ultra-concise, zero-slop 2-3 line in-thre
 Non-Negotiable Rules:
 1. Return ONLY valid JSON:
    {{
-     "plain_body": "<2-3 concise lines ONLY — NO greeting bloat, NO closing, NO sign-off>",
+     "plain_body": "<2-3 concise lines ONLY: NO greeting bloat, NO closing, NO em dashes>",
      "highlighted_phrases": ["<exact substring from plain_body>", ...],
      "proof_id_used": "<proof_id of the newly introduced proof card, or null>"
    }}
-2. `plain_body` MUST be 100% plain text (ZERO HTML tags, ZERO Markdown emphasis or [text](url)).
-3. Do NOT include any closing or sign-off ("Best,", "Thanks,", name) — the system appends it.
+2. `plain_body` MUST be 100% plain text (ZERO HTML, Markdown, em dashes, or [text](url)).
+3. Do NOT include any closing or sign-off ("Best,", "Thanks,", name); the system appends it.
 4. NEVER repeat the Day 0 opener or any previously used Proof Card.
 5. Introduce the single fresh, unused Proof Card with its exact `source_url` in 2-3 crisp lines.
 6. Respect ALL Layer 1 writing rules, especially `exclusions`."""
@@ -271,7 +271,7 @@ class FollowUpEngineService:
             details = unused_card.concrete_details[:110].rstrip(".")
             if next_step == 1:
                 line1 = (
-                    f"Quick bump on {startup.company_name} — also relevant to your team: "
+                    f"Quick bump on {startup.company_name}. Also relevant to your team: "
                     f"{headline} ({details})."
                 )
             elif next_step == 2:
@@ -281,7 +281,7 @@ class FollowUpEngineService:
                 )
             else:
                 line1 = (
-                    f"Last note from me on {startup.company_name} — sharing {headline} "
+                    f"Last note from me on {startup.company_name}: sharing {headline} "
                     f"({details}) in case it's useful."
                 )
             line2 = f"Details here: {unused_card.source_url}"
@@ -298,12 +298,12 @@ class FollowUpEngineService:
             cta = rules.get(RuleCategory.CTA_STYLE) or "Worth a quick 10-minute chat this week?"
             if next_step >= MAX_FOLLOWUP_STEPS:
                 body = (
-                    f"Closing the loop on {startup.company_name} — still happy to help with "
+                    f"Closing the loop on {startup.company_name}. Still happy to help with "
                     f"{summary[:110].rstrip('.')}.\n\n{cta}"
                 )
             else:
                 body = (
-                    f"Floating this back up for {startup.company_name} — happy to share more on "
+                    f"Floating this back up for {startup.company_name}. Happy to share more on "
                     f"{summary[:110].rstrip('.')}.\n\n{cta}"
                 )
             proof_id = None

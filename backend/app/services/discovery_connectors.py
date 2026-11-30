@@ -378,7 +378,7 @@ class YCDirectoryIngestor:
             name = str(row.get("name") or row.get("company_name") or domain).strip()[:200]
             one_liner = str(row.get("one_liner") or "").strip()
             long_desc = str(row.get("long_description") or "").strip()
-            description = " — ".join(p for p in (one_liner, long_desc) if p) or None
+            description = " - ".join(p for p in (one_liner, long_desc) if p) or None
             batch = str(row.get("batch") or "").strip()
             team_size = row.get("team_size")
             emp_count = int(team_size) if isinstance(team_size, int) and team_size > 0 else None
@@ -516,7 +516,7 @@ class ProductHuntIngestor:
             name = str(post.get("name") or domain).strip()[:200]
             tagline = str(post.get("tagline") or "").strip()
             description_raw = str(post.get("description") or "").strip()
-            description = " — ".join(p for p in (tagline, description_raw) if p) or None
+            description = " - ".join(p for p in (tagline, description_raw) if p) or None
             ph_url = str(post.get("url") or "").strip() or website_url
             try:
                 signal_url = normalize_source_url(ph_url)

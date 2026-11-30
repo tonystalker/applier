@@ -24,7 +24,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Outreach Copilot — Voice-First Outreach That Gets Replies",
+  title: "Outreach Copilot | Voice-First Outreach That Gets Replies",
   description:
     "Skip the ATS queue. Text your copilot in iMessage, Slack, or Telegram and send thoughtful, verified emails from your real Gmail with 1-tap approval.",
 };
