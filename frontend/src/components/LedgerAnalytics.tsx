@@ -214,7 +214,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-8 text-center text-[var(--ink-secondary)]">
-                    No applications matched yet. Complete onboarding to receive your first Morning
+                    No outreach leads matched yet. Complete onboarding to receive your first Morning
                     Drop.
                   </td>
                 </tr>

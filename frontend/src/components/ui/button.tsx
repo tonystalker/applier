@@ -12,7 +12,7 @@ const buttonVariants = cva(
         obsidian:
           "bg-[var(--obsidian-950)] text-white hover:bg-[var(--obsidian-850)] border border-[var(--obsidian-border)]",
         secondary:
-          "bg-[var(--surface-stone)] text-[var(--ink-primary)] border border-[var(--border-subtle)] hover:bg-[#eceae3]",
+          "bg-[var(--surface-stone)] text-[var(--ink-primary)] border border-[var(--border-subtle)] hover:bg-[var(--stone-hover)]",
         outline:
           "bg-white text-[var(--ink-primary)] border border-[var(--border-strong)] hover:bg-[var(--surface-stone)]",
         outlineDark:

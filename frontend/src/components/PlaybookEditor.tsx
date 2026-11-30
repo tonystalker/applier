@@ -43,6 +43,10 @@ export function PlaybookEditor({
 
   const [draft, setDraft] = useState<EmailTypeConfig>(initial);
   const [maxWordsInput, setMaxWordsInput] = useState<string>(String(initial.max_words));
+  const [structureInput, setStructureInput] = useState<string>(initial.structure.join(", "));
+  const [highlightsInput, setHighlightsInput] = useState<string>(
+    initial.highlight_targets.join(", ")
+  );
   const [setActiveOnSave, setSetActiveOnSave] = useState(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -53,10 +57,14 @@ export function PlaybookEditor({
     if (matched) {
       setDraft(matched);
       setMaxWordsInput(String(matched.max_words));
+      setStructureInput(matched.structure.join(", "));
+      setHighlightsInput(matched.highlight_targets.join(", "));
     } else if (playbooks.length > 0 && draft.slug === activeSlug) {
       const nextActive = playbooks.find((p) => p.slug === activeSlug) ?? playbooks[0];
       setDraft(nextActive);
       setMaxWordsInput(String(nextActive.max_words));
+      setStructureInput(nextActive.structure.join(", "));
+      setHighlightsInput(nextActive.highlight_targets.join(", "));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playbooks, activeSlug]);
@@ -64,6 +72,8 @@ export function PlaybookEditor({
   function handleSelect(pb: EmailTypeConfig) {
     setDraft(pb);
     setMaxWordsInput(String(pb.max_words));
+    setStructureInput(pb.structure.join(", "));
+    setHighlightsInput(pb.highlight_targets.join(", "));
     setStatusMessage(null);
     setErrorMessage(null);
   }
@@ -80,6 +90,8 @@ export function PlaybookEditor({
     };
     setDraft(nextDraft);
     setMaxWordsInput(String(nextDraft.max_words));
+    setStructureInput(nextDraft.structure.join(", "));
+    setHighlightsInput(nextDraft.highlight_targets.join(", "));
     setSetActiveOnSave(true);
     setStatusMessage(null);
     setErrorMessage(null);
@@ -100,16 +112,28 @@ export function PlaybookEditor({
     }
     const parsedWords = Number.parseInt(maxWordsInput, 10);
     const clampedWords = Number.isNaN(parsedWords) ? 120 : Math.max(30, Math.min(500, parsedWords));
+    const parsedStructure = structureInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedHighlights = highlightsInput
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
     setBusy(true);
     try {
       const payload: EmailTypeConfig = {
         ...draft,
         slug: normalizedSlug,
         max_words: clampedWords,
+        structure: parsedStructure,
+        highlight_targets: parsedHighlights,
       };
       const res = await apiClient.savePlaybook(token, payload, setActiveOnSave);
       setDraft(res.playbook);
       setMaxWordsInput(String(res.playbook.max_words));
+      setStructureInput(res.playbook.structure.join(", "));
+      setHighlightsInput(res.playbook.highlight_targets.join(", "));
       setStatusMessage(`Saved playbook "${res.playbook.name}" (${res.playbook.slug}).`);
       await onRefresh();
     } catch (err) {
@@ -130,6 +154,8 @@ export function PlaybookEditor({
       if (fallback) {
         setDraft(fallback);
         setMaxWordsInput(String(fallback.max_words));
+        setStructureInput(fallback.structure.join(", "));
+        setHighlightsInput(fallback.highlight_targets.join(", "));
       }
       await onRefresh();
     } catch (err) {
@@ -306,16 +332,8 @@ export function PlaybookEditor({
             <Input
               id="pb-structure"
               type="text"
-              value={draft.structure.join(", ")}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  structure: e.target.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
+              value={structureInput}
+              onChange={(e) => setStructureInput(e.target.value)}
               className="mt-1.5"
             />
           </div>
@@ -330,16 +348,8 @@ export function PlaybookEditor({
             <Input
               id="pb-highlights"
               type="text"
-              value={draft.highlight_targets.join(", ")}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  highlight_targets: e.target.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
+              value={highlightsInput}
+              onChange={(e) => setHighlightsInput(e.target.value)}
               className="mt-1.5"
             />
           </div>

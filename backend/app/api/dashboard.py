@@ -410,23 +410,37 @@ async def update_profile(
                         category=category,
                         rule_value=value.strip(),
                     )
-        if body.sign_off is not None and body.sign_off.strip():
-            await rule_repo.upsert_rule(
-                user_id=user_uuid,
-                workspace_id=ws_uuid,
-                category=RuleCategory.SIGN_OFF,
-                rule_value=body.sign_off.strip(),
-            )
+        if body.sign_off is not None:
+            if body.sign_off.strip():
+                await rule_repo.upsert_rule(
+                    user_id=user_uuid,
+                    workspace_id=ws_uuid,
+                    category=RuleCategory.SIGN_OFF,
+                    rule_value=body.sign_off.strip(),
+                )
+            else:
+                await rule_repo.delete_rule(
+                    user_id=user_uuid,
+                    workspace_id=ws_uuid,
+                    category=RuleCategory.SIGN_OFF,
+                )
 
     if memory_store is not None:
         profile = await memory_store.get_profile(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
         updates = body.model_dump(exclude_none=True)
         if body.writing_rules:
             updates["writing_rules"] = {**profile.writing_rules, **body.writing_rules}
-        if body.sign_off is not None and body.sign_off.strip():
+        if body.sign_off is not None:
             merged_rules = updates.get("writing_rules", dict(profile.writing_rules))
-            merged_rules[RuleCategory.SIGN_OFF] = body.sign_off.strip()
+            if body.sign_off.strip():
+                updates["sign_off"] = body.sign_off.strip()
+                merged_rules[RuleCategory.SIGN_OFF] = body.sign_off.strip()
+            else:
+                updates["sign_off"] = None
+                merged_rules.pop(RuleCategory.SIGN_OFF, None)
             updates["writing_rules"] = merged_rules
+        if body.value_proposition is not None and not body.value_proposition.strip():
+            updates["value_proposition"] = None
         updated_profile = profile.model_copy(update=updates)
         await memory_store.save_profile(
             user_id=ctx.user_id,

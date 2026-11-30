@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, LogOut, ShieldCheck, Sparkles, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, LogOut, ShieldCheck, Sparkles, X } from "lucide-react";
 import { ApiError, apiClient } from "@/lib/api";
 import { formatChannelName, formatPlanName, formatPlaybookTitle } from "@/lib/labels";
 import type {
@@ -325,7 +325,11 @@ export function TrustDashboard() {
         {bannerNotice && (
           <Alert variant={bannerNotice.tone}>
             <span className="inline-flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              {bannerNotice.tone === "warning" ? (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
               {bannerNotice.text}
             </span>
             <button

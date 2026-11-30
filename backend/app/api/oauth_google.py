@@ -220,6 +220,9 @@ async def google_oauth_callback(
                 account_email=tokens.account_email,
             )
         if not refresh_token:
+            if is_browser:
+                target = f"{settings.frontend_url.rstrip('/')}/?gmail=error"
+                return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(

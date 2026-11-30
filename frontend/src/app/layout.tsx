@@ -34,7 +34,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       lang="en"
       className={`${inter.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-screen bg-white text-[#0b0b0c] antialiased selection:bg-[#ffd0c4] selection:text-[#0b0b0c]">
+      <body className="min-h-screen bg-[var(--surface-paper)] text-[var(--ink-primary)] antialiased selection:bg-[var(--peach-highlight)] selection:text-[var(--ink-primary)]">
         {children}
       </body>
     </html>

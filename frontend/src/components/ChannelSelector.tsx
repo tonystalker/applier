@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, MessageSquare, Send, Smartphone } from "lucide-react";
+import { Check, CheckCircle2, Copy, Globe, MessageSquare, Send, Smartphone } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import { formatChannelName } from "@/lib/labels";
 import type {
@@ -34,7 +34,18 @@ export function ChannelSelector({
     useState<TelegramVerifyChallenge | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  async function handleCopyCode(value: string) {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedCode(value);
+      setTimeout(() => setCopiedCode((prev) => (prev === value ? null : prev)), 2000);
+    } catch {
+      // ignore clipboard errors in restricted environments
+    }
+  }
 
   async function handleSelectPreferred(channel: ChannelType) {
     setErrorMessage(null);
@@ -132,7 +143,11 @@ export function ChannelSelector({
                 <div>
                   <h3 className="text-base font-semibold text-[var(--ink-primary)] flex items-center gap-2">
                     {ch.channel === "sendblue" ? (
-                      <Smartphone className="w-4 h-4 text-[#2f9df4]" />
+                      <Smartphone className="w-4 h-4 text-[var(--imessage-500)]" />
+                    ) : ch.channel === "telegram" ? (
+                      <Send className="w-4 h-4 text-[var(--cobalt-600)]" />
+                    ) : ch.channel === "web" ? (
+                      <Globe className="w-4 h-4 text-[var(--cobalt-600)]" />
                     ) : (
                       <MessageSquare className="w-4 h-4 text-[var(--cobalt-600)]" />
                     )}
@@ -156,7 +171,7 @@ export function ChannelSelector({
               <p className="text-xs text-[var(--ink-secondary)] mt-2">{ch.cost_note}</p>
               {ch.detail && (
                 <p className="text-xs font-mono text-[var(--ink-secondary)] mt-1">
-                  Handle: {ch.detail}
+                  {ch.channel === "sendblue" && !ch.connected ? "Text code to" : "Handle"}: {ch.detail}
                 </p>
               )}
             </div>
@@ -227,6 +242,25 @@ export function ChannelSelector({
             <span className="px-3.5 py-2 rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] font-mono text-lg font-bold tracking-widest text-[var(--gold-accent)]">
               {sendblueChallenge.code}
             </span>
+            <Button
+              type="button"
+              variant="outlineDark"
+              size="sm"
+              onClick={() => void handleCopyCode(sendblueChallenge.code)}
+              className="rounded-xl"
+            >
+              {copiedCode === sendblueChallenge.code ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy code
+                </>
+              )}
+            </Button>
             <span className="text-xs font-mono text-slate-300">
               Number: {sendblueChallenge.dedicated_number}
             </span>

@@ -268,7 +268,6 @@ export function LandingPage({
   }
 
   const scenes = TIMELINE_SCENES_BY_MODE[previewMode];
-  const scene = scenes[activeScene];
 
   return (
     <div className="min-h-screen bg-[var(--surface-paper)] text-[var(--ink-primary)] overflow-x-hidden">
@@ -821,7 +820,7 @@ export function LandingPage({
                 </div>
               </div>
               <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
-                Preferences update cleanly in place — no stale prompt bloat or contradictions.
+                Preferences update cleanly in place — no stale rules or contradictions.
               </p>
             </Card>
 
@@ -905,85 +904,92 @@ export function LandingPage({
               </TabsList>
             </div>
 
-            <TabsContent value={activeScene} className="mt-10">
-              <Card variant="obsidianElevated" className="overflow-hidden shadow-2xl">
-                {/* Sleek App Showcase Window Bar */}
-                <div className="px-6 py-3.5 border-b border-white/10 bg-[var(--obsidian-950)]/60 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2" aria-hidden="true">
-                    <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-                    <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-400">
-                    Outreach Copilot •{" "}
-                    {previewMode === "JOB_HUNT" ? "Job Hunt Workspace" : "Product Marketing Workspace"}
-                  </div>
-                  <Badge variant="darkSuccess" className="text-[10px]">
-                    Guardrails Active
-                  </Badge>
-                </div>
-
-                <div className="p-6 sm:p-8">
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-white/10">
-                    <div>
-                      <div className="text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
-                        {scene.badge}
+            {(["immediately", "five_min", "week_one"] as TimelineKey[]).map((key) => {
+              const tabScene = scenes[key];
+              return (
+                <TabsContent key={key} value={key} className="mt-10">
+                  <Card variant="obsidianElevated" className="overflow-hidden shadow-2xl">
+                    {/* Sleek App Showcase Window Bar */}
+                    <div className="px-6 py-3.5 border-b border-white/10 bg-[var(--obsidian-950)]/60 flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-2" aria-hidden="true">
+                        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
                       </div>
-                      <h3 className="text-xl sm:text-2xl font-semibold text-white mt-1 font-display">
-                        {scene.title}
-                      </h3>
-                      <p className="text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
-                        {scene.subtitle}
-                      </p>
+                      <div className="text-[11px] font-mono text-slate-400">
+                        Outreach Copilot •{" "}
+                        {previewMode === "JOB_HUNT"
+                          ? "Job Hunt Workspace"
+                          : "Product Marketing Workspace"}
+                      </div>
+                      <Badge variant="darkSuccess" className="text-[10px]">
+                        Guardrails Active
+                      </Badge>
                     </div>
-                    <div className="shrink-0 inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] self-start sm:self-auto">
-                      <span className="text-xs text-slate-400">Needs you</span>
-                      <span
-                        className={`text-lg font-bold tabular-nums px-2.5 py-0.5 rounded-lg ${
-                          scene.needsYou > 0
-                            ? "bg-[var(--gold-accent)]/15 text-[var(--gold-accent)] border border-[var(--gold-accent)]/30"
-                            : "bg-emerald-500/15 text-emerald-300 border border-emerald-400/20"
-                        }`}
-                      >
-                        {scene.needsYou}
-                      </span>
-                    </div>
-                  </div>
 
-                  <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {scene.items.map((item) => (
-                      <div
-                        key={item.label}
-                        className="rounded-2xl bg-[var(--obsidian-950)]/85 border border-[var(--obsidian-border)] p-4 sm:p-5 flex flex-col justify-between gap-3 hover:border-[var(--cobalt-500)]/55 transition"
-                      >
+                    <div className="p-6 sm:p-8">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-white/10">
                         <div>
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="text-sm font-semibold text-white break-words">
-                              {item.label}
-                            </div>
-                            <Badge
-                              variant={
-                                item.tone === "gold"
-                                  ? "darkGold"
-                                  : item.tone === "green"
-                                    ? "darkSuccess"
-                                    : "darkLavender"
-                              }
-                              className="tabular-nums"
-                            >
-                              {item.status}
-                            </Badge>
+                          <div className="text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
+                            {tabScene.badge}
                           </div>
-                          <p className="text-xs text-slate-400 mt-2.5 leading-relaxed">
-                            {item.detail}
+                          <h3 className="text-xl sm:text-2xl font-semibold text-white mt-1 font-display">
+                            {tabScene.title}
+                          </h3>
+                          <p className="text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
+                            {tabScene.subtitle}
                           </p>
                         </div>
+                        <div className="shrink-0 inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] self-start sm:self-auto">
+                          <span className="text-xs text-slate-400">Needs you</span>
+                          <span
+                            className={`text-lg font-bold tabular-nums px-2.5 py-0.5 rounded-lg ${
+                              tabScene.needsYou > 0
+                                ? "bg-[var(--gold-accent)]/15 text-[var(--gold-accent)] border border-[var(--gold-accent)]/30"
+                                : "bg-emerald-500/15 text-emerald-300 border border-emerald-400/20"
+                            }`}
+                          >
+                            {tabScene.needsYou}
+                          </span>
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              </Card>
-            </TabsContent>
+
+                      <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+                        {tabScene.items.map((item) => (
+                          <div
+                            key={item.label}
+                            className="rounded-2xl bg-[var(--obsidian-950)]/85 border border-[var(--obsidian-border)] p-4 sm:p-5 flex flex-col justify-between gap-3 hover:border-[var(--cobalt-500)]/55 transition"
+                          >
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="text-sm font-semibold text-white break-words">
+                                  {item.label}
+                                </div>
+                                <Badge
+                                  variant={
+                                    item.tone === "gold"
+                                      ? "darkGold"
+                                      : item.tone === "green"
+                                        ? "darkSuccess"
+                                        : "darkLavender"
+                                  }
+                                  className="tabular-nums"
+                                >
+                                  {item.status}
+                                </Badge>
+                              </div>
+                              <p className="text-xs text-slate-400 mt-2.5 leading-relaxed">
+                                {item.detail}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </Card>
+                </TabsContent>
+              );
+            })}
           </Tabs>
         </div>
       </section>
@@ -991,7 +997,7 @@ export function LandingPage({
       {/* Dark Contrast "Humanized emails. Not AI slop." Gmail Compose Critique */}
       <section
         id="zero-slop"
-        className="bg-[var(--ink-primary)] text-[#f5f5f7] py-20 sm:py-24 border-b border-white/10"
+        className="bg-[var(--ink-primary)] text-[var(--obsidian-ink)] py-20 sm:py-24 border-b border-white/10"
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-2xl">

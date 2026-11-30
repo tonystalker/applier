@@ -308,4 +308,60 @@ async def test_oauth_callbacks_redirect_browsers_and_resume_upload_sanitizes_fil
             assert upload.status_code == 200
             assert upload.json()["resume"]["filename"] == "passwd.pdf"
 
+            # Profile PATCH supports setting and clearing sign_off and value_proposition
+            set_prof = await api.patch(
+                "/api/v1/dashboard/profile",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"sign_off": "Best,\nAlice", "value_proposition": "Fast CI"},
+            )
+            assert set_prof.status_code == 200
+            assert set_prof.json()["profile"]["sign_off"] == "Best,\nAlice"
+            assert set_prof.json()["profile"]["value_proposition"] == "Fast CI"
+
+            clear_prof = await api.patch(
+                "/api/v1/dashboard/profile",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"sign_off": "", "value_proposition": ""},
+            )
+            assert clear_prof.status_code == 200
+            assert clear_prof.json()["profile"]["sign_off"] is None
+            assert clear_prof.json()["profile"]["value_proposition"] is None
+
+    # Browser Google OAuth callback missing refresh_token redirects to ?gmail=error
+    def _no_refresh_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://oauth2.googleapis.com/token":
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "ya29.tok",
+                    "expires_in": 3600,
+                    "scope": "https://www.googleapis.com/auth/gmail.send",
+                },
+            )
+        if url == "https://gmail.googleapis.com/gmail/v1/users/me/profile":
+            return httpx.Response(200, json={"emailAddress": "norefresh@gmail.com"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(_no_refresh_transport)
+    ) as no_ref_http:
+        app.state.google_oauth_service = GoogleOAuthService.from_settings(
+            configured, http_client=no_ref_http
+        )
+        nr_state = await app.state.google_oauth_state_store.create_state(
+            user_id=str(user.id), workspace_id=str(workspace.id)
+        )
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://testserver", follow_redirects=False
+        ) as api:
+            g_no_ref = await api.get(
+                "/api/v1/oauth/google/callback",
+                params={"state": nr_state, "code": "code_no_refresh"},
+                headers={"Accept": "text/html,application/xhtml+xml"},
+            )
+            assert g_no_ref.status_code == 302
+            assert g_no_ref.headers["location"] == "https://app.outreach.example/?gmail=error"
+
     await engine.dispose()

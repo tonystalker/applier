@@ -1,4 +1,4 @@
-import type { ChannelType, PlanTier } from "./types";
+import type { ChannelType, PlanTier, WorkspaceMode } from "./types";
 
 const PLAN_LABELS: Record<PlanTier, string> = {
   FREE: "Free",
@@ -56,6 +56,17 @@ const ONBOARDING_FIELD_LABELS: Record<string, string> = {
   sign_off: "Email sign-off",
 };
 
-export function formatOnboardingField(field: string): string {
+const MARKETING_ONBOARDING_FIELD_LABELS: Record<string, string> = {
+  target_roles_or_icp: "Ideal customer personas",
+  active_links: "Product links & docs",
+  resume_or_summary: "Value proposition or deck",
+  locations_or_exclusions: "Target regions or exclusions",
+  sign_off: "Email sign-off",
+};
+
+export function formatOnboardingField(field: string, mode?: WorkspaceMode): string {
+  if (mode === "PRODUCT_MARKETING" && MARKETING_ONBOARDING_FIELD_LABELS[field]) {
+    return MARKETING_ONBOARDING_FIELD_LABELS[field];
+  }
   return ONBOARDING_FIELD_LABELS[field] ?? formatPlaybookTitle(field);
 }

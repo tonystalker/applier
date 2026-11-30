@@ -583,4 +583,77 @@ describe("TrustDashboard", () => {
     expect(document.body.textContent).not.toContain("target_roles_or_icp");
     expect(document.body.textContent).not.toContain("locations_or_exclusions");
   });
+
+  it("allows typing commas in Playbook structure/highlights, normalizes scheme-less proof URLs, and formats marketing onboarding fields", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_ux");
+    vi.mocked(apiClient.getOverview).mockResolvedValueOnce({
+      ...mockOverview,
+      workspace: { ...mockOverview.workspace, mode: "PRODUCT_MARKETING" },
+      profile: { ...mockOverview.profile, workspace_mode: "PRODUCT_MARKETING" },
+      onboarding: {
+        workspace_mode: "PRODUCT_MARKETING",
+        is_complete: false,
+        completed_fields: [],
+        missing_fields: ["resume_or_summary"],
+        completion_ratio: 0.8,
+        next_prompt: "Share a 1-2 line summary of your product's core value proposition.",
+      },
+    });
+    vi.mocked(apiClient.ingestLink).mockResolvedValue({
+      status: "ingested",
+      normalized_url: "https://github.com/alice/fast-store",
+    });
+    vi.mocked(apiClient.savePlaybook).mockResolvedValue({
+      status: "saved",
+      playbook: {
+        slug: "founder_technical_pitch",
+        name: "Founder Technical Pitch",
+        description: "Zero slop pitch",
+        max_words: 120,
+        tone: "direct",
+        structure: ["hook", "proof", "soft_cta"],
+        highlight_targets: ["metric", "source_url"],
+      },
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByText("Value proposition or deck"));
+
+    // Scheme-less proof URL auto-normalizes with https://
+    fireEvent.change(screen.getByPlaceholderText("https://github.com/you/project"), {
+      target: { value: "github.com/alice/fast-store" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Add Link/i }));
+    await waitFor(() =>
+      expect(apiClient.ingestLink).toHaveBeenCalledWith(
+        "tok_ux",
+        "https://github.com/alice/fast-store",
+        "github"
+      )
+    );
+
+    // Playbook comma-separated inputs preserve trailing commas/spaces while typing
+    fireEvent.click(screen.getByRole("button", { name: "Playbooks" }));
+    const structureEl = screen.getByLabelText(/Structure Steps/i) as HTMLInputElement;
+    fireEvent.change(structureEl, { target: { value: "hook, proof, " } });
+    expect(structureEl.value).toBe("hook, proof, ");
+    fireEvent.change(structureEl, { target: { value: "hook, proof, soft_cta" } });
+
+    const highlightsEl = screen.getByLabelText(/Auto-Highlight Targets/i) as HTMLInputElement;
+    fireEvent.change(highlightsEl, { target: { value: "metric, " } });
+    expect(highlightsEl.value).toBe("metric, ");
+    fireEvent.change(highlightsEl, { target: { value: "metric, source_url" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Playbook/i }));
+    await waitFor(() =>
+      expect(apiClient.savePlaybook).toHaveBeenCalledWith(
+        "tok_ux",
+        expect.objectContaining({
+          structure: ["hook", "proof", "soft_cta"],
+          highlight_targets: ["metric", "source_url"],
+        }),
+        true
+      )
+    );
+  });
 });

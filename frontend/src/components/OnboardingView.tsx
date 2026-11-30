@@ -125,7 +125,7 @@ export function OnboardingView({
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        sign_off: signOffInput.trim() || null,
+        sign_off: signOffInput.trim(),
       };
       if (locationsInput.trim() || overview.profile.preferred_locations.length > 0) {
         profilePayload.preferred_locations = locationsInput
@@ -137,7 +137,7 @@ export function OnboardingView({
         overview.workspace.mode === "PRODUCT_MARKETING" &&
         (valuePropInput.trim() || overview.profile.value_proposition)
       ) {
-        profilePayload.value_proposition = valuePropInput.trim() || null;
+        profilePayload.value_proposition = valuePropInput.trim();
       }
       await apiClient.updateProfile(token, profilePayload);
       setStatusMessage("Saved targeting, daily cap, timezone, and sign-off.");
@@ -179,11 +179,13 @@ export function OnboardingView({
 
   async function handleIngestLink(e: React.FormEvent) {
     e.preventDefault();
-    if (!linkUrl.trim()) return;
+    const raw = linkUrl.trim();
+    if (!raw) return;
+    const normalizedInput = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     setErrorMessage(null);
     setBusy(true);
     try {
-      const res = await apiClient.ingestLink(token, linkUrl.trim(), linkLabel);
+      const res = await apiClient.ingestLink(token, normalizedInput, linkLabel);
       setLinkUrl("");
       setStatusMessage(`Saved proof link: ${res.normalized_url}`);
       await onRefresh();
@@ -235,7 +237,7 @@ export function OnboardingView({
     overview.onboarding.prompt_message ||
     (overview.onboarding.missing_fields.length > 0
       ? `Remaining setup: ${overview.onboarding.missing_fields
-          .map(formatOnboardingField)
+          .map((field) => formatOnboardingField(field, overview.workspace.mode))
           .join(", ")}`
       : null);
 
@@ -402,7 +404,7 @@ export function OnboardingView({
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {overview.onboarding.missing_fields.map((field) => (
                     <Badge key={field} variant="paper">
-                      {formatOnboardingField(field)}
+                      {formatOnboardingField(field, overview.workspace.mode)}
                     </Badge>
                   ))}
                 </div>
@@ -549,7 +551,8 @@ export function OnboardingView({
               <option value="docs">Product Docs</option>
             </Select>
             <Input
-              type="url"
+              type="text"
+              inputMode="url"
               required
               value={linkUrl}
               onChange={(e) => setLinkUrl(e.target.value)}
