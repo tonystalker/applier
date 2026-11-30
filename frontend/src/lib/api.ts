@@ -9,6 +9,7 @@ import type {
   ProofCard,
   SendblueVerifyChallenge,
   TelegramVerifyChallenge,
+  ThreadDetailResponse,
   UserProfile,
   VerifyAuthResponse,
   WorkspaceMode,
@@ -210,6 +211,23 @@ export const apiClient = {
     return requestJson<LedgerResponse>(`/api/v1/dashboard/ledger${qs ? `?${qs}` : ""}`, {
       token,
     });
+  },
+
+  getLedgerThread(token: string | null, threadId: string) {
+    return requestJson<ThreadDetailResponse>(
+      `/api/v1/dashboard/ledger/threads/${encodeURIComponent(threadId)}`,
+      { token }
+    );
+  },
+
+  completeLedgerThread(token: string | null, threadId: string) {
+    return requestJson<{ status: string; thread_id: string; thread_status: string }>(
+      `/api/v1/dashboard/ledger/threads/${encodeURIComponent(threadId)}/complete`,
+      {
+        method: "POST",
+        token,
+      }
+    );
   },
 
   getChannels(token: string | null) {

@@ -17,6 +17,7 @@ export interface ContinuousTabsProps<T extends string = string> {
   ariaLabel: string;
   disabled?: boolean;
   variant?: "pill" | "segmented" | "underline";
+  tone?: "light" | "obsidian";
   className?: string;
   buttonClassName?: string;
 }
@@ -28,12 +29,14 @@ export function ContinuousTabs<T extends string = string>({
   ariaLabel,
   disabled = false,
   variant = "segmented",
+  tone = "light",
   className,
   buttonClassName,
 }: ContinuousTabsProps<T>) {
   const instanceId = React.useId();
 
   if (variant === "underline") {
+    const isObsidian = tone === "obsidian";
     return (
       <LayoutGroup id={`underline-${instanceId}`}>
         <nav
@@ -51,9 +54,13 @@ export function ContinuousTabs<T extends string = string>({
                 onClick={() => onValueChange(item.id)}
                 className={cn(
                   "relative px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 rounded-t-lg disabled:opacity-50 disabled:cursor-not-allowed",
-                  isActive
-                    ? "text-[var(--ink-primary)]"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                  isObsidian
+                    ? isActive
+                      ? "text-white"
+                      : "text-slate-400 hover:text-white"
+                    : isActive
+                      ? "text-[var(--ink-primary)]"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                   buttonClassName
                 )}
               >
@@ -65,7 +72,10 @@ export function ContinuousTabs<T extends string = string>({
                   <motion.span
                     layoutId={`active-underline-${instanceId}`}
                     transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                    className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-[var(--cobalt-600)]"
+                    className={cn(
+                      "absolute inset-x-1 bottom-0 h-0.5 rounded-full",
+                      isObsidian ? "bg-[var(--cobalt-500)]" : "bg-[var(--cobalt-600)]"
+                    )}
                   />
                 )}
               </button>

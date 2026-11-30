@@ -215,35 +215,64 @@ export function TrustDashboard() {
     { id: "billing", label: "Plan & Billing" },
   ];
 
+  const isMarketing = overview.workspace.mode === "PRODUCT_MARKETING";
   const usedToday = overview.warmup.sent_today + overview.warmup.queued_today;
   const limitToday = overview.warmup.effective_daily_limit;
   const activePlaybookName =
     playbooksState?.playbooks.find((p) => p.slug === overview.profile.active_email_type_slug)
       ?.name ?? formatPlaybookTitle(overview.profile.active_email_type_slug);
+  const needsAttentionCount =
+    (ledger?.analytics.draft_ready_count ?? 0) + (ledger?.analytics.followups_due_count ?? 0);
 
   return (
     <div className="min-h-screen bg-[var(--surface-stone)] text-[var(--ink-primary)]">
-      <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
+      <header
+        className={`sticky top-0 z-30 backdrop-blur-md border-b transition-colors ${
+          isMarketing
+            ? "bg-[var(--obsidian-950)]/95 text-white border-[var(--obsidian-border)]"
+            : "bg-white/92 text-[var(--ink-primary)] border-[var(--border-subtle)]"
+        }`}
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="h-7 w-7 rounded-lg bg-[var(--obsidian-950)] text-white inline-flex items-center justify-center">
+              <span
+                className={`h-7 w-7 rounded-lg inline-flex items-center justify-center ${
+                  isMarketing
+                    ? "bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] text-white"
+                    : "bg-[var(--obsidian-950)] text-white"
+                }`}
+              >
                 <ShieldCheck className="w-4 h-4 text-[var(--cobalt-tint)]" />
               </span>
-              <span className="text-lg font-bold tracking-tight text-[var(--ink-primary)]">
+              <span
+                className={`text-lg font-bold tracking-tight ${
+                  isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                }`}
+              >
                 Outreach Copilot
               </span>
-              <Badge variant="success" className="text-xs">
-                {overview.workspace.mode === "JOB_HUNT" ? "Job Hunt" : "Product Marketing"}
+              <Badge variant={isMarketing ? "darkLavender" : "success"} className="text-xs">
+                {isMarketing ? "Product Marketing • GTM" : "Job Hunt • Direct"}
               </Badge>
               <Badge
-                variant={overview.user.plan_tier === "FREE" ? "neutral" : "obsidian"}
+                variant={
+                  overview.user.plan_tier === "FREE"
+                    ? isMarketing
+                      ? "darkPeach"
+                      : "neutral"
+                    : "obsidian"
+                }
                 className="text-xs"
               >
                 {formatPlanName(overview.user.plan_tier)}
               </Badge>
             </div>
-            <div className="text-xs text-[var(--ink-secondary)] mt-1 tabular-nums">
+            <div
+              className={`text-xs mt-1 tabular-nums ${
+                isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+              }`}
+            >
               {overview.user.email} • Daily quota: {usedToday}/{limitToday} • Warm-up Day{" "}
               {overview.warmup.warmup_day}
             </div>
@@ -251,7 +280,7 @@ export function TrustDashboard() {
 
           <Button
             type="button"
-            variant="outline"
+            variant={isMarketing ? "outlineDark" : "outline"}
             size="sm"
             onClick={handleLogout}
             className="self-start sm:self-auto px-3.5 py-2"
@@ -264,6 +293,7 @@ export function TrustDashboard() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <ContinuousTabs
             variant="underline"
+            tone={isMarketing ? "obsidian" : "light"}
             ariaLabel="Dashboard sections"
             value={activeTab}
             onValueChange={setActiveTab}
@@ -287,7 +317,11 @@ export function TrustDashboard() {
             <div>
               <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
                 <StatusIndicator state="active" size="sm" />
-                <span>Workspace Status • Guardrails Active</span>
+                <span>
+                  {isMarketing
+                    ? "GTM Signal Command • Guardrails Active"
+                    : "Candidate Copilot • Guardrails Active"}
+                </span>
               </div>
               <div className="text-sm font-medium text-white">
                 {overview.gmail.connected
@@ -312,6 +346,15 @@ export function TrustDashboard() {
                 <AnimatedNumber value={proofCards.length} />
               </span>
             </div>
+            {needsAttentionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("ledger")}
+                className="rounded-xl bg-[var(--gold-accent)]/15 border border-[var(--gold-accent)]/35 px-3 py-1.5 font-semibold text-[var(--gold-accent)] hover:bg-[var(--gold-accent)]/25 transition cursor-pointer"
+              >
+                Needs you: {needsAttentionCount}
+              </button>
+            )}
             <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Remaining today: </span>
               <span className="font-semibold text-[var(--gold-accent)]">
@@ -361,11 +404,18 @@ export function TrustDashboard() {
             token={token}
             activeSlug={playbooksState.active_slug}
             playbooks={playbooksState.playbooks}
+            workspaceMode={overview.workspace.mode}
             onRefresh={() => loadAll(token)}
           />
         )}
         {activeTab === "ledger" && ledger && (
-          <LedgerAnalytics ledger={ledger} onFilterChange={handleLedgerFilter} />
+          <LedgerAnalytics
+            ledger={ledger}
+            token={token}
+            workspaceMode={overview.workspace.mode}
+            onFilterChange={handleLedgerFilter}
+            onRefresh={() => loadAll(token)}
+          />
         )}
         {activeTab === "channels" && channelsState && (
           <ChannelSelector
@@ -376,7 +426,11 @@ export function TrustDashboard() {
           />
         )}
         {activeTab === "billing" && billing && (
-          <BillingPanel token={token} billing={billing} />
+          <BillingPanel
+            token={token}
+            billing={billing}
+            workspaceMode={overview.workspace.mode}
+          />
         )}
       </main>
     </div>

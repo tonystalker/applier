@@ -5,10 +5,12 @@ import {
   ArrowRight,
   ArrowUpRight,
   Check,
+  Clock,
   FileText,
   Lock,
   Mail,
   MessageSquare,
+  Radar,
   ShieldCheck,
   Sliders,
   Smartphone,
@@ -276,6 +278,7 @@ export function LandingPage({
   }
 
   const scenes = TIMELINE_SCENES_BY_MODE[previewMode];
+  const isMarketing = previewMode === "PRODUCT_MARKETING";
 
   return (
     <div className="min-h-screen bg-[var(--surface-paper)] text-[var(--ink-primary)] overflow-x-hidden">
@@ -301,35 +304,76 @@ export function LandingPage({
         </Alert>
       )}
 
-      {/* Editorial Sticky Navbar */}
-      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-xl border-b border-[var(--border-subtle)]">
+      {/* Editorial / Obsidian Sticky Navbar */}
+      <header
+        className={`sticky top-0 z-40 backdrop-blur-xl border-b transition-colors ${
+          isMarketing
+            ? "bg-[var(--obsidian-950)]/90 border-white/10 text-white"
+            : "bg-white/85 border-[var(--border-subtle)] text-[var(--ink-primary)]"
+        }`}
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a href="#hero" className="flex items-center gap-2.5 group shrink-0">
-            <span className="h-8 w-8 rounded-xl bg-[var(--obsidian-950)] text-white inline-flex items-center justify-center shadow-xs group-hover:scale-[1.03] transition-transform">
+            <span
+              className={`h-8 w-8 rounded-xl text-white inline-flex items-center justify-center shadow-xs group-hover:scale-[1.03] transition-transform ${
+                isMarketing
+                  ? "bg-[var(--obsidian-850)] border border-[var(--obsidian-border)]"
+                  : "bg-[var(--obsidian-950)]"
+              }`}
+            >
               <ShieldCheck className="w-4 h-4 text-[var(--cobalt-tint)]" />
             </span>
-            <span className="font-semibold tracking-tight text-sm sm:text-base text-[var(--ink-primary)]">
+            <span
+              className={`font-semibold tracking-tight text-sm sm:text-base ${
+                isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+              }`}
+            >
               Outreach Copilot
             </span>
+            <Badge variant={isMarketing ? "darkLavender" : "paper"} className="hidden sm:inline-flex text-[10px]">
+              {isMarketing ? "GTM Command" : "Founder Direct"}
+            </Badge>
           </a>
 
-          <nav className="hidden lg:flex items-center gap-7 text-xs font-medium text-[var(--ink-secondary)]">
-            <a href="#problem-solution" className="hover:text-[var(--ink-primary)] transition">
+          <nav
+            className={`hidden lg:flex items-center gap-7 text-xs font-medium ${
+              isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"
+            }`}
+          >
+            <a
+              href="#problem-solution"
+              className={isMarketing ? "hover:text-white transition" : "hover:text-[var(--ink-primary)] transition"}
+            >
               Why Direct
             </a>
-            <a href="#how-it-works" className="hover:text-[var(--ink-primary)] transition">
+            <a
+              href="#crm-showcase"
+              className={isMarketing ? "hover:text-white transition" : "hover:text-[var(--ink-primary)] transition"}
+            >
+              Outreach CRM
+            </a>
+            <a
+              href="#how-it-works"
+              className={isMarketing ? "hover:text-white transition" : "hover:text-[var(--ink-primary)] transition"}
+            >
               How it works
             </a>
-            <a href="#zero-slop" className="hover:text-[var(--ink-primary)] transition">
+            <a
+              href="#zero-slop"
+              className={isMarketing ? "hover:text-white transition" : "hover:text-[var(--ink-primary)] transition"}
+            >
               Draft Quality
             </a>
-            <a href="#channels" className="hover:text-[var(--ink-primary)] transition">
-              Channels
+            <a
+              href="#pricing"
+              className={isMarketing ? "hover:text-white transition" : "hover:text-[var(--ink-primary)] transition"}
+            >
+              Offerings
             </a>
-            <a href="#pricing" className="hover:text-[var(--ink-primary)] transition">
-              Pricing
-            </a>
-            <a href="#faq" className="hover:text-[var(--ink-primary)] transition">
+            <a
+              href="#faq"
+              className={isMarketing ? "hover:text-white transition" : "hover:text-[var(--ink-primary)] transition"}
+            >
               FAQ
             </a>
           </nav>
@@ -337,7 +381,7 @@ export function LandingPage({
           <div className="flex items-center gap-2">
             <Button
               type="button"
-              variant="ghost"
+              variant={isMarketing ? "outlineDark" : "ghost"}
               size="sm"
               onClick={focusSignIn}
               className="hidden sm:inline-flex px-3.5 py-2"
@@ -352,16 +396,27 @@ export function LandingPage({
         </div>
       </header>
 
-      {/* Hero Section — Editorial Architectural Canvas */}
+      {/* Hero Section — Backdoor Editorial (JOB_HUNT) vs PumpGTM Obsidian Command (PRODUCT_MARKETING) */}
       <section
         id="hero"
-        className="relative overflow-hidden hero-grid-bg bg-gradient-to-b from-white via-white to-[var(--surface-stone)] pt-12 sm:pt-20 pb-16 sm:pb-24 border-b border-[var(--border-subtle)]"
+        className={`relative overflow-hidden pt-12 sm:pt-20 pb-16 sm:pb-24 border-b transition-colors ${
+          isMarketing
+            ? "obsidian-grid-bg text-white border-white/10"
+            : "hero-grid-bg bg-gradient-to-b from-white via-white to-[var(--surface-stone)] text-[var(--ink-primary)] border-[var(--border-subtle)]"
+        }`}
       >
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
-            <Badge variant="success" className="px-3 py-1.5 text-[11px] sm:text-xs shadow-2xs">
+            <Badge
+              variant={isMarketing ? "darkSuccess" : "success"}
+              className="px-3 py-1.5 text-[11px] sm:text-xs shadow-2xs"
+            >
               <StatusIndicator state="active" size="sm" />
-              <span>Morning Drops live • Zero blind sends</span>
+              <span>
+                {isMarketing
+                  ? "Buying-signal triggers live • Zero blind sends"
+                  : "Morning Drops live • Zero blind sends"}
+              </span>
             </Badge>
 
             {/* Dual-Mode Preview Switcher (Watermelon ContinuousTabs) */}
@@ -377,7 +432,11 @@ export function LandingPage({
             />
           </div>
 
-          <h1 className="font-editorial text-[38px] sm:text-6xl lg:text-[68px] leading-[1.03] text-[var(--ink-primary)] max-w-4xl">
+          <h1
+            className={`font-editorial text-[38px] sm:text-6xl lg:text-[68px] leading-[1.03] max-w-4xl ${
+              isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+            }`}
+          >
             {previewMode === "JOB_HUNT" ? (
               <>
                 Skip the ATS queue. Text your copilot,{" "}
@@ -396,17 +455,21 @@ export function LandingPage({
                   <span className="relative z-10">Close from your real Gmail.</span>
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 right-0 bottom-1 sm:bottom-1.5 h-3 sm:h-3.5 bg-[var(--peach-highlight)] -z-0 rounded-sm"
+                    className="absolute left-0 right-0 bottom-1 sm:bottom-1.5 h-3 sm:h-3.5 bg-[var(--cobalt-500)]/45 -z-0 rounded-sm"
                   />
                 </span>
               </>
             )}
           </h1>
 
-          <p className="mt-6 text-base sm:text-xl text-[var(--ink-secondary)] max-w-2xl leading-relaxed font-normal">
+          <p
+            className={`mt-6 text-base sm:text-xl max-w-2xl leading-relaxed font-normal ${
+              isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"
+            }`}
+          >
             {previewMode === "JOB_HUNT"
               ? "A voice-first outreach copilot that turns your GitHub, portfolio, and resume into verified founder emails—approved by you in 5 seconds over iMessage, Slack, or Telegram."
-              : "Spot launch, YC, and funding triggers, match verified buyer contacts with public sources, and send thoughtful B2B outreach from your real Gmail with 1-tap approval."}
+              : "Spot launch, YC, funding, and hiring triggers, match verified buyer contacts with public sources, and run thoughtful B2B outreach from your real Gmail with 1-tap approval."}
           </p>
 
           {/* Hero Single-Input Pill Auth Capture */}
@@ -414,46 +477,112 @@ export function LandingPage({
             <AuthGate variant="hero" onAuthenticated={onAuthenticated} />
           </div>
 
+          {/* Product Marketing Live Signal Radar Strip */}
+          {isMarketing && (
+            <div className="mt-8 rounded-2xl border border-[var(--obsidian-border)] bg-[var(--obsidian-900)]/90 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs">
+                <Radar className="w-4 h-4 text-[var(--cobalt-tint)] shrink-0" />
+                <span className="font-semibold text-white">Live Trigger Signals:</span>
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge variant="darkLavender">Product Hunt Launches</Badge>
+                  <Badge variant="darkGold">YC &amp; Fresh Seed/A</Badge>
+                  <Badge variant="darkSuccess">Eng Hiring Intent</Badge>
+                </div>
+              </div>
+              <div className="text-xs font-semibold text-[var(--gold-accent)]">
+                Needs you: 3 buyer drafts ready
+              </div>
+            </div>
+          )}
+
           {/* Metrics Proof Strip (Motion Primitives AnimatedGroup + AnimatedNumber) */}
           <AnimatedGroup
             preset="blur-slide"
-            className="mt-12 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+            className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
           >
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
+            <Card
+              variant={isMarketing ? "obsidian" : "light"}
+              hoverLift
+              className="p-4 sm:p-5 rounded-2xl h-full"
+            >
+              <div
+                className={`text-xl sm:text-3xl font-bold tracking-tight tabular-nums ${
+                  isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                }`}
+              >
                 <AnimatedNumber
                   value={previewMode === "JOB_HUNT" ? 34.8 : 31.4}
                   decimals={1}
                   suffix="%"
                 />
               </div>
-              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
+              <div
+                className={`text-xs font-medium mt-1.5 leading-snug ${
+                  isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                }`}
+              >
                 {previewMode === "JOB_HUNT"
                   ? "Founder reply rate vs 1.4% ATS forms"
                   : "Signal-triggered reply vs 1.2% blasts"}
               </div>
             </Card>
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
+            <Card
+              variant={isMarketing ? "obsidian" : "light"}
+              hoverLift
+              className="p-4 sm:p-5 rounded-2xl h-full"
+            >
+              <div
+                className={`text-xl sm:text-3xl font-bold tracking-tight tabular-nums ${
+                  isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                }`}
+              >
                 4–12 min
               </div>
-              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
+              <div
+                className={`text-xs font-medium mt-1.5 leading-snug ${
+                  isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                }`}
+              >
                 Natural send pacing + inbox warm-up
               </div>
             </Card>
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
+            <Card
+              variant={isMarketing ? "obsidian" : "light"}
+              hoverLift
+              className="p-4 sm:p-5 rounded-2xl h-full"
+            >
+              <div
+                className={`text-xl sm:text-3xl font-bold tracking-tight tabular-nums ${
+                  isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                }`}
+              >
                 3 max
               </div>
-              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
+              <div
+                className={`text-xs font-medium mt-1.5 leading-snug ${
+                  isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                }`}
+              >
                 Senders per founder every 14 days
               </div>
             </Card>
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--success-ink)] tabular-nums">
+            <Card
+              variant={isMarketing ? "obsidian" : "light"}
+              hoverLift
+              className="p-4 sm:p-5 rounded-2xl h-full"
+            >
+              <div
+                className={`text-xl sm:text-3xl font-bold tracking-tight tabular-nums ${
+                  isMarketing ? "text-emerald-300" : "text-[var(--success-ink)]"
+                }`}
+              >
                 0 blind sends
               </div>
-              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
+              <div
+                className={`text-xs font-medium mt-1.5 leading-snug ${
+                  isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                }`}
+              >
                 Explicit human approval before dispatch
               </div>
             </Card>
@@ -849,6 +978,159 @@ export function LandingPage({
               </p>
             </Card>
           </div>
+        </div>
+      </section>
+
+      {/* Live CRM & Thread Visibility Showcase (Backdoor Candidate CRM vs PumpGTM Pipeline CRM) */}
+      <section
+        id="crm-showcase"
+        className="bg-[var(--surface-stone)] py-16 sm:py-24 border-b border-[var(--border-subtle)]"
+      >
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+            <div className="max-w-2xl">
+              <Badge variant="paper" className="px-3 py-1 uppercase tracking-[0.08em]">
+                {isMarketing ? "GTM Pipeline & Signal CRM" : "Candidate Application CRM"}
+              </Badge>
+              <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] mt-3 leading-[1.06]">
+                {isMarketing
+                  ? "Every signal, decision-maker, and follow-up window in one CRM."
+                  : "Every founder you pitched, exact email sent, and follow-up due window."}
+              </h2>
+              <p className="mt-3 text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
+                {isMarketing
+                  ? "Approve drafts in Slack or iMessage, then inspect every company, buying trigger, full sent email thread, and Day +3/+7/+12 follow-up timing inside your live ledger."
+                  : "Approve 10 founder emails from chat in under a minute, then open your workspace CRM anytime to see who you emailed, how many days ago, the exact message sent, and when follow-ups are due."}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Badge variant="success">
+                <Clock className="w-3 h-3" />
+                Sent X days ago + Due now
+              </Badge>
+              <Badge variant="obsidian">Full Sent-Email Thread Viewer</Badge>
+            </div>
+          </div>
+
+          <Card className="mt-8 p-5 sm:p-6 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-[var(--border-subtle)] text-xs sm:text-sm">
+                <thead className="bg-[var(--surface-stone)] text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+                  <tr>
+                    <th className="px-4 py-3 rounded-l-xl">
+                      {isMarketing ? "Account & Signal" : "Startup"}
+                    </th>
+                    <th className="px-4 py-3">
+                      {isMarketing ? "Decision-Maker" : "Founder & Source"}
+                    </th>
+                    <th className="px-4 py-3">Exact Email Sent</th>
+                    <th className="px-4 py-3">Sent Timing</th>
+                    <th className="px-4 py-3 rounded-r-xl">Follow-Up Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {(isMarketing
+                    ? [
+                        {
+                          company: "Northstar Dev",
+                          signal: "Product Hunt v2",
+                          contact: "Maya Kim • Head of Eng",
+                          email: "maya@northstar.dev",
+                          subject: "Cut CI flake rate 48% after your launch",
+                          sentAgo: "Sent 3 days ago",
+                          status: "Active",
+                          fup: "Follow-up due now",
+                          fupVariant: "warning" as const,
+                        },
+                        {
+                          company: "Beacon Cloud",
+                          signal: "$6M Seed",
+                          contact: "Devon Park • VP Product",
+                          email: "devon@beaconcloud.io",
+                          subject: "90s sandbox for Beacon onboarding",
+                          sentAgo: "Sent 1 day ago",
+                          status: "Replied",
+                          fup: "Replied — stopped",
+                          fupVariant: "success" as const,
+                        },
+                        {
+                          company: "Arcane Metrics",
+                          signal: "Hiring DevRel",
+                          contact: "Elena Ross • Co-Founder",
+                          email: "elena@arcanemetrics.com",
+                          subject: "Co-marketing benchmark for Arcane",
+                          sentAgo: "Sent 2 days ago",
+                          status: "Active",
+                          fup: "Due tomorrow (Step 1/3)",
+                          fupVariant: "neutral" as const,
+                        },
+                      ]
+                    : [
+                        {
+                          company: "Acme AI",
+                          signal: "YC W25",
+                          contact: "Jane Founder • CEO",
+                          email: "jane@acme.ai",
+                          subject: "Open-source storage engine + Acme v0.9",
+                          sentAgo: "Sent 3 days ago",
+                          status: "Active",
+                          fup: "Follow-up due now",
+                          fupVariant: "warning" as const,
+                        },
+                        {
+                          company: "Vektor Labs",
+                          signal: "$4.2M Seed",
+                          contact: "Sam Chen • CTO",
+                          email: "sam@vektorlabs.dev",
+                          subject: "Zero-copy compaction benchmark",
+                          sentAgo: "Sent 1 day ago",
+                          status: "Replied",
+                          fup: "Replied — stopped",
+                          fupVariant: "success" as const,
+                        },
+                        {
+                          company: "PulseGrid",
+                          signal: "Hiring Systems",
+                          contact: "Aria Patel • Co-Founder",
+                          email: "aria@pulsegrid.dev",
+                          subject: "Cut tail latency 63% in Go WAL",
+                          sentAgo: "Sent 2 days ago",
+                          status: "Active",
+                          fup: "Due tomorrow (Step 1/3)",
+                          fupVariant: "neutral" as const,
+                        },
+                      ]
+                  ).map((row) => (
+                    <tr key={row.company}>
+                      <td className="px-4 py-3.5">
+                        <div className="font-semibold text-[var(--ink-primary)]">{row.company}</div>
+                        <Badge variant="info" className="mt-1 text-[10px]">
+                          {row.signal}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="font-medium text-[var(--ink-primary)]">{row.contact}</div>
+                        <div className="text-xs text-[var(--ink-secondary)]">{row.email}</div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="font-medium text-[var(--ink-primary)]">{row.subject}</div>
+                        <span className="text-xs font-semibold text-[var(--cobalt-600)]">
+                          Click to inspect full thread
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 tabular-nums">
+                        <div className="font-medium text-[var(--ink-primary)]">{row.sentAgo}</div>
+                        <div className="text-[11px] text-[var(--ink-secondary)]">{row.status}</div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <Badge variant={row.fupVariant}>{row.fup}</Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         </div>
       </section>
 
@@ -1319,16 +1601,18 @@ export function LandingPage({
         </div>
       </section>
 
-      {/* Pricing Split */}
+      {/* Pricing & Service Offerings Split */}
       <section id="pricing" className="bg-white py-20 sm:py-24 border-b border-[var(--border-subtle)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
             <div className="max-w-2xl">
               <Badge variant="neutral" className="px-3 py-1 uppercase tracking-[0.08em]">
-                Simple, Transparent Pricing
+                {isMarketing ? "GTM & Team Offerings" : "Job Seeker Offerings"}
               </Badge>
               <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] mt-3 leading-[1.06]">
-                Start free to inspect drafts. Upgrade when you ship.
+                {isMarketing
+                  ? "Start free to inspect signal drafts. Scale outbound when you ship."
+                  : "Start free to inspect drafts. Upgrade when you ship."}
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
@@ -1336,7 +1620,9 @@ export function LandingPage({
                 Run it yourself: Free &amp; Weekly Sprint
               </Badge>
               <Badge variant="obsidian" className="px-3 py-1 text-xs">
-                Pro &amp; Growth: Full Copilot Suite
+                {isMarketing
+                  ? "Growth / Outbound: Full GTM Suite"
+                  : "Pro & Growth: Full Copilot Suite"}
               </Badge>
             </div>
           </div>
@@ -1361,7 +1647,11 @@ export function LandingPage({
                 <ul className="mt-4 space-y-2 text-xs text-[var(--ink-secondary)]">
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
-                    <span>Daily matched startups &amp; verified founder names</span>
+                    <span>
+                      {isMarketing
+                        ? "Daily signal matches & verified buyer names"
+                        : "Daily matched startups & verified founder names"}
+                    </span>
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
@@ -1387,7 +1677,9 @@ export function LandingPage({
                   <div className="text-sm font-semibold text-[var(--ink-primary)]">
                     Weekly Sprint
                   </div>
-                  <Badge variant="neutral">Self-Serve</Badge>
+                  <Badge variant={isMarketing ? "neutral" : "peach"}>
+                    {isMarketing ? "Self-Serve" : "Sprint Pass"}
+                  </Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span className="text-3xl font-bold text-[var(--ink-primary)] tabular-nums">
@@ -1401,11 +1693,15 @@ export function LandingPage({
                 <ul className="mt-4 space-y-2 text-xs text-[var(--ink-secondary)]">
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
-                    <span>10 founder emails/day via your real Gmail</span>
+                    <span>
+                      {isMarketing
+                        ? "10 buyer emails/day via your real Gmail"
+                        : "10 founder emails/day via your real Gmail"}
+                    </span>
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
-                    <span>Automated follow-ups &amp; voice note edits</span>
+                    <span>3 / 4 / 5-day follow-ups &amp; voice note edits</span>
                   </li>
                 </ul>
               </div>
@@ -1420,18 +1716,24 @@ export function LandingPage({
               </Button>
             </Card>
 
-            {/* JOB_PRO (Featured Obsidian Cobalt) */}
+            {/* JOB_PRO */}
             <Card
               variant="obsidianElevated"
               hoverLift
-              className="relative overflow-hidden p-6 flex flex-col justify-between border-[var(--cobalt-500)]/60 ring-1 ring-[var(--cobalt-500)]/30 shadow-xl"
+              className={`relative overflow-hidden p-6 flex flex-col justify-between ${
+                !isMarketing
+                  ? "border-[var(--cobalt-500)]/60 ring-1 ring-[var(--cobalt-500)]/30 shadow-xl"
+                  : ""
+              }`}
             >
               <Spotlight size={220} />
-              <BorderTrail size={72} />
+              {!isMarketing && <BorderTrail size={72} />}
               <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Job Seeker Pro</div>
-                  <Badge variant="darkGold">Most Popular</Badge>
+                  <Badge variant={isMarketing ? "darkLavender" : "darkGold"}>
+                    {isMarketing ? "Solo Pro" : "Most Popular"}
+                  </Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span className="text-3xl font-bold text-white tabular-nums">$19</span>
@@ -1447,21 +1749,39 @@ export function LandingPage({
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-[var(--cobalt-tint)] shrink-0 mt-0.5" />
-                    <span>Custom playbooks + 60s Reply Prep Briefs</span>
+                    <span>Custom playbooks, PDF resume &amp; 60s Reply Prep</span>
                   </li>
                 </ul>
               </div>
-              <Button type="button" size="md" onClick={focusSignIn} className="relative z-10 mt-6 w-full text-xs">
+              <Button
+                type="button"
+                variant={isMarketing ? "outlineDark" : "primary"}
+                size="md"
+                onClick={focusSignIn}
+                className="relative z-10 mt-6 w-full text-xs"
+              >
                 Choose Job Seeker Pro
               </Button>
             </Card>
 
             {/* GROWTH */}
-            <Card variant="obsidian" hoverLift className="p-6 flex flex-col justify-between">
-              <div>
+            <Card
+              variant={isMarketing ? "obsidianElevated" : "obsidian"}
+              hoverLift
+              className={`relative overflow-hidden p-6 flex flex-col justify-between ${
+                isMarketing
+                  ? "border-[var(--cobalt-500)]/70 ring-1 ring-[var(--cobalt-500)]/35 shadow-xl"
+                  : ""
+              }`}
+            >
+              {isMarketing && <Spotlight size={220} />}
+              {isMarketing && <BorderTrail size={72} />}
+              <div className="relative z-10">
                 <div className="flex items-start justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Growth / Outbound</div>
-                  <Badge variant="darkLavender">GTM Teams</Badge>
+                  <Badge variant={isMarketing ? "darkGold" : "darkLavender"}>
+                    {isMarketing ? "Best for GTM" : "GTM Teams"}
+                  </Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span className="text-3xl font-bold text-white tabular-nums">$39</span>
@@ -1477,21 +1797,59 @@ export function LandingPage({
                   </li>
                   <li className="flex items-start gap-1.5">
                     <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
-                    <span>Job Hunt + Product Marketing workspaces</span>
+                    <span>Buying-signal feeds &amp; multi-campaign workspaces</span>
                   </li>
                 </ul>
               </div>
               <Button
                 type="button"
-                variant="outlineDark"
+                variant={isMarketing ? "primary" : "outlineDark"}
                 size="md"
                 onClick={focusSignIn}
-                className="mt-6 w-full text-xs"
+                className="relative z-10 mt-6 w-full text-xs"
               >
                 Choose Growth
               </Button>
             </Card>
           </div>
+
+          {/* Offering Capabilities Summary */}
+          <Card variant="stone" className="mt-8 p-5 sm:p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-[var(--border-subtle)]">
+              <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                Included Service Level Breakdown
+              </div>
+              <div className="text-xs text-[var(--ink-secondary)]">
+                Every paid tier includes 14-day warm-up protection, bounce recovery, and 1-tap approval.
+              </div>
+            </div>
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              <div>
+                <div className="font-semibold text-[var(--ink-primary)]">Free ($0)</div>
+                <p className="text-[var(--ink-secondary)] mt-1">
+                  Inspect matched startups, verified contact sources, and 1 daily copy-paste draft.
+                </p>
+              </div>
+              <div>
+                <div className="font-semibold text-[var(--ink-primary)]">Weekly Sprint ($7/wk)</div>
+                <p className="text-[var(--ink-secondary)] mt-1">
+                  10 Gmail sends/day, Day +3/+7/+12 follow-ups, voice edits, and 60s Reply Prep Briefs.
+                </p>
+              </div>
+              <div>
+                <div className="font-semibold text-[var(--ink-primary)]">Job Seeker Pro ($19/mo)</div>
+                <p className="text-[var(--ink-secondary)] mt-1">
+                  15 sends/day, 2 workspaces, custom playbooks, and per-lead PDF resume attachments.
+                </p>
+              </div>
+              <div>
+                <div className="font-semibold text-[var(--ink-primary)]">Growth / Outbound ($39/mo)</div>
+                <p className="text-[var(--ink-secondary)] mt-1">
+                  30 sends/day, 5 campaign workspaces, buying-signal feeds, and Playbook A/B analytics.
+                </p>
+              </div>
+            </div>
+          </Card>
         </div>
       </section>
 

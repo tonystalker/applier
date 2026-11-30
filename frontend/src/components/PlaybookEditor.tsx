@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Check, Plus, Save, Trash2 } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
-import type { EmailTypeConfig } from "@/lib/types";
+import type { EmailTypeConfig, WorkspaceMode } from "@/lib/types";
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -19,11 +19,23 @@ const SYSTEM_PLAYBOOK_SLUGS = new Set([
   "b2b_partnership",
 ]);
 
+const MARKETING_RECOMMENDED_SLUGS = new Set([
+  "product_beta_invite",
+  "b2b_partnership",
+]);
+
+const JOB_RECOMMENDED_SLUGS = new Set([
+  "founder_technical_pitch",
+  "short_audit",
+  "short_referral",
+]);
+
 interface PlaybookEditorProps {
   token: string | null;
   activeSlug: string;
   playbooks: EmailTypeConfig[];
   onRefresh: () => Promise<void>;
+  workspaceMode?: WorkspaceMode;
 }
 
 export function PlaybookEditor({
@@ -31,7 +43,9 @@ export function PlaybookEditor({
   activeSlug,
   playbooks,
   onRefresh,
+  workspaceMode = "JOB_HUNT",
 }: PlaybookEditorProps) {
+  const isMarketing = workspaceMode === "PRODUCT_MARKETING";
   const initial = playbooks.find((p) => p.slug === activeSlug) ?? playbooks[0] ?? {
     slug: "founder_technical_pitch",
     name: "Founder Technical Pitch",
@@ -202,11 +216,20 @@ export function PlaybookEditor({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-[var(--ink-primary)]">{pb.name}</span>
-                  {isActive && (
-                    <Badge variant="success">
-                      <Check className="w-3 h-3" /> Active
-                    </Badge>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {(isMarketing
+                      ? MARKETING_RECOMMENDED_SLUGS.has(pb.slug)
+                      : JOB_RECOMMENDED_SLUGS.has(pb.slug)) && (
+                      <Badge variant={isMarketing ? "info" : "peach"} className="text-[10px]">
+                        {isMarketing ? "GTM" : "Job Hunt"}
+                      </Badge>
+                    )}
+                    {isActive && (
+                      <Badge variant="success">
+                        <Check className="w-3 h-3" /> Active
+                      </Badge>
+                    )}
+                  </div>
                 </div>
                 <div className="text-xs text-[var(--ink-secondary)] mt-1 tabular-nums">
                   Max {pb.max_words} words • {pb.tone}

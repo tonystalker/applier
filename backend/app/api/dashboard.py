@@ -770,6 +770,92 @@ async def get_application_ledger(
     }
 
 
+@router.get("/ledger/threads/{thread_id}")
+async def get_ledger_thread_detail(
+    thread_id: str,
+    ctx: RequestContext = Depends(get_authenticated_context),
+    session_provider: AsyncSessionProvider = Depends(_get_session_provider),
+) -> dict[str, Any]:
+    """Return full CRM thread metadata and chronological sent emails for a tenant thread."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    try:
+        thread_uuid = uuid.UUID(thread_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid thread_id UUID.",
+        ) from exc
+
+    user_uuid = uuid.UUID(ctx.user_id)
+    ws_uuid = uuid.UUID(ctx.workspace_id)
+
+    async with session_provider.acquire() as db_session:
+        _, user = await WorkspaceRepository(db_session).get_workspace_with_user(user_uuid, ws_uuid)
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
+        try:
+            detail = await ApplicationLedgerRepository(db_session).get_thread_crm_detail(
+                user_id=user_uuid,
+                workspace_id=ws_uuid,
+                thread_id=thread_uuid,
+            )
+        except TenantAccessError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Outreach thread not found.",
+            ) from exc
+
+    return detail.model_dump(mode="json")
+
+
+@router.post("/ledger/threads/{thread_id}/complete")
+async def complete_ledger_thread(
+    thread_id: str,
+    ctx: RequestContext = Depends(get_authenticated_context),
+    session_provider: AsyncSessionProvider = Depends(_get_session_provider),
+) -> dict[str, Any]:
+    """Stop automated follow-ups and mark an outreach thread as COMPLETED from the CRM."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    try:
+        thread_uuid = uuid.UUID(thread_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid thread_id UUID.",
+        ) from exc
+
+    user_uuid = uuid.UUID(ctx.user_id)
+    ws_uuid = uuid.UUID(ctx.workspace_id)
+
+    async with session_provider.acquire() as db_session:
+        _, user = await WorkspaceRepository(db_session).get_workspace_with_user(user_uuid, ws_uuid)
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is deactivated.",
+            )
+        try:
+            thread = await ApplicationLedgerRepository(db_session).mark_thread_completed(
+                user_id=user_uuid,
+                workspace_id=ws_uuid,
+                thread_id=thread_uuid,
+            )
+        except TenantAccessError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Outreach thread not found.",
+            ) from exc
+
+    return {
+        "status": "completed",
+        "thread_id": str(thread.id),
+        "thread_status": thread.status,
+    }
+
+
 @router.get("/channels")
 async def get_copilot_channels(
     request: Request,

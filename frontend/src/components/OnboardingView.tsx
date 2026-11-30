@@ -278,13 +278,28 @@ export function OnboardingView({
       )}
 
       {/* Workspace Mode Switcher */}
-      <Card className="p-6">
+      <Card
+        variant={overview.workspace.mode === "PRODUCT_MARKETING" ? "obsidianElevated" : "light"}
+        className="p-6 space-y-4"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <h2 className="text-lg font-semibold text-[var(--ink-primary)] font-display">
+            <h2
+              className={`text-lg font-semibold font-display ${
+                overview.workspace.mode === "PRODUCT_MARKETING"
+                  ? "text-white"
+                  : "text-[var(--ink-primary)]"
+              }`}
+            >
               Workspace Mode
             </h2>
-            <p className="text-sm text-[var(--ink-secondary)]">
+            <p
+              className={`text-sm ${
+                overview.workspace.mode === "PRODUCT_MARKETING"
+                  ? "text-slate-300"
+                  : "text-[var(--ink-secondary)]"
+              }`}
+            >
               One dual-mode engine. Switch between founder Job Hunt outreach and B2B Product
               Marketing.
             </p>
@@ -308,6 +323,71 @@ export function OnboardingView({
               },
             ]}
           />
+        </div>
+
+        <div
+          className={`grid grid-cols-1 md:grid-cols-3 gap-3 pt-4 border-t ${
+            overview.workspace.mode === "PRODUCT_MARKETING"
+              ? "border-white/10"
+              : "border-[var(--border-subtle)]"
+          }`}
+        >
+          {(overview.workspace.mode === "PRODUCT_MARKETING"
+            ? [
+                {
+                  title: "Buying-Signal Radar",
+                  detail:
+                    "Monitors YC batches, Product Hunt launches, new funding rounds, and team hiring triggers.",
+                },
+                {
+                  title: "Decision-Maker Waterfall",
+                  detail:
+                    "Routes to founders at 1–30 startups, VPs at 31–200, and GTM/Eng leads at 200+ orgs.",
+                },
+                {
+                  title: "Playbook A/B & Follow-Ups",
+                  detail:
+                    "Tests beta invites vs. partnerships with Day +3/+7/+12 fresh case-study follow-ups.",
+                },
+              ]
+            : [
+                {
+                  title: "Skip the ATS Black Hole",
+                  detail:
+                    "Finds freshly funded & hiring teams, then verifies the founder, CTO, or hiring lead with a public source.",
+                },
+                {
+                  title: "Proof-First Cold Intros",
+                  detail:
+                    "Turns GitHub, portfolio, and resume PDF into concise Proof Cards paired with real product hooks.",
+                },
+                {
+                  title: "5-Sec Chat Approvals",
+                  detail:
+                    "Morning Drops arrive in iMessage, Slack, or Telegram with 1-tap Send, Edit, Resume toggle, & 60s Reply Prep.",
+                },
+              ]
+          ).map((item) => (
+            <div
+              key={item.title}
+              className={`rounded-2xl p-3.5 text-xs ${
+                overview.workspace.mode === "PRODUCT_MARKETING"
+                  ? "bg-[var(--obsidian-950)]/80 border border-[var(--obsidian-border)] text-slate-300"
+                  : "bg-[var(--surface-stone)] border border-[var(--border-subtle)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              <div
+                className={`font-semibold ${
+                  overview.workspace.mode === "PRODUCT_MARKETING"
+                    ? "text-[var(--cobalt-tint)]"
+                    : "text-[var(--ink-primary)]"
+                }`}
+              >
+                {item.title}
+              </div>
+              <p className="mt-1 leading-relaxed">{item.detail}</p>
+            </div>
+          ))}
         </div>
       </Card>
 

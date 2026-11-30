@@ -118,18 +118,63 @@ export interface LedgerRow {
   domain: string;
   website_url: string;
   contact_name: string | null;
+  contact_role?: string | null;
   contact_email: string | null;
   email_source: string | null;
+  signal_source?: string | null;
+  signal_url?: string | null;
+  funding_summary?: string | null;
   lead_status: string;
   thread_status: string | null;
   email_type_slug?: string | null;
   subject: string | null;
   followup_step: number;
   next_followup_at: string | null;
+  ooo_return_date?: string | null;
   sent_at: string | null;
+  latest_sent_at?: string | null;
+  sent_emails_count?: number;
   updated_at: string;
   match_score: number;
   match_reason: string;
+}
+
+export interface SentEmailRecord {
+  id: string;
+  sequence_step: number;
+  recipient_email: string;
+  email_type_slug: string | null;
+  subject: string;
+  plain_body: string;
+  proof_points_used: string[];
+  has_resume_attachment: boolean;
+  sent_at: string;
+}
+
+export interface ThreadDetailResponse {
+  thread_id: string;
+  lead_id: string;
+  startup_id: string;
+  company_name: string;
+  domain: string;
+  website_url: string;
+  signal_source: string | null;
+  signal_url: string | null;
+  funding_summary: string | null;
+  contact_name: string | null;
+  contact_role: string | null;
+  contact_email: string;
+  email_source: string | null;
+  status: string;
+  email_type_slug: string | null;
+  subject: string;
+  followup_step: number;
+  next_followup_at: string | null;
+  ooo_return_date: string | null;
+  match_score: number;
+  match_reason: string;
+  proof_points_used: string[];
+  sent_emails: SentEmailRecord[];
 }
 
 export interface PlaybookAnalyticsRow {
@@ -146,6 +191,7 @@ export interface DashboardAnalyticsSummary {
   retrying_contact_count: number;
   sent_count: number;
   active_threads: number;
+  followups_due_count?: number;
   replied_count: number;
   user_handling_count: number;
   ooo_paused_count: number;

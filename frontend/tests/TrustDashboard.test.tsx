@@ -29,6 +29,8 @@ vi.mock("@/lib/api", () => ({
     savePlaybook: vi.fn(),
     deletePlaybook: vi.fn(),
     getLedger: vi.fn(),
+    getLedgerThread: vi.fn(),
+    completeLedgerThread: vi.fn(),
     getChannels: vi.fn(),
     selectChannel: vi.fn(),
     issueSendblueVerifyCode: vi.fn(),
@@ -655,5 +657,165 @@ describe("TrustDashboard", () => {
         true
       )
     );
+  });
+
+  it("renders CRM sent-days-ago, follow-up due now, click-through sent email viewer, and completes sequence", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_crm");
+    const fourDaysAgo = new Date(Date.now() - 4 * 86_400_000).toISOString();
+    const pastDue = new Date(Date.now() - 3_600_000).toISOString();
+
+    vi.mocked(apiClient.getLedger).mockResolvedValue({
+      rows: [
+        {
+          lead_id: "l_due",
+          thread_id: "t_due",
+          startup_id: "s_due",
+          company_name: "Vektor Labs",
+          domain: "vektor.dev",
+          website_url: "https://vektor.dev",
+          contact_name: "Sam Chen",
+          contact_role: "CTO",
+          contact_email: "sam@vektor.dev",
+          email_source: "https://vektor.dev/team",
+          signal_source: "YC W25",
+          funding_summary: "$4.2M Seed",
+          lead_status: "SENT",
+          thread_status: "ACTIVE",
+          email_type_slug: "founder_technical_pitch",
+          subject: "WAL recovery latency",
+          followup_step: 0,
+          next_followup_at: pastDue,
+          sent_at: fourDaysAgo,
+          latest_sent_at: fourDaysAgo,
+          sent_emails_count: 1,
+          updated_at: fourDaysAgo,
+          match_score: 0.95,
+          match_reason: "Storage systems match",
+        },
+      ],
+      analytics: {
+        total_leads: 1,
+        draft_ready_count: 0,
+        retrying_contact_count: 0,
+        sent_count: 1,
+        active_threads: 1,
+        followups_due_count: 1,
+        replied_count: 0,
+        user_handling_count: 0,
+        ooo_paused_count: 0,
+        bounced_count: 0,
+        completed_count: 0,
+        reply_rate_pct: 0,
+        playbook_breakdown: [],
+      },
+      warmup: mockOverview.warmup,
+    });
+
+    vi.mocked(apiClient.getLedgerThread).mockResolvedValue({
+      thread_id: "t_due",
+      lead_id: "l_due",
+      startup_id: "s_due",
+      company_name: "Vektor Labs",
+      domain: "vektor.dev",
+      website_url: "https://vektor.dev",
+      signal_source: "YC W25",
+      signal_url: "https://yc.com/companies/vektor",
+      funding_summary: "$4.2M Seed",
+      contact_name: "Sam Chen",
+      contact_role: "CTO",
+      contact_email: "sam@vektor.dev",
+      email_source: "https://vektor.dev/team",
+      status: "ACTIVE",
+      email_type_slug: "founder_technical_pitch",
+      subject: "WAL recovery latency",
+      followup_step: 0,
+      next_followup_at: pastDue,
+      ooo_return_date: null,
+      match_score: 0.95,
+      match_reason: "Storage systems match",
+      proof_points_used: ["proof_kv"],
+      sent_emails: [
+        {
+          id: "se_1",
+          sequence_step: 0,
+          recipient_email: "sam@vektor.dev",
+          email_type_slug: "founder_technical_pitch",
+          subject: "WAL recovery latency",
+          plain_body: "Sam — saw your WAL note and built a 100k ops/s engine.\n\nBest,\nAlice",
+          proof_points_used: ["proof_kv"],
+          has_resume_attachment: true,
+          sent_at: fourDaysAgo,
+        },
+      ],
+    });
+    vi.mocked(apiClient.completeLedgerThread).mockResolvedValue({
+      status: "completed",
+      thread_id: "t_due",
+      thread_status: "COMPLETED",
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByText(/Needs you: 1/i));
+
+    // Jump via telemetry Needs you button directly to CRM ledger
+    fireEvent.click(screen.getByRole("button", { name: /Needs you: 1/i }));
+    expect(screen.getByText(/Candidate Outreach CRM & Ledger/i)).toBeInTheDocument();
+    expect(screen.getByText("Sent 4 days ago")).toBeInTheDocument();
+    expect(screen.getByText("Follow-up due now")).toBeInTheDocument();
+    expect(screen.getByText("YC W25")).toBeInTheDocument();
+
+    // Click View email to inspect full dispatched plain_body
+    fireEvent.click(screen.getByRole("button", { name: /View email/i }));
+    await waitFor(() =>
+      expect(apiClient.getLedgerThread).toHaveBeenCalledWith("tok_crm", "t_due")
+    );
+    expect(
+      screen.getByText(/Sam — saw your WAL note and built a 100k ops\/s engine\./i)
+    ).toBeInTheDocument();
+    expect(screen.getByText("Resume PDF attached")).toBeInTheDocument();
+
+    // Mark sequence complete from modal
+    fireEvent.click(screen.getByRole("button", { name: /Mark Sequence Complete/i }));
+    await waitFor(() =>
+      expect(apiClient.completeLedgerThread).toHaveBeenCalledWith("tok_crm", "t_due")
+    );
+
+    // Close modal via Escape key
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("renders PumpGTM obsidian experience in Product Marketing mode across landing, setup, CRM, and offerings", async () => {
+    const { unmount } = render(<TrustDashboard />);
+
+    // Landing page Job Hunt CRM & service levels
+    expect(screen.getByText(/Candidate Application CRM/i)).toBeInTheDocument();
+    expect(screen.getByText(/Included Service Level Breakdown/i)).toBeInTheDocument();
+
+    // Switch landing page preview to Product Marketing (PumpGTM experience)
+    fireEvent.click(screen.getByRole("button", { name: "Product Marketing" }));
+    expect(screen.getByText(/Live Trigger Signals:/i)).toBeInTheDocument();
+    expect(screen.getByText(/GTM Pipeline & Signal CRM/i)).toBeInTheDocument();
+    expect(screen.getByText(/Best for GTM/i)).toBeInTheDocument();
+    unmount();
+
+    // Authenticated Product Marketing workspace
+    window.localStorage.setItem("outreach_copilot_token", "tok_gtm");
+    vi.mocked(apiClient.getOverview).mockResolvedValueOnce({
+      ...mockOverview,
+      workspace: { ...mockOverview.workspace, mode: "PRODUCT_MARKETING" },
+      profile: { ...mockOverview.profile, workspace_mode: "PRODUCT_MARKETING" },
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByText(/Buying-Signal Radar/i));
+    expect(screen.getByText(/Product Marketing • GTM/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
+    expect(screen.getByText(/GTM Pipeline & Outreach CRM/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Plan & Billing" }));
+    expect(screen.getByText(/Service Capabilities by Offering Level/i)).toBeInTheDocument();
+    expect(screen.getByText(/Best for GTM/i)).toBeInTheDocument();
   });
 });

@@ -326,8 +326,20 @@ async def test_web_front_door_auth_onboarding_playbooks_ledger_and_isolation(
             assert ledger_json["analytics"]["reply_rate_pct"] == 100.0
             assert ledger_json["rows"][0]["company_name"] == "Acme AI"
             assert ledger_json["rows"][0]["email_source"] == "https://acme.ai/about"
+            assert ledger_json["rows"][0]["sent_emails_count"] == 1
 
-            # 6. Cross-tenant isolation: Bob cannot see Alice's ledger or proof cards
+            # Thread CRM detail returns exact dispatched email body & metadata
+            thr_resp = await api.get(
+                f"/api/v1/dashboard/ledger/threads/{thread.id}",
+                headers=alice_headers,
+            )
+            assert thr_resp.status_code == 200
+            thr_json = thr_resp.json()
+            assert thr_json["company_name"] == "Acme AI"
+            assert thr_json["sent_emails"][0]["plain_body"] == "Hi Jane..."
+            assert thr_json["sent_emails"][0]["sequence_step"] == 0
+
+            # 6. Cross-tenant isolation: Bob cannot see Alice's ledger/threads/cards
             bob_ml = await api.post(
                 "/api/v1/auth/magic-link",
                 json={"email": "bob@example.com"},
@@ -340,6 +352,16 @@ async def test_web_front_door_auth_onboarding_playbooks_ledger_and_isolation(
             bob_ledger = await api.get("/api/v1/dashboard/ledger", headers=bob_headers)
             assert bob_ledger.status_code == 200
             assert bob_ledger.json()["rows"] == []
+            bob_thread = await api.get(
+                f"/api/v1/dashboard/ledger/threads/{thread.id}",
+                headers=bob_headers,
+            )
+            assert bob_thread.status_code == 404
+            bob_complete = await api.post(
+                f"/api/v1/dashboard/ledger/threads/{thread.id}/complete",
+                headers=bob_headers,
+            )
+            assert bob_complete.status_code == 404
             bob_cards = await api.get("/api/v1/dashboard/proof-cards", headers=bob_headers)
             assert bob_cards.json()["proof_cards"] == []
 
@@ -752,6 +774,88 @@ async def test_otp_lockout_oauth_idor_playbook_reset_and_custom_cap_preservation
         )
         ov_after = await api.get("/api/v1/dashboard/overview", headers=headers)
         assert ov_after.json()["workspace"]["daily_cap"] == 8
+        ws_id = ov_after.json()["workspace"]["id"]
+
+        # 6. CRM thread detail, followups_due_count, invalid UUID, and mark completed
+        from datetime import timedelta
+
+        sp: AsyncSessionProvider = app.state.session_provider
+        async with sp.acquire() as db_session:
+            startup_repo = SharedStartupRepository(db_session)
+            ledger_repo = ApplicationLedgerRepository(db_session)
+            s2 = await startup_repo.upsert_startup(
+                domain="vektor.dev",
+                company_name="Vektor Labs",
+                website_url="https://vektor.dev",
+                signal_source="YC W25",
+                funding_summary="$4.2M Seed",
+            )
+            c2 = await startup_repo.upsert_contact(
+                startup_id=s2.id,
+                full_name="Sam CTO",
+                role_title="CTO",
+                contact_email="sam@vektor.dev",
+                email_source="https://vektor.dev/team",
+                verification_status=VerificationStatus.VERIFIED,
+            )
+            l2 = await ledger_repo.create_lead(
+                user_id=uuid.UUID(uid),
+                workspace_id=uuid.UUID(ws_id),
+                startup_id=s2.id,
+                contact_id=c2.id,
+                match_score=0.95,
+                match_reason="Distributed systems overlap",
+                status=LeadStatus.DRAFT_READY,
+            )
+            past_due = datetime.now(UTC) - timedelta(hours=6)
+            t2, _ = await ledger_repo.record_sent_email(
+                user_id=uuid.UUID(uid),
+                workspace_id=uuid.UUID(ws_id),
+                lead_id=l2.id,
+                startup_id=s2.id,
+                contact_email="sam@vektor.dev",
+                gmail_thread_id="g_thr_vektor",
+                gmail_message_id="g_msg_vektor_0",
+                rfc_message_id_header="<v0@gmail.com>",
+                subject="Vektor WAL recovery",
+                plain_body="Hi Sam — saw your WAL notes...",
+                proof_points_used=["proof_go"],
+                has_resume_attachment=True,
+                sent_at=datetime.now(UTC) - timedelta(days=4),
+                next_followup_at=past_due,
+            )
+
+        bad_uuid = await api.get("/api/v1/dashboard/ledger/threads/not-a-uuid", headers=headers)
+        assert bad_uuid.status_code == 400
+
+        led_due = await api.get("/api/v1/dashboard/ledger", headers=headers)
+        assert led_due.status_code == 200
+        due_json = led_due.json()
+        assert due_json["analytics"]["followups_due_count"] == 1
+        assert due_json["rows"][0]["signal_source"] == "YC W25"
+        assert due_json["rows"][0]["contact_role"] == "CTO"
+        assert due_json["rows"][0]["funding_summary"] == "$4.2M Seed"
+
+        detail_resp = await api.get(
+            f"/api/v1/dashboard/ledger/threads/{t2.id}",
+            headers=headers,
+        )
+        assert detail_resp.status_code == 200
+        detail_json = detail_resp.json()
+        assert detail_json["sent_emails"][0]["has_resume_attachment"] is True
+        assert detail_json["sent_emails"][0]["plain_body"] == "Hi Sam — saw your WAL notes..."
+        assert detail_json["contact_role"] == "CTO"
+
+        comp_resp = await api.post(
+            f"/api/v1/dashboard/ledger/threads/{t2.id}/complete",
+            headers=headers,
+        )
+        assert comp_resp.status_code == 200
+        assert comp_resp.json()["thread_status"] == "COMPLETED"
+
+        led_after_complete = await api.get("/api/v1/dashboard/ledger", headers=headers)
+        assert led_after_complete.json()["analytics"]["followups_due_count"] == 0
+        assert led_after_complete.json()["analytics"]["completed_count"] == 1
 
     await fake_redis.aclose()
     await engine.dispose()

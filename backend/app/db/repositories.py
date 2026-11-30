@@ -51,7 +51,13 @@ from app.domain.enums import (
     WorkspaceMode,
 )
 from app.domain.memory import EmailTypeConfig
-from app.domain.saas import DashboardAnalyticsSummary, LedgerRowView, PlaybookAnalyticsRow
+from app.domain.saas import (
+    DashboardAnalyticsSummary,
+    LedgerRowView,
+    PlaybookAnalyticsRow,
+    SentEmailRecordView,
+    ThreadDetailView,
+)
 
 
 class TenantAccessError(PermissionError):
@@ -1669,6 +1675,79 @@ class ApplicationLedgerRepository:
         )
         return thread, startup, history
 
+    async def get_thread_crm_detail(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        thread_id: uuid.UUID,
+    ) -> ThreadDetailView:
+        """Load full CRM thread details and chronological SentEmail records for tenant."""
+        stmt = (
+            select(EmailThread, SharedStartup, Lead, SharedContact)
+            .join(SharedStartup, EmailThread.startup_id == SharedStartup.id)
+            .join(Lead, EmailThread.lead_id == Lead.id)
+            .outerjoin(SharedContact, Lead.contact_id == SharedContact.id)
+            .options(selectinload(EmailThread.sent_emails))
+            .where(
+                EmailThread.id == thread_id,
+                EmailThread.user_id == user_id,
+                EmailThread.workspace_id == workspace_id,
+            )
+        )
+        row = (await self._session.execute(stmt)).first()
+        if row is None:
+            raise TenantAccessError("Email thread not found for authenticated user/workspace.")
+
+        thread: EmailThread = row[0]
+        startup: SharedStartup = row[1]
+        lead: Lead = row[2]
+        contact: SharedContact | None = row[3]
+
+        history = sorted(
+            thread.sent_emails,
+            key=lambda item: (item.sequence_step, item.sent_at),
+        )
+        sent_views = [
+            SentEmailRecordView(
+                id=str(item.id),
+                sequence_step=item.sequence_step,
+                recipient_email=item.recipient_email,
+                email_type_slug=item.email_type_slug,
+                subject=item.subject,
+                plain_body=item.plain_body,
+                proof_points_used=list(item.proof_points_used or []),
+                has_resume_attachment=item.has_resume_attachment,
+                sent_at=item.sent_at,
+            )
+            for item in history
+        ]
+        return ThreadDetailView(
+            thread_id=str(thread.id),
+            lead_id=str(thread.lead_id),
+            startup_id=str(startup.id),
+            company_name=startup.company_name,
+            domain=startup.domain,
+            website_url=startup.website_url,
+            signal_source=startup.signal_source,
+            signal_url=startup.signal_url,
+            funding_summary=startup.funding_summary,
+            contact_name=contact.full_name if contact else None,
+            contact_role=contact.role_title if contact else None,
+            contact_email=thread.contact_email,
+            email_source=contact.email_source if contact else None,
+            status=thread.status,
+            email_type_slug=thread.email_type_slug,
+            subject=thread.subject,
+            followup_step=thread.followup_step,
+            next_followup_at=thread.next_followup_at,
+            ooo_return_date=thread.ooo_return_date,
+            match_score=round(float(lead.match_score), 4),
+            match_reason=lead.match_reason,
+            proof_points_used=list(thread.proof_points_used or []),
+            sent_emails=sent_views,
+        )
+
     async def advance_thread_without_send(
         self,
         *,
@@ -1996,15 +2075,25 @@ class ApplicationLedgerRepository:
         retrying_contact_count = 0
         sent_count = 0
         active_threads = 0
+        followups_due_count = 0
         replied_count = 0
         user_handling_count = 0
         ooo_paused_count = 0
         bounced_count = 0
         completed_count = 0
+        now_utc = datetime.now(UTC)
 
         for t in thread_list:
             if t.status == EmailThreadStatus.ACTIVE.value:
                 active_threads += 1
+                if t.next_followup_at is not None:
+                    due_at = (
+                        t.next_followup_at.replace(tzinfo=UTC)
+                        if t.next_followup_at.tzinfo is None
+                        else t.next_followup_at.astimezone(UTC)
+                    )
+                    if due_at <= now_utc:
+                        followups_due_count += 1
             elif t.status == EmailThreadStatus.REPLIED.value:
                 replied_count += 1
             elif t.status == EmailThreadStatus.USER_HANDLING.value:
@@ -2077,6 +2166,7 @@ class ApplicationLedgerRepository:
                 else []
             )
             first_sent = ordered_sent[0] if ordered_sent else None
+            latest_sent = ordered_sent[-1] if ordered_sent else None
 
             if normalized_status:
                 thread_match = thread is not None and thread.status == normalized_status
@@ -2090,7 +2180,9 @@ class ApplicationLedgerRepository:
                     for part in (
                         startup.company_name,
                         startup.domain,
+                        startup.signal_source or "",
                         contact.full_name if contact else "",
+                        contact.role_title if contact else "",
                         contact.contact_email if contact else "",
                         thread.subject if thread else "",
                     )
@@ -2109,19 +2201,26 @@ class ApplicationLedgerRepository:
                         domain=startup.domain,
                         website_url=startup.website_url,
                         contact_name=contact.full_name if contact else None,
+                        contact_role=contact.role_title if contact else None,
                         contact_email=(
                             thread.contact_email
                             if thread is not None
                             else (contact.contact_email if contact else None)
                         ),
                         email_source=contact.email_source if contact else None,
+                        signal_source=startup.signal_source,
+                        signal_url=startup.signal_url,
+                        funding_summary=startup.funding_summary,
                         lead_status=lead.status,
                         thread_status=thread.status if thread else None,
                         email_type_slug=thread.email_type_slug if thread else None,
                         subject=thread.subject if thread else None,
                         followup_step=thread.followup_step if thread else 0,
                         next_followup_at=thread.next_followup_at if thread else None,
+                        ooo_return_date=thread.ooo_return_date if thread else None,
                         sent_at=first_sent.sent_at if first_sent else None,
+                        latest_sent_at=latest_sent.sent_at if latest_sent else None,
+                        sent_emails_count=len(ordered_sent),
                         updated_at=thread.updated_at if thread else lead.updated_at,
                         match_score=round(float(lead.match_score), 4),
                         match_reason=lead.match_reason,
@@ -2140,6 +2239,7 @@ class ApplicationLedgerRepository:
             retrying_contact_count=retrying_contact_count,
             sent_count=sent_count,
             active_threads=active_threads,
+            followups_due_count=followups_due_count,
             replied_count=replied_count,
             user_handling_count=user_handling_count,
             ooo_paused_count=ooo_paused_count,

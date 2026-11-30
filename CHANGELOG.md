@@ -764,3 +764,19 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 - **Landing & Dashboard Integration:**
   - Wired into `LandingPage.tsx`, `TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `ChannelSelector.tsx`, `BillingPanel.tsx`, and `LedgerAnalytics.tsx` while preserving zero-jargon copy and all existing accessibility labels.
 - **Tests:** Added `frontend/tests/UiPrimitives.test.tsx` covering edge cases (non-finite numbers, empty thinking steps, clipboard rejection fallback, disabled toggles, timer reset, and JSDOM `IntersectionObserver` shim in `vitest.setup.ts`).
+
+---
+
+## [CRM Thread Viewer & Mode-Tailored Backdoor/PumpGTM Experience] (2026-11-30)
+
+### 1. What Was Built
+- **CRM Thread Detail & Sequence Control API (`backend/app/domain/saas.py`, `backend/app/db/repositories.py`, `backend/app/api/dashboard.py`):**
+  - Extended `LedgerRowView` with optional CRM context fields (`contact_role`, `signal_source`, `signal_url`, `funding_summary`, `ooo_return_date`, `latest_sent_at`, `sent_emails_count`) and added `followups_due_count` to `DashboardAnalyticsSummary`.
+  - Added `SentEmailRecordView` and `ThreadDetailView`, implemented `ApplicationLedgerRepository.get_thread_crm_detail()`, and exposed strictly tenant-scoped endpoints `GET /api/v1/dashboard/ledger/threads/{thread_id}` and `POST /api/v1/dashboard/ledger/threads/{thread_id}/complete`.
+- **Frontend CRM & Click-Through Sent-Email Thread Viewer (`frontend/src/components/LedgerAnalytics.tsx`, `frontend/src/lib/api.ts`, `frontend/src/lib/types.ts`):**
+  - Rendered relative sent timing (`"Sent today"`, `"Sent 1 day ago"`, `"Sent X days ago"` + exact date), follow-up countdown/due status (`"Follow-up due now"`, `"Due tomorrow"`, `"Due in Xd"`, `"Replied — stopped"`, `"You replied — paused"`, `"OOO until ..."`), and quick triage pills (`Follow-Up Due Now`, `Needs Approval`, `Replied`).
+  - Added an accessible slide-over Thread & Sent-Email Viewer dialog displaying company/signal context, match rationale, verified contact source link, chronological dispatched email bodies (`Initial Outreach (Day 0)`, `Follow-Up #1..3`, subject, `Resume PDF attached` badge, proof points used, copy-to-clipboard), and `"Mark Sequence Complete"`.
+- **Full Mode-Specific Experience (`LandingPage.tsx`, `TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `BillingPanel.tsx`, `continuous-tabs.tsx`, `globals.css`):**
+  - **`JOB_HUNT` (BackdoorAI editorial experience):** High-contrast paper/stone hero, ATS auto-rejection vs. direct founder inbox thread, voice-first 4-step iMessage loop, Candidate Application CRM showcase, and `Free` / `Weekly Sprint ($7/wk)` / `Job Seeker Pro ($19/mo)` offering focus.
+  - **`PRODUCT_MARKETING` (PumpGTM obsidian GTM command experience):** Obsidian dark command hero (`obsidian-grid-bg`), live buying-signal trigger radar, `"Needs you"` telemetry pill, Playbook A/B attribution, GTM Pipeline CRM showcase, and `Growth / Outbound ($39/mo)` offering focus plus dynamic Service Capabilities comparison matrix in `BillingPanel.tsx`.
+- **Tests:** Extended `tests/integration/test_web_auth_dashboard_sendblue_billing_hardening.py` (CRM thread detail, `followups_due_count`, sequence completion, invalid UUID 400, cross-tenant 404 isolation) and `frontend/tests/TrustDashboard.test.tsx` (CRM relative dates, follow-up due now, click-through thread viewer, Escape close, and dual-mode BackdoorAI/PumpGTM flows).

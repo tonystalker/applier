@@ -103,18 +103,71 @@ class LedgerRowView(BaseModel):
     domain: str
     website_url: str
     contact_name: str | None = None
+    contact_role: str | None = None
     contact_email: str | None = None
     email_source: str | None = None
+    signal_source: str | None = None
+    signal_url: str | None = None
+    funding_summary: str | None = None
     lead_status: str
     thread_status: str | None = None
     email_type_slug: str | None = None
     subject: str | None = None
     followup_step: int = 0
     next_followup_at: datetime | None = None
+    ooo_return_date: datetime | None = None
     sent_at: datetime | None = None
+    latest_sent_at: datetime | None = None
+    sent_emails_count: int = 0
     updated_at: datetime
     match_score: float = 0.0
     match_reason: str = ""
+
+
+class SentEmailRecordView(BaseModel):
+    """Single dispatched email in an outreach thread for full CRM inspection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    sequence_step: int = Field(ge=0)
+    recipient_email: str
+    email_type_slug: str | None = None
+    subject: str
+    plain_body: str
+    proof_points_used: list[str] = Field(default_factory=list)
+    has_resume_attachment: bool = False
+    sent_at: datetime
+
+
+class ThreadDetailView(BaseModel):
+    """Full CRM thread detail including company context and sent email history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: str
+    lead_id: str
+    startup_id: str
+    company_name: str
+    domain: str
+    website_url: str
+    signal_source: str | None = None
+    signal_url: str | None = None
+    funding_summary: str | None = None
+    contact_name: str | None = None
+    contact_role: str | None = None
+    contact_email: str
+    email_source: str | None = None
+    status: str
+    email_type_slug: str | None = None
+    subject: str
+    followup_step: int = 0
+    next_followup_at: datetime | None = None
+    ooo_return_date: datetime | None = None
+    match_score: float = 0.0
+    match_reason: str = ""
+    proof_points_used: list[str] = Field(default_factory=list)
+    sent_emails: list[SentEmailRecordView] = Field(default_factory=list)
 
 
 class PlaybookAnalyticsRow(BaseModel):
@@ -139,6 +192,7 @@ class DashboardAnalyticsSummary(BaseModel):
     retrying_contact_count: int = 0
     sent_count: int = 0
     active_threads: int = 0
+    followups_due_count: int = 0
     replied_count: int = 0
     user_handling_count: int = 0
     ooo_paused_count: int = 0
