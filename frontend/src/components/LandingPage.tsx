@@ -48,6 +48,7 @@ interface LandingPageProps {
   loadError?: string | null;
   onRetrySession?: () => void;
   onClearSession?: () => void;
+  referralCode?: string | null;
 }
 
 type TimelineKey = "immediately" | "five_min" | "week_one";
@@ -571,6 +572,7 @@ export function LandingPage({
   loadError,
   onRetrySession,
   onClearSession,
+  referralCode = null,
 }: LandingPageProps) {
   const [previewMode, setPreviewMode] = useState<WorkspaceMode>("JOB_HUNT");
   const [activeScene, setActiveScene] = useState<TimelineKey>("five_min");
@@ -835,7 +837,11 @@ export function LandingPage({
 
           {/* Hero Single-Input Pill Auth Capture */}
           <div className="mt-9">
-            <AuthGate variant="hero" onAuthenticated={onAuthenticated} />
+            <AuthGate
+              variant="hero"
+              onAuthenticated={onAuthenticated}
+              referralCode={referralCode}
+            />
           </div>
 
           {/* Product Marketing Live Signal Radar Strip */}

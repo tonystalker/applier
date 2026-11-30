@@ -236,6 +236,31 @@ class ProfilePersistenceService:
                             )
                         )
 
+            # 2b. Years of experience & seniority level
+            if patch.years_of_experience is not None:
+                prev_years = updates.get("years_of_experience", current.years_of_experience)
+                if patch.years_of_experience != prev_years:
+                    updates["years_of_experience"] = patch.years_of_experience
+                    echoes.append(
+                        format_overwrite_confirmation(
+                            "years_of_experience",
+                            previous_value=str(prev_years) if prev_years is not None else None,
+                            new_value=str(patch.years_of_experience),
+                        )
+                    )
+
+            if patch.seniority_level is not None:
+                prev_sen = updates.get("seniority_level", current.seniority_level)
+                if patch.seniority_level != prev_sen:
+                    updates["seniority_level"] = patch.seniority_level
+                    echoes.append(
+                        format_overwrite_confirmation(
+                            "seniority_level",
+                            previous_value=prev_sen.value if prev_sen is not None else None,
+                            new_value=patch.seniority_level.value,
+                        )
+                    )
+
             # 3. Workspace mode & boolean settings
             new_mode: WorkspaceMode | None = None
             if patch.workspace_mode is not None and patch.workspace_mode != current.workspace_mode:
@@ -542,6 +567,8 @@ class LangMemProfileSync:
             "full_name",
             "headline",
             "workspace_mode",
+            "years_of_experience",
+            "seniority_level",
             "resume_summary",
             "value_proposition",
             "sign_off",
@@ -558,6 +585,8 @@ class LangMemProfileSync:
                 elif scalar in {
                     "full_name",
                     "headline",
+                    "years_of_experience",
+                    "seniority_level",
                     "resume_summary",
                     "value_proposition",
                     "sign_off",

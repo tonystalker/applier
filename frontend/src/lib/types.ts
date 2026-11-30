@@ -1,6 +1,13 @@
 export type WorkspaceMode = "JOB_HUNT" | "PRODUCT_MARKETING";
 export type PlanTier = "FREE" | "WEEKLY_SPRINT" | "JOB_PRO" | "GROWTH";
-export type ChannelType = "slack" | "telegram" | "sendblue" | "whatsapp" | "web";
+export type ChannelType = "slack" | "telegram" | "sendblue" | "whatsapp" | "rcs" | "web";
+export type SeniorityLevel =
+  | "intern"
+  | "new_grad"
+  | "early_career"
+  | "mid"
+  | "senior"
+  | "staff_plus";
 
 export interface UserSummary {
   id: string;
@@ -44,6 +51,8 @@ export interface UserProfile {
   full_name: string | null;
   headline: string | null;
   workspace_mode: WorkspaceMode;
+  years_of_experience?: number | null;
+  seniority_level?: SeniorityLevel | null;
   target_roles: string[];
   preferred_locations: string[];
   excluded_companies: string[];
@@ -232,6 +241,115 @@ export interface TelegramVerifyChallenge {
   command: string;
   deep_link: string | null;
   expires_in_seconds: number;
+}
+
+export interface WhatsAppVerifyChallenge {
+  code: string;
+  business_number: string;
+  deep_link: string | null;
+  expires_in_seconds: number;
+  instructions: string;
+}
+
+export interface RCSVerifyChallenge {
+  code: string;
+  brand_name: string;
+  agent_id: string;
+  expires_in_seconds: number;
+  instructions: string;
+}
+
+export interface PublicDigestStartup {
+  startup_id: string;
+  company_name: string;
+  domain: string;
+  website_url: string;
+  funding_summary: string | null;
+  funding_stage: string | null;
+  signal_source: string | null;
+  signal_url: string | null;
+  location: string | null;
+  target_roles: string[];
+  remote_ok: boolean | null;
+  founder_blurred_name: string;
+  founder_role: string | null;
+  email_preview: string;
+  unlocked: boolean;
+  contact_name: string | null;
+  contact_email: string | null;
+  email_source: string | null;
+  discovered_at: string;
+}
+
+export interface PublicDigestResponse {
+  date_label: string;
+  total_count: number;
+  items: PublicDigestStartup[];
+}
+
+export interface UnlockedStartupContact {
+  startup_id: string;
+  company_name: string;
+  domain: string;
+  unlocked: boolean;
+  contact_name: string | null;
+  contact_role: string | null;
+  contact_email: string | null;
+  email_source: string | null;
+  lead_id: string | null;
+  lead_status: string | null;
+}
+
+export interface ReferralRedemptionItem {
+  referral_code: string;
+  bonus_days_earned: number;
+  status: string;
+  redeemed_at: string;
+}
+
+export interface ReferralInfoResponse {
+  referral_code: string;
+  referral_url: string;
+  bonus_days_balance: number;
+  referrer_bonus_days: number;
+  referee_bonus_days: number;
+  affiliate_commission_pct: number;
+  referrals_count: number;
+  has_redeemed_referral: boolean;
+  recent_referrals: ReferralRedemptionItem[];
+}
+
+export interface ReferralRedeemResult {
+  status: string;
+  referral_code: string;
+  referee_bonus_days: number;
+  referrer_bonus_days: number;
+  bonus_days_balance: number;
+}
+
+export interface PublicReferralOffer {
+  code: string;
+  valid: boolean;
+  referee_bonus_days: number;
+  referrer_bonus_days: number;
+  headline: string;
+}
+
+export interface ReplyReceiptCard {
+  headline: string;
+  emails_sent: number;
+  replies_received: number;
+  reply_rate_pct: number;
+  window_days: number;
+  workspace_mode: WorkspaceMode;
+  top_playbook_name: string | null;
+  generated_at: string;
+  share_text: string;
+}
+
+export interface ReplyReceiptResponse {
+  receipt: ReplyReceiptCard;
+  card_svg_path: string;
 }
 
 export interface PlanEntitlement {

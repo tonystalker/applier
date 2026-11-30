@@ -20,6 +20,7 @@ class ChannelType(StrEnum):
     TELEGRAM = "telegram"
     SENDBLUE = "sendblue"
     WHATSAPP = "whatsapp"
+    RCS = "rcs"
     WEB = "web"
 
 

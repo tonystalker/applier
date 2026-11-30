@@ -12,10 +12,12 @@ from langchain_openai import OpenAIEmbeddings
 from langgraph.store.postgres.base import PostgresIndexConfig
 from redis.asyncio import Redis
 
+from app.adapters.rcs import SimplyRCSAdapter
 from app.adapters.registry import AdapterRegistry
 from app.adapters.sendblue import SendblueAdapter
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
+from app.adapters.whatsapp import WhatsAppAdapter
 from app.agents.conversational import ConversationalMemoryAgent
 from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
@@ -56,11 +58,13 @@ def _install_signal_handlers(stop_event: asyncio.Event) -> None:
 
 
 def _build_adapter_registry(settings: Settings, http_client: httpx.AsyncClient) -> AdapterRegistry:
-    """Register Slack, Telegram, and Sendblue channel adapters for worker outbound delivery."""
+    """Register Slack, Telegram, Sendblue, WhatsApp, and SimplyRCS adapters for workers."""
     adapters = AdapterRegistry()
     adapters.register(SlackAdapter.from_settings(settings, http_client=http_client))
     adapters.register(TelegramAdapter.from_settings(settings, http_client=http_client))
     adapters.register(SendblueAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(WhatsAppAdapter.from_settings(settings, http_client=http_client))
+    adapters.register(SimplyRCSAdapter.from_settings(settings, http_client=http_client))
     return adapters
 
 
@@ -341,6 +345,7 @@ async def _run_morning_drop_worker() -> None:
             session_provider=session_provider,
             memory_store=memory_store,
             discovery_service=discovery_service,
+            http_client=http_client,
         )
         worker = MorningDropWorker(
             session_provider=session_provider,

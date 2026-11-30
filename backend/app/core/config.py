@@ -111,6 +111,9 @@ class Settings(BaseSettings):
     founder_saturation_cap: int = Field(default=3, ge=1, le=10)
     founder_saturation_window_days: int = Field(default=14, ge=1, le=90)
     contact_retry_days: int = Field(default=7, ge=1, le=30)
+    matching_min_similarity_score: float = Field(default=0.15, ge=0.0, le=1.0)
+    matching_llm_fit_check_enabled: bool = True
+    resume_tailoring_enabled: bool = True
     morning_drop_hour_local: int = Field(default=8, ge=0, le=23)
     morning_drop_window_minutes: int = Field(default=60, ge=5, le=360)
     morning_drop_poll_interval_seconds: float = Field(default=300.0, ge=1.0, le=86400.0)
@@ -165,6 +168,24 @@ class Settings(BaseSettings):
     sendblue_webhook_secret: SecretStr | None = None
     sendblue_from_number: str | None = None
     sendblue_base_url: str = "https://api.sendblue.co"
+    whatsapp_access_token: SecretStr | None = None
+    whatsapp_phone_number_id: str | None = None
+    whatsapp_business_account_id: str | None = None
+    whatsapp_app_secret: SecretStr | None = None
+    whatsapp_verify_token: SecretStr | None = None
+    whatsapp_base_url: str = "https://graph.facebook.com/v21.0"
+    whatsapp_template_name: str = "outreach_morning_drop_v1"
+    whatsapp_business_number: str | None = None
+    simplyrcs_api_key: SecretStr | None = None
+    simplyrcs_webhook_secret: SecretStr | None = None
+    simplyrcs_agent_id: str | None = None
+    simplyrcs_brand_name: str = "Outreach Copilot"
+    simplyrcs_base_url: str = "https://api.simplyrcs.com/v1"
+
+    # --- Growth Loops (Digest, Referrals & Reply Receipts) ---
+    referral_bonus_days_referrer: int = Field(default=14, ge=1, le=90)
+    referral_bonus_days_referee: int = Field(default=14, ge=1, le=90)
+    referral_affiliate_commission_pct: int = Field(default=25, ge=0, le=50)
 
     # --- Billing (Merchant of Record: Dodo Payments & Paddle) ---
     billing_default_provider: Literal["dodo", "paddle"] = "dodo"

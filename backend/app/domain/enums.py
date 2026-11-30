@@ -87,3 +87,14 @@ class ProofCategory(StrEnum):
     CASE_STUDY = "case_study"
     PRODUCT_CAPABILITY = "product_capability"
     PUBLICATION = "publication"
+
+
+class SeniorityLevel(StrEnum):
+    """Normalized candidate and role seniority tiers for eligibility gating."""
+
+    INTERN = "intern"
+    NEW_GRAD = "new_grad"
+    EARLY_CAREER = "early_career"
+    MID = "mid"
+    SENIOR = "senior"
+    STAFF_PLUS = "staff_plus"

@@ -16,6 +16,7 @@ import type {
 } from "@/lib/types";
 import { BillingPanel } from "./BillingPanel";
 import { ChannelSelector } from "./ChannelSelector";
+import { GrowthPanel } from "./GrowthPanel";
 import { LandingPage } from "./LandingPage";
 import { LedgerAnalytics } from "./LedgerAnalytics";
 import { OnboardingView } from "./OnboardingView";
@@ -30,12 +31,14 @@ import { ContinuousTabs } from "./ui/continuous-tabs";
 import { Spotlight } from "./ui/spotlight";
 import { StatusIndicator } from "./ui/status-indicator";
 
-type TabKey = "onboarding" | "playbooks" | "ledger" | "channels" | "billing";
+type TabKey = "onboarding" | "playbooks" | "ledger" | "channels" | "growth" | "billing";
 
 const TOKEN_STORAGE_KEY = "outreach_copilot_token";
+const REFERRAL_STORAGE_KEY = "outreach_copilot_referral";
 
 export function TrustDashboard() {
   const [token, setToken] = useState<string | null>(null);
+  const [referralCode, setReferralCode] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>("onboarding");
 
@@ -97,6 +100,15 @@ export function TrustDashboard() {
     const billingParam = params.get("billing");
     const gmailParam = params.get("gmail");
     const slackParam = params.get("slack");
+    const refParam = params.get("ref");
+    if (refParam && refParam.trim()) {
+      const cleanedRef = refParam.trim().toUpperCase();
+      window.localStorage.setItem(REFERRAL_STORAGE_KEY, cleanedRef);
+      setReferralCode(cleanedRef);
+    } else {
+      const savedRef = window.localStorage.getItem(REFERRAL_STORAGE_KEY);
+      if (savedRef) setReferralCode(savedRef);
+    }
     if (billingParam === "success") {
       setBannerNotice({
         tone: "success",
@@ -138,7 +150,7 @@ export function TrustDashboard() {
         text: "Slack connection expired or could not be completed. Please try again.",
       });
     }
-    if (billingParam || gmailParam || slackParam) {
+    if (billingParam || gmailParam || slackParam || refParam) {
       window.history.replaceState({}, "", window.location.pathname);
     }
   }, []);
@@ -155,6 +167,8 @@ export function TrustDashboard() {
 
   async function handleAuthenticated(auth: VerifyAuthResponse) {
     window.localStorage.setItem(TOKEN_STORAGE_KEY, auth.access_token);
+    window.localStorage.removeItem(REFERRAL_STORAGE_KEY);
+    setReferralCode(null);
     setToken(auth.access_token);
     await loadAll(auth.access_token);
   }
@@ -225,6 +239,7 @@ export function TrustDashboard() {
         loadError={loadError}
         onRetrySession={token ? () => void loadAll(token) : undefined}
         onClearSession={token ? () => void handleLogout() : undefined}
+        referralCode={referralCode}
       />
     );
   }
@@ -234,6 +249,7 @@ export function TrustDashboard() {
     { id: "playbooks", label: "Playbooks" },
     { id: "ledger", label: "Ledger & Analytics" },
     { id: "channels", label: "Daily Copilot Channel" },
+    { id: "growth", label: "Digest & Growth" },
     { id: "billing", label: "Plan & Billing" },
   ];
 
@@ -445,6 +461,13 @@ export function TrustDashboard() {
             token={token}
             preferredChannel={channelsState.preferred_channel}
             channels={channelsState.channels}
+            onRefresh={() => loadAll(token)}
+          />
+        )}
+        {activeTab === "growth" && (
+          <GrowthPanel
+            token={token}
+            workspaceMode={overview.workspace.mode}
             onRefresh={() => loadAll(token)}
           />
         )}

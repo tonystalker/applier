@@ -35,9 +35,19 @@ vi.mock("@/lib/api", () => ({
     selectChannel: vi.fn(),
     issueSendblueVerifyCode: vi.fn(),
     issueTelegramVerifyCode: vi.fn(),
+    issueWhatsAppVerifyCode: vi.fn(),
+    issueRCSVerifyCode: vi.fn(),
     getSlackInstallUrl: vi.fn(),
     getBilling: vi.fn(),
     createCheckout: vi.fn(),
+    getPublicDigest: vi.fn(),
+    unlockDigestStartup: vi.fn(),
+    getReferrals: vi.fn(),
+    getPublicReferralOffer: vi.fn(),
+    redeemReferral: vi.fn(),
+    getReplyReceipt: vi.fn(),
+    getReplyReceiptSvgUrl: vi.fn().mockReturnValue("http://localhost:8000/api/v1/growth/reply-receipt/card.svg"),
+    getTailoredResumePreviewUrl: vi.fn().mockReturnValue("http://localhost:8000/api/v1/dashboard/resume/tailor-preview"),
   },
 }));
 
@@ -76,6 +86,8 @@ const mockOverview = {
     headline: null,
     workspace_mode: "JOB_HUNT" as const,
     target_roles: ["Founding Engineer"],
+    years_of_experience: 2,
+    seniority_level: "early_career" as const,
     preferred_locations: ["SF"],
     excluded_companies: [],
     excluded_industries: [],
@@ -175,6 +187,98 @@ describe("TrustDashboard", () => {
         ],
       },
       warmup: mockOverview.warmup,
+    });
+    vi.mocked(apiClient.getPublicDigest).mockResolvedValue({
+      date_label: "2026-11-30",
+      total_count: 1,
+      items: [
+        {
+          startup_id: "s_dig_1",
+          company_name: "NovaInfra",
+          domain: "novainfra.ai",
+          website_url: "https://novainfra.ai",
+          funding_summary: "$4M Seed",
+          funding_stage: "Seed",
+          signal_source: "YC",
+          signal_url: "https://novainfra.ai",
+          location: "San Francisco",
+          target_roles: ["Backend Engineer"],
+          remote_ok: true,
+          founder_blurred_name: "J*** D**",
+          founder_role: "CEO",
+          email_preview: "j***@novainfra.ai",
+          unlocked: false,
+          contact_name: null,
+          contact_email: null,
+          email_source: null,
+          discovered_at: "2026-11-30T08:00:00Z",
+        },
+      ],
+    });
+    vi.mocked(apiClient.unlockDigestStartup).mockResolvedValue({
+      startup_id: "s_dig_1",
+      company_name: "NovaInfra",
+      domain: "novainfra.ai",
+      unlocked: true,
+      contact_name: "Jane Doe",
+      contact_role: "CEO",
+      contact_email: "jane@novainfra.ai",
+      email_source: "https://novainfra.ai",
+      lead_id: "l_dig_1",
+      lead_status: "DRAFT_READY",
+    });
+    vi.mocked(apiClient.getReferrals).mockResolvedValue({
+      referral_code: "ALICE2026",
+      referral_url: "https://app.example.com/?ref=ALICE2026",
+      bonus_days_balance: 14,
+      referrer_bonus_days: 14,
+      referee_bonus_days: 14,
+      affiliate_commission_pct: 25,
+      referrals_count: 1,
+      has_redeemed_referral: false,
+      recent_referrals: [
+        {
+          referral_code: "ALICE2026",
+          bonus_days_earned: 14,
+          status: "GRANTED",
+          redeemed_at: "2026-11-29T12:00:00Z",
+        },
+      ],
+    });
+    vi.mocked(apiClient.redeemReferral).mockResolvedValue({
+      status: "redeemed",
+      referral_code: "ALICE2026",
+      referee_bonus_days: 14,
+      referrer_bonus_days: 14,
+      bonus_days_balance: 28,
+    });
+    vi.mocked(apiClient.getReplyReceipt).mockResolvedValue({
+      receipt: {
+        headline: "12 emails sent -> 3 founder replies in 4 days",
+        emails_sent: 12,
+        replies_received: 3,
+        reply_rate_pct: 25.0,
+        window_days: 4,
+        workspace_mode: "JOB_HUNT",
+        top_playbook_name: "Founder Technical Pitch",
+        generated_at: "2026-11-30T10:00:00Z",
+        share_text: "12 emails sent -> 3 founder replies in 4 days",
+      },
+      card_svg_path: "/api/v1/growth/reply-receipt/card.svg",
+    });
+    vi.mocked(apiClient.issueWhatsAppVerifyCode).mockResolvedValue({
+      code: "777888",
+      business_number: "+15550001111",
+      deep_link: "https://wa.me/15550001111?text=Verify%20777888",
+      expires_in_seconds: 600,
+      instructions: "Text Verify 777888 on WhatsApp.",
+    });
+    vi.mocked(apiClient.issueRCSVerifyCode).mockResolvedValue({
+      code: "444555",
+      brand_name: "FounderPilot",
+      agent_id: "rcs_agent_1",
+      expires_in_seconds: 600,
+      instructions: "Reply Verify 444555 via Carrier RCS.",
     });
     vi.mocked(apiClient.getChannels).mockResolvedValue({
       preferred_channel: "slack",
@@ -1116,5 +1220,108 @@ describe("TrustDashboard", () => {
     // Close via X button
     fireEvent.click(screen.getByRole("button", { name: /Close sample thread preview/i }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("supports experience guardrails, Phase 3 WhatsApp & RCS setup, Digest & Growth loops, and one-tap Reply Receipt", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_part12");
+    vi.mocked(apiClient.getChannels).mockResolvedValue({
+      preferred_channel: "slack",
+      channels: [
+        {
+          channel: "slack",
+          label: "Slack Copilot",
+          region_note: "US & Europe B2B / Tech",
+          cost_note: "$0 API cost",
+          status: "connected",
+          connected: true,
+          is_preferred: true,
+          detail: "T_1",
+          recommended: true,
+        },
+        {
+          channel: "whatsapp",
+          label: "WhatsApp Business",
+          region_note: "Global Task Alerts & Approvals",
+          cost_note: "Template + interactive quick replies",
+          status: "ready",
+          connected: false,
+          is_preferred: false,
+          detail: null,
+          recommended: true,
+        },
+        {
+          channel: "rcs",
+          label: "Branded Carrier RCS",
+          region_note: "Verified Android & iOS 18+ Carrier Messaging",
+          cost_note: "Rich approval cards & quick replies",
+          status: "ready",
+          connected: false,
+          is_preferred: false,
+          detail: null,
+          recommended: false,
+        },
+      ],
+    });
+    vi.mocked(apiClient.updateProfile).mockResolvedValue({
+      profile: {
+        ...mockOverview.profile,
+        years_of_experience: 1,
+        seniority_level: "new_grad",
+      },
+    });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByLabelText(/Years of Experience/i));
+
+    // 1. Experience & Seniority guardrails in OnboardingView
+    const yearsInput = screen.getByLabelText(/Years of Experience/i) as HTMLInputElement;
+    const senioritySelect = screen.getByLabelText(/Seniority Level/i) as HTMLSelectElement;
+    fireEvent.change(yearsInput, { target: { value: "1" } });
+    fireEvent.change(senioritySelect, { target: { value: "new_grad" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Targeting & Sign-Off/i }));
+    await waitFor(() =>
+      expect(apiClient.updateProfile).toHaveBeenCalledWith(
+        "tok_part12",
+        expect.objectContaining({
+          years_of_experience: 1,
+          seniority_level: "new_grad",
+        }),
+      ),
+    );
+
+    // 2. Phase 3 Channels: WhatsApp Business & Branded Carrier RCS verification codes
+    fireEvent.click(screen.getByRole("button", { name: "Daily Copilot Channel" }));
+    await waitFor(() => screen.getByRole("heading", { name: /WhatsApp Business/i }));
+    expect(screen.getByRole("heading", { name: /Branded Carrier RCS/i })).toBeInTheDocument();
+
+    const generateButtons = screen.getAllByRole("button", { name: /verification code/i });
+    fireEvent.click(generateButtons[0]);
+    await waitFor(() => expect(apiClient.issueWhatsAppVerifyCode).toHaveBeenCalled());
+    expect(screen.getAllByText(/777888/).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(generateButtons[1]);
+    await waitFor(() => expect(apiClient.issueRCSVerifyCode).toHaveBeenCalled());
+    expect(screen.getAllByText(/444555/).length).toBeGreaterThanOrEqual(1);
+
+    // 3. One-tap Share Reply Receipt inside Ledger & Analytics
+    fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
+    await waitFor(() => screen.getByRole("button", { name: /Share Reply Receipt/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Share Reply Receipt/i }));
+    await waitFor(() =>
+      expect(
+        screen.getAllByText(/12 emails sent -> 3 founder replies in 4 days/).length,
+      ).toBeGreaterThanOrEqual(1),
+    );
+
+    // 4. Digest & Growth tab: founder unlock & referral deep link
+    fireEvent.click(screen.getByRole("button", { name: "Digest & Growth" }));
+    await waitFor(() => screen.getByText("NovaInfra"));
+    expect(screen.getByText(/J\*\*\* D\*\*/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /1-Click Unlock/i }));
+    await waitFor(() =>
+      expect(apiClient.unlockDigestStartup).toHaveBeenCalledWith("tok_part12", "s_dig_1", true),
+    );
+    expect(screen.getByText(/jane@novainfra\.ai/)).toBeInTheDocument();
+    expect(screen.getAllByText(/ALICE2026/).length).toBeGreaterThanOrEqual(1);
   });
 });

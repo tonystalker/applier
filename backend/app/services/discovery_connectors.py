@@ -27,6 +27,7 @@ from app.domain.discovery import (
     SynthesizedQuery,
     infer_employee_band,
     normalize_startup_domain,
+    parse_startup_hiring_requirements,
 )
 from app.domain.enums import EmployeeBand
 
@@ -210,6 +211,19 @@ def _build_candidate_from_search_item(
     except InvalidSourceURLError:
         signal_url = website_url
 
+    req_meta = dict(metadata)
+    for key in ("required_seniority", "min_years_experience", "target_roles", "remote_ok"):
+        if key in item and item[key] is not None:
+            req_meta[key] = item[key]
+
+    location_str = str(item.get("location") or "").strip() or None
+    req_sen, min_yrs, target_roles, remote_ok = parse_startup_hiring_requirements(
+        title=title,
+        description=text,
+        location=location_str,
+        raw_metadata=req_meta,
+    )
+
     return DiscoveredStartupCandidate(
         domain=domain,
         company_name=company_name,
@@ -219,8 +233,12 @@ def _build_candidate_from_search_item(
         funding_stage=funding_stage,
         employee_count=emp_count,
         employee_band=band,
-        location=str(item.get("location") or "").strip() or None,
+        location=location_str,
         industry=str(item.get("industry") or "").strip() or None,
+        required_seniority=req_sen,
+        min_years_experience=min_yrs,
+        target_roles=target_roles,
+        remote_ok=remote_ok,
         signal_source=signal_source,
         signal_url=signal_url,
         published_at=_parse_datetime(item.get("publishedDate") or item.get("published_at")),
@@ -395,6 +413,20 @@ class YCDirectoryIngestor:
                 signal_url = website_url
 
             stage = f"YC {batch}".strip() if batch else "YC"
+            loc_str = str(row.get("all_locations") or row.get("location") or "").strip() or None
+            yc_meta = {
+                "yc_batch": batch,
+                "is_hiring": bool(row.get("isHiring", False)),
+            }
+            for key in ("required_seniority", "min_years_experience", "target_roles", "remote_ok"):
+                if key in row and row[key] is not None:
+                    yc_meta[key] = row[key]
+            req_sen, min_yrs, target_roles, remote_ok = parse_startup_hiring_requirements(
+                title=name,
+                description=description,
+                location=loc_str,
+                raw_metadata=yc_meta,
+            )
             candidates.append(
                 DiscoveredStartupCandidate(
                     domain=domain,
@@ -408,9 +440,12 @@ class YCDirectoryIngestor:
                         employee_count=emp_count,
                         funding_stage=stage,
                     ),
-                    location=str(row.get("all_locations") or row.get("location") or "").strip()
-                    or None,
+                    location=loc_str,
                     industry=industry_str,
+                    required_seniority=req_sen,
+                    min_years_experience=min_yrs,
+                    target_roles=target_roles,
+                    remote_ok=remote_ok,
                     signal_source=DiscoverySignalSource.YC_DIRECTORY,
                     signal_url=signal_url,
                     raw_metadata={
@@ -532,6 +567,10 @@ class ProductHuntIngestor:
                         if t_name:
                             topics_list.append(t_name)
 
+            req_sen, min_yrs, target_roles, remote_ok = parse_startup_hiring_requirements(
+                title=name,
+                description=description,
+            )
             candidates.append(
                 DiscoveredStartupCandidate(
                     domain=domain,
@@ -541,6 +580,10 @@ class ProductHuntIngestor:
                     funding_summary="Product Hunt launch",
                     employee_band=EmployeeBand.BAND_1_30,
                     industry=", ".join(topics_list[:3]) if topics_list else None,
+                    required_seniority=req_sen,
+                    min_years_experience=min_yrs,
+                    target_roles=target_roles,
+                    remote_ok=remote_ok,
                     signal_source=DiscoverySignalSource.PRODUCT_HUNT,
                     signal_url=signal_url,
                     published_at=_parse_datetime(post.get("createdAt")),
@@ -721,6 +764,10 @@ class FundingFeedIngestor:
             except InvalidSourceURLError:
                 signal_url = website_url
 
+            req_sen, min_yrs, target_roles, remote_ok = parse_startup_hiring_requirements(
+                title=title,
+                description=desc,
+            )
             candidates.append(
                 DiscoveredStartupCandidate(
                     domain=domain,
@@ -730,6 +777,10 @@ class FundingFeedIngestor:
                     funding_summary=title[:500] or None,
                     funding_stage=funding_stage,
                     employee_band=infer_employee_band(funding_stage=funding_stage),
+                    required_seniority=req_sen,
+                    min_years_experience=min_yrs,
+                    target_roles=target_roles,
+                    remote_ok=remote_ok,
                     signal_source=DiscoverySignalSource.FUNDING_FEED,
                     signal_url=signal_url,
                     published_at=_parse_datetime(pub_raw),
@@ -904,6 +955,18 @@ class SharedDiscoveryService:
                     "employee_band": existing.employee_band or cand.employee_band,
                     "location": existing.location or cand.location,
                     "industry": existing.industry or cand.industry,
+                    "required_seniority": existing.required_seniority or cand.required_seniority,
+                    "min_years_experience": (
+                        existing.min_years_experience
+                        if existing.min_years_experience is not None
+                        else cand.min_years_experience
+                    ),
+                    "target_roles": list(
+                        dict.fromkeys([*existing.target_roles, *cand.target_roles])
+                    ),
+                    "remote_ok": (
+                        existing.remote_ok if existing.remote_ok is not None else cand.remote_ok
+                    ),
                     "signal_url": existing.signal_url or cand.signal_url,
                     "raw_metadata": {**existing.raw_metadata, **cand.raw_metadata},
                 }
@@ -946,6 +1009,10 @@ class SharedDiscoveryService:
                     funding_summary=cand.funding_summary,
                     funding_stage=cand.funding_stage,
                     employee_band=cand.resolved_employee_band(),
+                    required_seniority=cand.required_seniority,
+                    min_years_experience=cand.min_years_experience,
+                    target_roles=cand.target_roles,
+                    remote_ok=cand.remote_ok,
                     signal_source=cand.signal_source.value,
                     signal_url=cand.signal_url,
                     raw_metadata={

@@ -9,13 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.domain.channels import OutboundCard
 from app.domain.crawler import normalize_source_url
-from app.domain.enums import EmailThreadStatus, RuleCategory, WorkspaceMode
+from app.domain.enums import EmailThreadStatus, RuleCategory, SeniorityLevel, WorkspaceMode
 from app.domain.memory import UserProfileSchema
 
 _CLEARABLE_PROFILE_FIELDS = frozenset(
     {
         "full_name",
         "headline",
+        "years_of_experience",
+        "seniority_level",
         "target_roles",
         "preferred_locations",
         "excluded_companies",
@@ -211,6 +213,8 @@ class ProfilePatch(BaseModel):
     full_name: str | None = None
     headline: str | None = None
     workspace_mode: WorkspaceMode | None = None
+    years_of_experience: float | None = Field(default=None, ge=0.0, le=60.0)
+    seniority_level: SeniorityLevel | None = None
     target_roles: list[str] | None = None
     preferred_locations: list[str] | None = None
     excluded_companies: list[str] | None = None

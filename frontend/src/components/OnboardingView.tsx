@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import { formatGmailScope, formatOnboardingField } from "@/lib/labels";
-import type { DashboardOverview, ProofCard, WorkspaceMode } from "@/lib/types";
+import type { DashboardOverview, ProofCard, SeniorityLevel, WorkspaceMode } from "@/lib/types";
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -41,6 +41,12 @@ export function OnboardingView({
   const [linkLabel, setLinkLabel] = useState("github");
   const targetRolesKey = overview.profile.target_roles.join(", ");
   const locationsKey = overview.profile.preferred_locations.join(", ");
+  const yearsExpVal =
+    overview.profile.years_of_experience !== null &&
+    overview.profile.years_of_experience !== undefined
+      ? String(overview.profile.years_of_experience)
+      : "";
+  const seniorityVal = overview.profile.seniority_level ?? "";
   const valuePropVal = overview.profile.value_proposition ?? "";
   const signOffVal = overview.profile.sign_off ?? "";
   const dailyCapStr = String(overview.workspace.daily_cap);
@@ -48,6 +54,8 @@ export function OnboardingView({
 
   const [targetRolesInput, setTargetRolesInput] = useState(targetRolesKey);
   const [locationsInput, setLocationsInput] = useState(locationsKey);
+  const [yearsExpInput, setYearsExpInput] = useState(yearsExpVal);
+  const [seniorityInput, setSeniorityInput] = useState<string>(seniorityVal);
   const [valuePropInput, setValuePropInput] = useState(valuePropVal);
   const [signOffInput, setSignOffInput] = useState(signOffVal);
   const [dailyCapInput, setDailyCapInput] = useState(dailyCapStr);
@@ -58,6 +66,8 @@ export function OnboardingView({
   const lastSyncedRef = useRef({
     targetRolesKey,
     locationsKey,
+    yearsExpVal,
+    seniorityVal,
     valuePropVal,
     signOffVal,
     dailyCapStr,
@@ -69,6 +79,8 @@ export function OnboardingView({
     if (
       prev.targetRolesKey !== targetRolesKey ||
       prev.locationsKey !== locationsKey ||
+      prev.yearsExpVal !== yearsExpVal ||
+      prev.seniorityVal !== seniorityVal ||
       prev.valuePropVal !== valuePropVal ||
       prev.signOffVal !== signOffVal ||
       prev.dailyCapStr !== dailyCapStr ||
@@ -76,6 +88,8 @@ export function OnboardingView({
     ) {
       setTargetRolesInput(targetRolesKey);
       setLocationsInput(locationsKey);
+      setYearsExpInput(yearsExpVal);
+      setSeniorityInput(seniorityVal);
       setValuePropInput(valuePropVal);
       setSignOffInput(signOffVal);
       setDailyCapInput(dailyCapStr);
@@ -83,13 +97,24 @@ export function OnboardingView({
       lastSyncedRef.current = {
         targetRolesKey,
         locationsKey,
+        yearsExpVal,
+        seniorityVal,
         valuePropVal,
         signOffVal,
         dailyCapStr,
         timezoneVal,
       };
     }
-  }, [targetRolesKey, locationsKey, valuePropVal, signOffVal, dailyCapStr, timezoneVal]);
+  }, [
+    targetRolesKey,
+    locationsKey,
+    yearsExpVal,
+    seniorityVal,
+    valuePropVal,
+    signOffVal,
+    dailyCapStr,
+    timezoneVal,
+  ]);
 
   async function handleModeSwitch(mode: WorkspaceMode) {
     setErrorMessage(null);
@@ -135,6 +160,15 @@ export function OnboardingView({
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean);
+      }
+      if (overview.workspace.mode === "JOB_HUNT") {
+        const parsedYears = Number.parseFloat(yearsExpInput);
+        if (!Number.isNaN(parsedYears) && parsedYears >= 0 && parsedYears <= 60) {
+          profilePayload.years_of_experience = parsedYears;
+        }
+        if (seniorityInput) {
+          profilePayload.seniority_level = seniorityInput as SeniorityLevel;
+        }
       }
       if (
         overview.workspace.mode === "PRODUCT_MARKETING" &&
@@ -217,6 +251,35 @@ export function OnboardingView({
       setErrorMessage(err instanceof ApiError ? err.message : "Failed to upload resume PDF.");
     } finally {
       inputEl.value = "";
+      setBusy(false);
+    }
+  }
+
+  async function handlePreviewTailoredPdf() {
+    setErrorMessage(null);
+    setBusy(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(apiClient.getTailoredResumePreviewUrl("Sample Startup"), {
+        headers,
+        credentials: "include",
+      });
+      if (!res.ok) {
+        throw new Error("Could not generate tailored resume preview.");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "tailored_resume_preview.pdf";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Could not generate tailored resume preview."
+      );
+    } finally {
       setBusy(false);
     }
   }
@@ -525,6 +588,52 @@ export function OnboardingView({
               />
             </div>
 
+            {overview.workspace.mode === "JOB_HUNT" && (
+              <>
+                <div>
+                  <label
+                    htmlFor="ob-years-exp"
+                    className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
+                  >
+                    Years of Experience
+                  </label>
+                  <Input
+                    id="ob-years-exp"
+                    type="number"
+                    min={0}
+                    max={60}
+                    step="0.5"
+                    value={yearsExpInput}
+                    onChange={(e) => setYearsExpInput(e.target.value)}
+                    placeholder="2"
+                    className="mt-1.5 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="ob-seniority"
+                    className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
+                  >
+                    Seniority Level
+                  </label>
+                  <Select
+                    id="ob-seniority"
+                    value={seniorityInput}
+                    onChange={(e) => setSeniorityInput(e.target.value)}
+                    className="mt-1.5 w-full"
+                  >
+                    <option value="">Auto / Not set</option>
+                    <option value="intern">Intern</option>
+                    <option value="new_grad">New Grad</option>
+                    <option value="early_career">Early Career (1-2 yrs)</option>
+                    <option value="mid">Mid-Level (3-4 yrs)</option>
+                    <option value="senior">Senior (5-7 yrs)</option>
+                    <option value="staff_plus">Staff+ (8+ yrs)</option>
+                  </Select>
+                </div>
+              </>
+            )}
+
             {overview.workspace.mode === "PRODUCT_MARKETING" && (
               <div className="sm:col-span-2">
                 <label
@@ -701,6 +810,23 @@ export function OnboardingView({
                 {(overview.resume.size_bytes / 1024).toFixed(1)} KB • Uploaded{" "}
                 {new Date(overview.resume.uploaded_at).toLocaleDateString()}
               </div>
+            </div>
+          )}
+          {(overview.resume || proofCards.length > 0) && overview.workspace.mode === "JOB_HUNT" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-3.5 text-xs">
+              <span className="text-[var(--ink-secondary)]">
+                1-page tailored resume automatically reorders highlights per startup.
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={handlePreviewTailoredPdf}
+                className="rounded-xl"
+              >
+                Preview Tailored 1-Page PDF
+              </Button>
             </div>
           )}
         </Card>

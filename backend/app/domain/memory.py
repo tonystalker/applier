@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
-from app.domain.enums import ProofCategory, RuleCategory, WorkspaceMode
+from app.domain.enums import ProofCategory, RuleCategory, SeniorityLevel, WorkspaceMode
 
 
 class UserProfileSchema(BaseModel):
@@ -18,6 +18,8 @@ class UserProfileSchema(BaseModel):
     full_name: str | None = None
     headline: str | None = None
     workspace_mode: WorkspaceMode = WorkspaceMode.JOB_HUNT
+    years_of_experience: float | None = Field(default=None, ge=0.0, le=60.0)
+    seniority_level: SeniorityLevel | None = None
     target_roles: list[str] = Field(default_factory=list)
     preferred_locations: list[str] = Field(default_factory=list)
     excluded_companies: list[str] = Field(default_factory=list)

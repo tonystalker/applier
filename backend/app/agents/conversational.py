@@ -83,9 +83,15 @@ def build_conversational_system_prompt(
         ", ".join(profile.excluded_industries) if profile.excluded_industries else "(none)"
     )
 
+    yrs_str = (
+        str(profile.years_of_experience) if profile.years_of_experience is not None else "(not set)"
+    )
+    sen_str = profile.seniority_level.value if profile.seniority_level else "(not set)"
     canonical_lines = [
         f"- Workspace Mode: {profile.workspace_mode.value}",
         f"- Full Name: {profile.full_name or '(not set)'}",
+        f"- Years of Experience: {yrs_str}",
+        f"- Seniority Level: {sen_str}",
         f"- Target Roles / ICP: {roles_str}",
         f"- Preferred Locations: {locs_str}",
         f"- Excluded Companies: {excl_co_str}",
@@ -131,9 +137,10 @@ def build_conversational_system_prompt(
         "2. Link Ingestion: Call `ingest_user_link` whenever the user shares a URL (GitHub, "
         "portfolio, product site, docs, LinkedIn) so Proof Cards are distilled into Layer 2.\n"
         "3. Rules That Replace: Call `update_profile_tool` whenever the user sets or changes "
-        "target roles/ICP, locations, exclusions, resume/product summary, daily cap, workspace "
-        "mode, sign-off, or writing rules (tone, length, exclusions, cta_style, "
-        "attach_resume_pdf). New values overwrite old slots in-place.\n"
+        "years of experience, seniority level, target roles/ICP, locations, exclusions, "
+        "resume/product summary, daily cap, workspace mode, sign-off, or writing rules "
+        "(tone, length, exclusions, cta_style, attach_resume_pdf). New values overwrite old "
+        "slots in-place.\n"
         "4. Layer 2 Knowledge Inspection/Pruning: Call `search_memory_tool` when the user asks "
         "what projects/proofs you remember or wants to remove/prune an outdated proof card.\n"
         "5. Mandatory 1-Line Confirmation Echo: Whenever `update_profile_tool` or proof pruning "

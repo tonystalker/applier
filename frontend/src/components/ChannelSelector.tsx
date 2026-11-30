@@ -1,14 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Globe, MessageSquare, Send, Smartphone } from "lucide-react";
+import { CheckCircle2, Globe, MessageSquare, Send, ShieldCheck, Smartphone } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import { formatChannelName } from "@/lib/labels";
 import type {
   ChannelOptionStatus,
   ChannelType,
+  RCSVerifyChallenge,
   SendblueVerifyChallenge,
   TelegramVerifyChallenge,
+  WhatsAppVerifyChallenge,
 } from "@/lib/types";
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
@@ -35,6 +37,9 @@ export function ChannelSelector({
     useState<SendblueVerifyChallenge | null>(null);
   const [telegramChallenge, setTelegramChallenge] =
     useState<TelegramVerifyChallenge | null>(null);
+  const [whatsappChallenge, setWhatsappChallenge] =
+    useState<WhatsAppVerifyChallenge | null>(null);
+  const [rcsChallenge, setRcsChallenge] = useState<RCSVerifyChallenge | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,6 +83,36 @@ export function ChannelSelector({
     } catch (err) {
       setErrorMessage(
         err instanceof ApiError ? err.message : "Could not generate Telegram code."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleWhatsAppVerify() {
+    setErrorMessage(null);
+    setBusy(true);
+    try {
+      const challenge = await apiClient.issueWhatsAppVerifyCode(token);
+      setWhatsappChallenge(challenge);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : "Could not generate WhatsApp verification code."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRCSVerify() {
+    setErrorMessage(null);
+    setBusy(true);
+    try {
+      const challenge = await apiClient.issueRCSVerifyCode(token);
+      setRcsChallenge(challenge);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : "Could not generate RCS verification code."
       );
     } finally {
       setBusy(false);
@@ -138,6 +173,8 @@ export function ChannelSelector({
                       <Smartphone className="w-4 h-4 text-[var(--imessage-500)]" />
                     ) : ch.channel === "telegram" ? (
                       <Send className="w-4 h-4 text-[var(--cobalt-600)]" />
+                    ) : ch.channel === "rcs" ? (
+                      <ShieldCheck className="w-4 h-4 text-[var(--cobalt-600)]" />
                     ) : ch.channel === "web" ? (
                       <Globe className="w-4 h-4 text-[var(--cobalt-600)]" />
                     ) : (
@@ -215,6 +252,32 @@ export function ChannelSelector({
                   Link Telegram Bot
                 </Button>
               )}
+              {ch.channel === "whatsapp" && ch.status !== "coming_soon" && (
+                <Button
+                  type="button"
+                  variant="obsidian"
+                  size="sm"
+                  disabled={busy}
+                  aria-label="Get WhatsApp verification code"
+                  onClick={handleWhatsAppVerify}
+                  className="rounded-xl px-3.5 py-2"
+                >
+                  Link WhatsApp Business
+                </Button>
+              )}
+              {ch.channel === "rcs" && (
+                <Button
+                  type="button"
+                  variant="obsidian"
+                  size="sm"
+                  disabled={busy}
+                  aria-label="Get RCS verification code"
+                  onClick={handleRCSVerify}
+                  className="rounded-xl px-3.5 py-2"
+                >
+                  Link Branded RCS
+                </Button>
+              )}
               {ch.connected && !ch.is_preferred && ch.status !== "coming_soon" && (
                 <Button
                   type="button"
@@ -277,6 +340,47 @@ export function ChannelSelector({
                 </a>
               </Button>
             )}
+          </div>
+        </Card>
+      )}
+
+      {whatsappChallenge && (
+        <Card variant="obsidianElevated" className="relative overflow-hidden p-6 space-y-3">
+          <Spotlight size={220} />
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-white">Link WhatsApp Business</div>
+            <Badge variant="success">Scoped Approval Alerts</Badge>
+          </div>
+          <p className="relative z-10 text-sm text-slate-300">{whatsappChallenge.instructions}</p>
+          <div className="relative z-10 flex flex-wrap items-center gap-3 pt-1">
+            <CopyField value={whatsappChallenge.code} label="Copy code" variant="dark" />
+            <span className="text-xs font-mono text-slate-300">
+              Line: {whatsappChallenge.business_number}
+            </span>
+            {whatsappChallenge.deep_link && (
+              <Button asChild size="sm" className="rounded-xl px-4 py-2">
+                <a href={whatsappChallenge.deep_link} target="_blank" rel="noreferrer">
+                  Open in WhatsApp
+                </a>
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {rcsChallenge && (
+        <Card variant="obsidianElevated" className="relative overflow-hidden p-6 space-y-3">
+          <Spotlight size={220} />
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-white">Link Branded Carrier RCS</div>
+            <Badge variant="darkLavender">Verified Brand Cards</Badge>
+          </div>
+          <p className="relative z-10 text-sm text-slate-300">{rcsChallenge.instructions}</p>
+          <div className="relative z-10 flex flex-wrap items-center gap-3 pt-1">
+            <CopyField value={rcsChallenge.code} label="Copy code" variant="dark" />
+            <span className="text-xs font-mono text-slate-300">
+              Brand: {rcsChallenge.brand_name} ({rcsChallenge.agent_id})
+            </span>
           </div>
         </Card>
       )}

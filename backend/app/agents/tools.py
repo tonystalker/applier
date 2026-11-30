@@ -20,7 +20,7 @@ from app.core.logging import get_logger
 from app.db.repositories import ApplicationLedgerRepository, WorkspaceRepository
 from app.domain.agent import ProfilePatch, format_overwrite_confirmation
 from app.domain.crawler import InvalidSourceURLError
-from app.domain.enums import EmailThreadStatus, RuleCategory, WorkspaceMode
+from app.domain.enums import EmailThreadStatus, RuleCategory, SeniorityLevel, WorkspaceMode
 from app.memory.crawlers import CrawlerError
 from app.memory.distiller import ProofDistillationError
 from app.memory.pipeline import LinkIngestionPipeline
@@ -167,6 +167,16 @@ class UpdateProfileInput(BaseModel):
     full_name: str | None = None
     headline: str | None = None
     workspace_mode: WorkspaceMode | None = None
+    years_of_experience: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=60.0,
+        description="Total years of professional experience (e.g., 1.5, 4.0).",
+    )
+    seniority_level: SeniorityLevel | None = Field(
+        default=None,
+        description="Seniority tier: intern, new_grad, early_career, mid, senior, or staff_plus.",
+    )
     target_roles: list[str] | None = None
     preferred_locations: list[str] | None = None
     excluded_companies: list[str] | None = None
@@ -364,6 +374,8 @@ def build_agent_tools(
         full_name: str | None = None,
         headline: str | None = None,
         workspace_mode: WorkspaceMode | None = None,
+        years_of_experience: float | None = None,
+        seniority_level: SeniorityLevel | None = None,
         target_roles: list[str] | None = None,
         preferred_locations: list[str] | None = None,
         excluded_companies: list[str] | None = None,
@@ -389,6 +401,8 @@ def build_agent_tools(
                 full_name=full_name,
                 headline=headline,
                 workspace_mode=workspace_mode,
+                years_of_experience=years_of_experience,
+                seniority_level=seniority_level,
                 target_roles=target_roles,
                 preferred_locations=preferred_locations,
                 excluded_companies=excluded_companies,
@@ -422,7 +436,14 @@ def build_agent_tools(
                 "onboarding": onboarding.model_dump(mode="json"),
                 "profile_summary": {
                     "workspace_mode": updated_profile.workspace_mode.value,
+                    "years_of_experience": updated_profile.years_of_experience,
+                    "seniority_level": (
+                        updated_profile.seniority_level.value
+                        if updated_profile.seniority_level
+                        else None
+                    ),
                     "target_roles": updated_profile.target_roles,
+                    "preferred_locations": updated_profile.preferred_locations,
                     "sign_off": updated_profile.sign_off,
                     "daily_cap": updated_profile.daily_cap,
                     "followup_auto_send": updated_profile.followup_auto_send,

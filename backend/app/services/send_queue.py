@@ -19,6 +19,7 @@ from app.core.logging import get_logger
 from app.db.repositories import (
     ApplicationLedgerRepository,
     OAuthCredentialRepository,
+    SharedStartupRepository,
     WorkspaceRepository,
 )
 from app.domain.drafting import ApprovedSendPayload
@@ -45,6 +46,7 @@ from app.services.gmail_sender import (
     GmailSenderError,
     MissingResumeAssetError,
 )
+from app.services.resume_tailor import TailoredResumeService
 
 logger = get_logger(__name__)
 
@@ -179,6 +181,7 @@ class JitteredSendQueueService:
         memory_store: TenantMemoryStore,
         cipher: TokenCipher,
         rate_limiter: WarmupRateLimiter | None = None,
+        resume_tailor: TailoredResumeService | None = None,
         min_jitter_seconds: int = 240,
         max_jitter_seconds: int = 720,
         followup_step_1_days: int = 3,
@@ -198,6 +201,7 @@ class JitteredSendQueueService:
             redis_client=redis_client,
             clock=self._clock,
         )
+        self._resume_tailor = resume_tailor
         self._min_jitter_seconds = min_jitter_seconds
         self._max_jitter_seconds = max_jitter_seconds
         self._step_1_days = followup_step_1_days
@@ -231,6 +235,7 @@ class JitteredSendQueueService:
             gmail_client=resolved_gmail,
             memory_store=memory_store,
             cipher=cipher,
+            resume_tailor=TailoredResumeService() if settings.resume_tailoring_enabled else None,
             min_jitter_seconds=settings.send_jitter_min_seconds,
             max_jitter_seconds=settings.send_jitter_max_seconds,
             followup_step_1_days=settings.followup_step_1_days,
@@ -650,18 +655,46 @@ class JitteredSendQueueService:
                 user_id=job.user_id,
                 workspace_id=job.workspace_id,
             )
-            if loaded is None:
-                await self._finalize_job_state(
-                    job,
-                    status=SendJobStatus.FAILED,
-                    last_error="MissingResumeAssetError",
+            if self._resume_tailor is not None:
+                proof_cards = await self._memory.list_all_proof_cards(user_id=job.user_id)
+                async with self._sessions.acquire() as session:
+                    startup = await SharedStartupRepository(session).get_startup_by_id(startup_uuid)
+                tailored = self._resume_tailor.build_tailored_attachment(
+                    profile=profile,
+                    proof_cards=proof_cards,
+                    company_name=startup.company_name if startup else job.company_name,
+                    startup_domain=startup.domain if startup else "",
+                    startup_description=startup.description if startup else None,
+                    funding_summary=startup.funding_summary if startup else None,
+                    target_roles=list(startup.target_roles or []) if startup else [],
+                    prioritized_proof_ids=list(job.proof_ids_used),
+                    fallback_pdf_bytes=loaded[1] if loaded is not None else None,
+                    fallback_filename=loaded[0].filename if loaded is not None else None,
                 )
-                raise MissingResumeAssetError(
-                    f"Resume PDF attachment requested for workspace {job.workspace_id} "
-                    "but no resume PDF is stored."
-                )
-            meta, attachment_bytes = loaded
-            attachment_filename = meta.filename
+                if tailored is None:
+                    await self._finalize_job_state(
+                        job,
+                        status=SendJobStatus.FAILED,
+                        last_error="MissingResumeAssetError",
+                    )
+                    raise MissingResumeAssetError(
+                        f"Resume PDF attachment requested for workspace {job.workspace_id} "
+                        "but no resume PDF or proof cards are stored."
+                    )
+                attachment_filename, attachment_bytes = tailored
+            else:
+                if loaded is None:
+                    await self._finalize_job_state(
+                        job,
+                        status=SendJobStatus.FAILED,
+                        last_error="MissingResumeAssetError",
+                    )
+                    raise MissingResumeAssetError(
+                        f"Resume PDF attachment requested for workspace {job.workspace_id} "
+                        "but no resume PDF is stored."
+                    )
+                meta, attachment_bytes = loaded
+                attachment_filename = meta.filename
 
         try:
             result = await self._gmail.send_message(

@@ -43,6 +43,15 @@ class User(TimestampMixin, Base):
     full_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     plan_tier: Mapped[str] = mapped_column(String(32), default=PlanTier.FREE.value, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    referral_code: Mapped[str | None] = mapped_column(
+        String(32), unique=True, nullable=True, index=True
+    )
+    referred_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    bonus_days_balance: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
 
     workspaces: Mapped[list[Workspace]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
@@ -172,6 +181,12 @@ class SharedStartup(TimestampMixin, Base):
     funding_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     funding_stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
     employee_band: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    required_seniority: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    min_years_experience: Mapped[float | None] = mapped_column(Float, nullable=True)
+    target_roles: Mapped[list[str] | None] = mapped_column(
+        StringArrayCompat, default=list, nullable=True
+    )
+    remote_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     signal_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
     signal_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     raw_metadata: Mapped[dict[str, Any]] = mapped_column(JSONBCompat, default=dict, nullable=False)
@@ -424,3 +439,25 @@ class BillingWebhookEventLog(TimestampMixin, Base):
     )
     status: Mapped[str] = mapped_column(String(32), default="claimed", nullable=False)
     processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class ReferralRedemption(TimestampMixin, Base):
+    """Tracks referral deep-link redemptions and bonus free days credited to both parties."""
+
+    __tablename__ = "referral_redemptions"
+    __table_args__ = (
+        UniqueConstraint("referee_user_id", name="uq_referral_redemptions_referee_user_id"),
+        Index("ix_referral_redemptions_referrer", "referrer_user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    referrer_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    referee_user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    referral_code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    referrer_bonus_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    referee_bonus_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="credited", nullable=False)

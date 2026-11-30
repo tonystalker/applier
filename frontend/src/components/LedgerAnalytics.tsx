@@ -6,11 +6,13 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileText,
   Mail,
   Paperclip,
   Search,
+  Share2,
   Sparkles,
   X,
 } from "lucide-react";
@@ -19,6 +21,7 @@ import { formatPlanName, formatPlaybookTitle } from "@/lib/labels";
 import type {
   LedgerResponse,
   LedgerRow,
+  ReplyReceiptResponse,
   ThreadDetailResponse,
   WorkspaceMode,
 } from "@/lib/types";
@@ -234,6 +237,9 @@ export function LedgerAnalytics({
   const [threadError, setThreadError] = useState<string | null>(null);
   const [completingThread, setCompletingThread] = useState(false);
   const [copiedEmailId, setCopiedEmailId] = useState<string | null>(null);
+  const [receiptPreview, setReceiptPreview] = useState<ReplyReceiptResponse | null>(null);
+  const [receiptLoading, setReceiptLoading] = useState(false);
+  const [copiedReceiptPost, setCopiedReceiptPost] = useState(false);
 
   const threadRequestSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
@@ -369,8 +375,88 @@ export function LedgerAnalytics({
     }
   }
 
+  async function handleOpenReplyReceipt() {
+    setReceiptLoading(true);
+    try {
+      const res = await apiClient.getReplyReceipt(token ?? null, 30);
+      setReceiptPreview(res);
+    } catch {
+      setReceiptPreview(null);
+    } finally {
+      setReceiptLoading(false);
+    }
+  }
+
+  async function handleCopyReceiptPost() {
+    if (!receiptPreview) return;
+    try {
+      await navigator.clipboard.writeText(receiptPreview.receipt.share_text);
+      setCopiedReceiptPost(true);
+      window.setTimeout(() => setCopiedReceiptPost(false), 1800);
+    } catch {
+      // ignore clipboard errors in non-secure test env
+    }
+  }
+
   return (
     <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-[var(--ink-secondary)]">
+          Live outreach metrics and anonymized performance receipts
+        </span>
+        <Button
+          type="button"
+          variant="cobaltOutline"
+          size="sm"
+          disabled={receiptLoading}
+          onClick={handleOpenReplyReceipt}
+          className="rounded-xl"
+        >
+          <Share2 className="w-3.5 h-3.5" />
+          {receiptLoading ? "Generating..." : "Share Reply Receipt"}
+        </Button>
+      </div>
+
+      {receiptPreview && (
+        <Card variant="obsidianElevated" className="relative overflow-hidden p-5 text-white space-y-3">
+          <Spotlight size={220} />
+          <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-base font-bold font-display">
+              {receiptPreview.receipt.headline}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" onClick={handleCopyReceiptPost} className="rounded-xl">
+                {copiedReceiptPost ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                {copiedReceiptPost ? "Copied" : "Copy Share Post"}
+              </Button>
+              <Button asChild type="button" variant="outlineDark" size="sm" className="rounded-xl">
+                <a
+                  href={apiClient.getReplyReceiptSvgUrl(30)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Card SVG
+                </a>
+              </Button>
+              <button
+                type="button"
+                aria-label="Close reply receipt"
+                onClick={() => setReceiptPreview(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <p className="relative z-10 text-xs text-slate-300">{receiptPreview.receipt.share_text}</p>
+        </Card>
+      )}
+
       <AnimatedGroup preset="blur-slide" className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <Card className="p-4 h-full">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">

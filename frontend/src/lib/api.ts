@@ -7,11 +7,19 @@ import type {
   LedgerResponse,
   PlanTier,
   ProofCard,
+  PublicDigestResponse,
+  PublicReferralOffer,
+  RCSVerifyChallenge,
+  ReferralInfoResponse,
+  ReferralRedeemResult,
+  ReplyReceiptResponse,
   SendblueVerifyChallenge,
   TelegramVerifyChallenge,
   ThreadDetailResponse,
+  UnlockedStartupContact,
   UserProfile,
   VerifyAuthResponse,
+  WhatsAppVerifyChallenge,
   WorkspaceMode,
 } from "./types";
 
@@ -72,10 +80,14 @@ export const apiClient = {
     );
   },
 
-  verifyMagicCode(email: string, code: string) {
+  verifyMagicCode(email: string, code: string, referralCode?: string | null) {
     return requestJson<VerifyAuthResponse>("/api/v1/auth/verify", {
       method: "POST",
-      body: JSON.stringify({ email, code }),
+      body: JSON.stringify({
+        email,
+        code,
+        referral_code: referralCode || null,
+      }),
     });
   },
 
@@ -267,6 +279,73 @@ export const apiClient = {
         token,
       }
     );
+  },
+
+  issueWhatsAppVerifyCode(token: string | null) {
+    return requestJson<WhatsAppVerifyChallenge>(
+      "/api/v1/dashboard/channels/whatsapp/verify-code",
+      {
+        method: "POST",
+        token,
+      }
+    );
+  },
+
+  issueRCSVerifyCode(token: string | null) {
+    return requestJson<RCSVerifyChallenge>("/api/v1/dashboard/channels/rcs/verify-code", {
+      method: "POST",
+      token,
+    });
+  },
+
+  getPublicDigest(limit = 8) {
+    return requestJson<PublicDigestResponse>(`/api/v1/growth/digest?limit=${limit}`);
+  },
+
+  unlockDigestStartup(token: string | null, startupId: string, createLead = true) {
+    return requestJson<UnlockedStartupContact>(
+      `/api/v1/growth/digest/${encodeURIComponent(startupId)}/unlock?create_lead=${String(createLead)}`,
+      {
+        method: "POST",
+        token,
+      }
+    );
+  },
+
+  getReferrals(token: string | null) {
+    return requestJson<ReferralInfoResponse>("/api/v1/growth/referrals", { token });
+  },
+
+  getPublicReferralOffer(code: string) {
+    return requestJson<PublicReferralOffer>(
+      `/api/v1/growth/referrals/offer/${encodeURIComponent(code)}`
+    );
+  },
+
+  redeemReferral(token: string | null, referralCode: string) {
+    return requestJson<ReferralRedeemResult>("/api/v1/growth/referrals/redeem", {
+      method: "POST",
+      token,
+      body: JSON.stringify({ referral_code: referralCode }),
+    });
+  },
+
+  getReplyReceipt(token: string | null, windowDays = 30) {
+    return requestJson<ReplyReceiptResponse>(
+      `/api/v1/growth/reply-receipt?window_days=${windowDays}`,
+      { token }
+    );
+  },
+
+  getReplyReceiptSvgUrl(windowDays = 30) {
+    return `${API_BASE}/api/v1/growth/reply-receipt/card.svg?window_days=${windowDays}`;
+  },
+
+  getTailoredResumePreviewUrl(companyName?: string) {
+    const params = new URLSearchParams();
+    if (companyName) params.set("company_name", companyName);
+    const qs = params.toString();
+    return `${API_BASE}/api/v1/dashboard/resume/tailor-preview${qs ? `?${qs}` : ""}`;
   },
 
   getSlackInstallUrl(token: string | null) {

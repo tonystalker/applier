@@ -24,6 +24,7 @@ from app.db.models import (
     FounderSaturationLog,
     Lead,
     OAuthCredential,
+    ReferralRedemption,
     SentEmail,
     SharedContact,
     SharedStartup,
@@ -47,9 +48,11 @@ from app.domain.enums import (
     OAuthProvider,
     PlanTier,
     RuleCategory,
+    SeniorityLevel,
     VerificationStatus,
     WorkspaceMode,
 )
+from app.domain.growth import generate_referral_code
 from app.domain.memory import EmailTypeConfig
 from app.domain.saas import (
     DashboardAnalyticsSummary,
@@ -747,6 +750,10 @@ class SharedStartupRepository:
         funding_summary: str | None = None,
         funding_stage: str | None = None,
         employee_band: EmployeeBand | None = None,
+        required_seniority: SeniorityLevel | None = None,
+        min_years_experience: float | None = None,
+        target_roles: list[str] | None = None,
+        remote_ok: bool | None = None,
         signal_source: str | None = None,
         signal_url: str | None = None,
         raw_metadata: dict[str, Any] | None = None,
@@ -769,6 +776,14 @@ class SharedStartupRepository:
                 existing.funding_stage = funding_stage
             if employee_band is not None:
                 existing.employee_band = employee_band.value
+            if required_seniority is not None:
+                existing.required_seniority = required_seniority.value
+            if min_years_experience is not None:
+                existing.min_years_experience = min_years_experience
+            if target_roles is not None and target_roles:
+                existing.target_roles = list(dict.fromkeys(target_roles))
+            if remote_ok is not None:
+                existing.remote_ok = remote_ok
             if signal_source is not None:
                 existing.signal_source = signal_source
             if signal_url is not None:
@@ -789,6 +804,10 @@ class SharedStartupRepository:
             funding_summary=funding_summary,
             funding_stage=funding_stage,
             employee_band=employee_band.value if employee_band else None,
+            required_seniority=required_seniority.value if required_seniority else None,
+            min_years_experience=min_years_experience,
+            target_roles=list(dict.fromkeys(target_roles)) if target_roles else [],
+            remote_ok=remote_ok,
             signal_source=signal_source,
             signal_url=signal_url,
             raw_metadata=raw_metadata or {},
@@ -839,6 +858,17 @@ class SharedStartupRepository:
                 SharedStartup.last_enriched_at.desc(),
                 SharedStartup.created_at.desc(),
             ).limit(bounded)
+        return list((await self._session.scalars(stmt)).all())
+
+    async def list_recent_for_digest(self, *, limit: int = 20) -> list[SharedStartup]:
+        """Return recently enriched startups with verified contacts for the daily public digest."""
+        bounded = max(1, min(limit, 50))
+        stmt = (
+            select(SharedStartup)
+            .options(selectinload(SharedStartup.contacts))
+            .order_by(SharedStartup.last_enriched_at.desc(), SharedStartup.created_at.desc())
+            .limit(bounded)
+        )
         return list((await self._session.scalars(stmt)).all())
 
     async def upsert_contact(
@@ -1863,6 +1893,17 @@ class ApplicationLedgerRepository:
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_recent_for_digest(self, *, limit: int = 20) -> list[SharedStartup]:
+        """Return recently enriched startups with verified contacts for the daily public digest."""
+        bounded = max(1, min(limit, 50))
+        stmt = (
+            select(SharedStartup)
+            .options(selectinload(SharedStartup.contacts))
+            .order_by(SharedStartup.last_enriched_at.desc(), SharedStartup.created_at.desc())
+            .limit(bounded)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     @staticmethod
     def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
         if not vec_a or not vec_b or len(vec_a) != len(vec_b):
@@ -2506,3 +2547,173 @@ class BillingRepository:
             if matched is not None:
                 return matched
         return None
+
+
+class GrowthRepository:
+    """Manages referral deep links, bonus-day balances, and anonymized Reply Receipt metrics."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def ensure_user_referral_code(self, user_id: uuid.UUID) -> User:
+        """Ensure the user has a unique persistent referral_code."""
+        user = await self._session.get(User, user_id)
+        if user is None:
+            raise TenantAccessError("Authenticated user not found.")
+        if user.referral_code:
+            return user
+
+        for _ in range(10):
+            candidate = generate_referral_code(8)
+            exists = await self._session.scalar(
+                select(User.id).where(User.referral_code == candidate)
+            )
+            if exists is None:
+                user.referral_code = candidate
+                await self._session.flush()
+                return user
+        raise RuntimeError("Could not allocate a unique referral code.")
+
+    async def get_user_by_referral_code(self, code: str) -> User | None:
+        """Look up the owning active user for a referral code."""
+        cleaned = code.strip().upper()
+        if not cleaned:
+            return None
+        stmt = select(User).where(User.referral_code == cleaned, User.is_active.is_(True))
+        return await self._session.scalar(stmt)
+
+    async def redeem_referral_code(
+        self,
+        *,
+        referee_user_id: uuid.UUID,
+        referral_code: str,
+        referrer_bonus_days: int,
+        referee_bonus_days: int,
+    ) -> tuple[str, int, int, int]:
+        """Credit referrer and referee bonus days atomically (blocks self/duplicate claims)."""
+        cleaned = referral_code.strip().upper()
+        if not cleaned:
+            raise ValueError("Referral code is required.")
+
+        referee = await self._session.get(User, referee_user_id)
+        if referee is None:
+            raise TenantAccessError("Authenticated user not found.")
+
+        existing = await self._session.scalar(
+            select(ReferralRedemption).where(ReferralRedemption.referee_user_id == referee_user_id)
+        )
+        if existing is not None:
+            return (
+                "already_redeemed",
+                0,
+                0,
+                referee.bonus_days_balance,
+            )
+
+        referrer = await self.get_user_by_referral_code(cleaned)
+        if referrer is None:
+            raise ValueError("Referral code not found.")
+        if referrer.id == referee.id:
+            raise ValueError("You cannot redeem your own referral code.")
+
+        try:
+            async with self._session.begin_nested():
+                redemption = ReferralRedemption(
+                    referrer_user_id=referrer.id,
+                    referee_user_id=referee.id,
+                    referral_code=cleaned,
+                    referrer_bonus_days=referrer_bonus_days,
+                    referee_bonus_days=referee_bonus_days,
+                    status="credited",
+                )
+                self._session.add(redemption)
+                await self._session.flush()
+        except IntegrityError:
+            await self._session.refresh(referee)
+            return ("already_redeemed", 0, 0, referee.bonus_days_balance)
+
+        referee.referred_by_user_id = referrer.id
+        referee.bonus_days_balance = int(referee.bonus_days_balance or 0) + referee_bonus_days
+        referrer.bonus_days_balance = int(referrer.bonus_days_balance or 0) + referrer_bonus_days
+        await self._session.flush()
+        return (
+            "credited",
+            referrer_bonus_days,
+            referee_bonus_days,
+            referee.bonus_days_balance,
+        )
+
+    async def get_referral_summary(
+        self,
+        user_id: uuid.UUID,
+    ) -> tuple[User, list[ReferralRedemption], bool]:
+        """Return user, outbound referral redemptions earned, and whether user used a code."""
+        user = await self.ensure_user_referral_code(user_id)
+        stmt = (
+            select(ReferralRedemption)
+            .where(ReferralRedemption.referrer_user_id == user_id)
+            .order_by(ReferralRedemption.created_at.desc())
+            .limit(25)
+        )
+        redemptions = list((await self._session.scalars(stmt)).all())
+        redeemed_own = (
+            await self._session.scalar(
+                select(ReferralRedemption.id).where(ReferralRedemption.referee_user_id == user_id)
+            )
+            is not None
+        )
+        return user, redemptions, redeemed_own
+
+    async def get_reply_receipt_metrics(
+        self,
+        *,
+        user_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        window_days: int = 30,
+        now: datetime | None = None,
+    ) -> tuple[int, int, int, str | None]:
+        """Compute anonymized sent count, reply count, active window days, and top playbook slug."""
+        anchor = now or datetime.now(UTC)
+        cutoff = anchor - timedelta(days=max(1, window_days))
+
+        sent_stmt = select(SentEmail).where(
+            SentEmail.user_id == user_id,
+            SentEmail.workspace_id == workspace_id,
+            SentEmail.sent_at >= cutoff,
+        )
+        sent_rows = list((await self._session.scalars(sent_stmt)).all())
+        emails_sent = len(sent_rows)
+
+        thread_stmt = select(EmailThread).where(
+            EmailThread.user_id == user_id,
+            EmailThread.workspace_id == workspace_id,
+            EmailThread.created_at >= cutoff,
+        )
+        threads = list((await self._session.scalars(thread_stmt)).all())
+        replies_received = sum(1 for th in threads if th.status == EmailThreadStatus.REPLIED.value)
+
+        # Calculate actual elapsed days from earliest sent email (at least 1 day).
+        actual_days = 1
+        if sent_rows:
+            earliest = min(
+                (r.sent_at.replace(tzinfo=UTC) if r.sent_at.tzinfo is None else r.sent_at)
+                for r in sent_rows
+            )
+            actual_days = max(1, (anchor - earliest).days + 1)
+
+        slug_counts: dict[str, tuple[int, int]] = {}
+        for th in threads:
+            slug = th.email_type_slug or "founder_technical_pitch"
+            sent_c, rep_c = slug_counts.get(slug, (0, 0))
+            slug_counts[slug] = (
+                sent_c + 1,
+                rep_c + (1 if th.status == EmailThreadStatus.REPLIED.value else 0),
+            )
+        top_slug: str | None = None
+        if slug_counts:
+            top_slug = max(
+                slug_counts.items(),
+                key=lambda item: (item[1][1] / max(item[1][0], 1), item[1][0]),
+            )[0]
+
+        return emails_sent, replies_received, actual_days, top_slug

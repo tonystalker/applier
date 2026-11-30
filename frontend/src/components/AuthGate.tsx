@@ -12,9 +12,14 @@ import { Input } from "./ui/input";
 interface AuthGateProps {
   onAuthenticated: (auth: VerifyAuthResponse) => void;
   variant?: "standalone" | "hero";
+  referralCode?: string | null;
 }
 
-export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGateProps) {
+export function AuthGate({
+  onAuthenticated,
+  variant = "standalone",
+  referralCode = null,
+}: AuthGateProps) {
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [code, setCode] = useState("");
@@ -52,7 +57,9 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
     setError(null);
     setBusy(true);
     try {
-      const auth = await apiClient.verifyMagicCode(email.trim(), code.trim());
+      const auth = referralCode
+        ? await apiClient.verifyMagicCode(email.trim(), code.trim(), referralCode)
+        : await apiClient.verifyMagicCode(email.trim(), code.trim());
       onAuthenticated(auth);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Verification failed.");
@@ -70,6 +77,14 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
           : "bg-white py-8 px-6 shadow-[0_24px_60px_-18px_rgba(11,11,12,0.12)] border border-[var(--border-subtle)] rounded-[22px]"
       }
     >
+      {referralCode && (
+        <Alert variant="success" className="mb-3 py-2 text-xs">
+          <span>
+            Referral invite active (<strong className="font-mono">{referralCode}</strong>): bonus
+            free days will be credited when you verify.
+          </span>
+        </Alert>
+      )}
       {step === "email" ? (
         <form onSubmit={handleRequestCode} className="space-y-3">
           {variant === "hero" ? (

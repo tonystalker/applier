@@ -1,4 +1,4 @@
-import type { ChannelType, PlanTier, WorkspaceMode } from "./types";
+import type { ChannelType, PlanTier, SeniorityLevel, WorkspaceMode } from "./types";
 
 const PLAN_LABELS: Record<PlanTier, string> = {
   FREE: "Free",
@@ -11,8 +11,18 @@ const CHANNEL_LABELS: Record<ChannelType, string> = {
   sendblue: "iMessage / RCS",
   slack: "Slack",
   telegram: "Telegram",
-  whatsapp: "WhatsApp",
+  whatsapp: "WhatsApp Business",
+  rcs: "Branded RCS",
   web: "Web Console",
+};
+
+const SENIORITY_LABELS: Record<SeniorityLevel, string> = {
+  intern: "Intern",
+  new_grad: "New Grad",
+  early_career: "Early Career (1-2 yrs)",
+  mid: "Mid-Level (3-4 yrs)",
+  senior: "Senior (5-7 yrs)",
+  staff_plus: "Staff+ (8+ yrs)",
 };
 
 const SCOPE_LABELS: Record<string, string> = {
@@ -63,6 +73,11 @@ const MARKETING_ONBOARDING_FIELD_LABELS: Record<string, string> = {
   locations_or_exclusions: "Target regions or exclusions",
   sign_off: "Email sign-off",
 };
+
+export function formatSeniorityLevel(level: SeniorityLevel | null | undefined): string {
+  if (!level) return "Not specified";
+  return SENIORITY_LABELS[level] ?? level;
+}
 
 export function formatOnboardingField(field: string, mode?: WorkspaceMode): string {
   if (mode === "PRODUCT_MARKETING" && MARKETING_ONBOARDING_FIELD_LABELS[field]) {

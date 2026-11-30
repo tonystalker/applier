@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
+
+import httpx
+from pydantic import BaseModel, ConfigDict
 
 from app.agents.profile_manager import AsyncSessionProvider
 from app.agents.tools import EmbeddingClient, OpenAICompatibleEmbeddingClient
@@ -21,6 +26,7 @@ from app.domain.discovery import (
     MorningDropUserSummary,
     RankedStartupMatch,
     cosine_similarity,
+    evaluate_candidate_eligibility,
     lexical_similarity,
     local_day_start_utc,
     matches_hard_exclusions,
@@ -28,12 +34,41 @@ from app.domain.discovery import (
 )
 from app.domain.enums import EmployeeBand, LeadStatus, RuleCategory, WorkspaceMode
 from app.domain.memory import ProofCardSchema, UserProfileSchema
+from app.memory.distiller import OpenAICompatibleJSONClient, StructuredJSONClient
 from app.memory.store import TenantMemoryStore
 from app.services.contact_waterfall import ContactWaterfallService
 from app.services.discovery_connectors import SharedDiscoveryService
 from app.services.query_generator import SynthesizedQueryGenerator
 
 logger = get_logger(__name__)
+
+_FIT_CHECK_SYSTEM_PROMPT = """You evaluate two-sided fit between a candidate \
+(or B2B product) and a startup.
+Return ONLY valid JSON matching:
+{
+  "eligible": true,
+  "reason": "<concise 1-sentence reason>"
+}
+Reject (`eligible=false`) if there is a clear seniority/experience mismatch \
+(e.g., early-career candidate vs Senior/Staff/5+ yrs role), location mismatch, \
+or obvious role mismatch."""
+
+
+class TwoSidedFitDecision(BaseModel):
+    """Lightweight LLM two-sided eligibility and fit verdict."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    eligible: bool
+    reason: str = ""
+
+
+def _strip_code_fences(raw: str) -> str:
+    cleaned = raw.strip()
+    match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    return cleaned
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -81,9 +116,11 @@ class StartupMatchingService:
         embedding_client: EmbeddingClient | None = None,
         query_generator: SynthesizedQueryGenerator | None = None,
         discovery_service: SharedDiscoveryService | None = None,
+        fit_checker_llm: StructuredJSONClient | None = None,
         saturation_cap: int = 3,
         saturation_window_days: int = 14,
         contact_retry_days: int = 7,
+        min_similarity_score: float = 0.0,
     ) -> None:
         self._session_provider = session_provider
         self._memory = memory_store
@@ -91,9 +128,11 @@ class StartupMatchingService:
         self._embedding_client = embedding_client
         self._query_generator = query_generator
         self._discovery_service = discovery_service
+        self._fit_checker_llm = fit_checker_llm
         self._saturation_cap = saturation_cap
         self._saturation_window_days = saturation_window_days
         self._contact_retry_days = contact_retry_days
+        self._min_similarity_score = max(0.0, min(1.0, float(min_similarity_score)))
 
     @classmethod
     def from_settings(
@@ -104,18 +143,35 @@ class StartupMatchingService:
         memory_store: TenantMemoryStore,
         contact_waterfall: ContactWaterfallService | None = None,
         discovery_service: SharedDiscoveryService | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> StartupMatchingService:
         """Build StartupMatchingService configured from application Settings."""
+        fit_checker_llm: StructuredJSONClient | None = None
+        api_key = settings.openai_api_key.get_secret_value() if settings.openai_api_key else None
+        if settings.matching_llm_fit_check_enabled and api_key and api_key.strip():
+            fit_checker_llm = OpenAICompatibleJSONClient(
+                api_key=api_key,
+                model=settings.router_model,
+                base_url=settings.openai_base_url,
+                http_client=http_client,
+                timeout_seconds=15.0,
+            )
         return cls(
             session_provider=session_provider,
             memory_store=memory_store,
             contact_waterfall=contact_waterfall or ContactWaterfallService.from_settings(settings),
-            embedding_client=OpenAICompatibleEmbeddingClient.from_settings(settings),
-            query_generator=SynthesizedQueryGenerator.from_settings(settings),
+            embedding_client=OpenAICompatibleEmbeddingClient.from_settings(
+                settings, http_client=http_client
+            ),
+            query_generator=SynthesizedQueryGenerator.from_settings(
+                settings, http_client=http_client
+            ),
             discovery_service=discovery_service,
+            fit_checker_llm=fit_checker_llm,
             saturation_cap=settings.founder_saturation_cap,
             saturation_window_days=settings.founder_saturation_window_days,
             contact_retry_days=settings.contact_retry_days,
+            min_similarity_score=settings.matching_min_similarity_score,
         )
 
     async def _embed_proof_cards(
@@ -190,6 +246,83 @@ class StartupMatchingService:
 
         match_reason = " | ".join(reasons) or f"Discovered startup {startup.company_name}"
         return score, match_reason[:500]
+
+    @staticmethod
+    def _is_startup_eligible(
+        *,
+        startup: SharedStartup,
+        profile: UserProfileSchema,
+        mode: WorkspaceMode,
+    ) -> tuple[bool, str | None]:
+        location = (
+            str(startup.raw_metadata.get("location") or "")
+            if isinstance(startup.raw_metadata, dict)
+            else ""
+        )
+        return evaluate_candidate_eligibility(
+            profile=profile,
+            startup_required_seniority=startup.required_seniority,
+            startup_min_years=startup.min_years_experience,
+            startup_target_roles=list(startup.target_roles or []),
+            startup_location=location or None,
+            startup_remote_ok=startup.remote_ok,
+            startup_description=startup.description,
+            workspace_mode=mode,
+        )
+
+    async def _check_two_sided_fit(
+        self,
+        *,
+        startup: SharedStartup,
+        profile: UserProfileSchema,
+        proof_cards: list[ProofCardSchema],
+        mode: WorkspaceMode,
+    ) -> tuple[bool, str | None]:
+        if self._fit_checker_llm is None:
+            return True, None
+
+        location = (
+            str(startup.raw_metadata.get("location") or "")
+            if isinstance(startup.raw_metadata, dict)
+            else ""
+        )
+        sen_label = profile.seniority_level.value if profile.seniority_level else "unspecified"
+        proof_snippet = (
+            proof_cards[0].headline if proof_cards else (profile.resume_summary or "")[:200]
+        )
+        req_sen_label = startup.required_seniority or "unspecified"
+        user_prompt = "\n".join(
+            [
+                f"Workspace Mode: {mode.value}",
+                f"Candidate Years: {profile.years_of_experience}",
+                f"Candidate Seniority: {sen_label}",
+                f"Target Roles: {', '.join(profile.target_roles) or '(unspecified)'}",
+                f"Preferred Locations: {', '.join(profile.preferred_locations) or '(any)'}",
+                f"Top Proof: {proof_snippet}",
+                f"Startup: {startup.company_name} ({startup.domain})",
+                f"Startup Description: {(startup.description or '')[:400]}",
+                f"Startup Location: {location or 'unspecified'} | Remote OK: {startup.remote_ok}",
+                (
+                    f"Startup Required Seniority: {req_sen_label} | "
+                    f"Min Years: {startup.min_years_experience}"
+                ),
+                f"Startup Target Roles: {', '.join(startup.target_roles or []) or '(unspecified)'}",
+            ]
+        )
+        try:
+            raw = await self._fit_checker_llm.complete_json(
+                system_prompt=_FIT_CHECK_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+            )
+            decision = TwoSidedFitDecision.model_validate(json.loads(_strip_code_fences(raw)))
+            return decision.eligible, decision.reason.strip() or None
+        except Exception as exc:
+            logger.warning(
+                "two_sided_fit_check_failed",
+                startup=startup.domain,
+                error_type=type(exc).__name__,
+            )
+            return True, None
 
     async def _resolve_unsaturated_contact(
         self,
@@ -297,6 +430,15 @@ class StartupMatchingService:
                     continue
 
                 if remaining_cap <= 0:
+                    continue
+
+                eligible, _elig_reason = self._is_startup_eligible(
+                    startup=startup,
+                    profile=profile,
+                    mode=mode,
+                )
+                if not eligible:
+                    summary.leads_skipped_eligibility += 1
                     continue
 
                 contact, saw_sat, _ = await self._resolve_unsaturated_contact(
@@ -412,12 +554,25 @@ class StartupMatchingService:
                     summary.leads_skipped_exclusions += 1
                     continue
 
+                eligible, _elig_reason = self._is_startup_eligible(
+                    startup=startup,
+                    profile=profile,
+                    mode=mode,
+                )
+                if not eligible:
+                    summary.leads_skipped_eligibility += 1
+                    continue
+
                 score, reason = self._score_startup(
                     startup=startup,
                     profile=profile,
                     proof_cards=proof_cards,
                     proof_embeddings=proof_embeddings,
                 )
+                if score < self._min_similarity_score:
+                    summary.leads_skipped_low_fit += 1
+                    continue
+
                 scored_candidates.append((score, startup, reason))
 
             scored_candidates.sort(
@@ -432,6 +587,16 @@ class StartupMatchingService:
             for score, startup, match_reason in scored_candidates:
                 if remaining_cap <= 0:
                     break
+
+                llm_ok, _llm_reason = await self._check_two_sided_fit(
+                    startup=startup,
+                    profile=profile,
+                    proof_cards=proof_cards,
+                    mode=mode,
+                )
+                if not llm_ok:
+                    summary.leads_skipped_low_fit += 1
+                    continue
 
                 contact, saw_sat, retry_until = await self._resolve_unsaturated_contact(
                     startup_repo=startup_repo,

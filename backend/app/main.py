@@ -24,13 +24,15 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from app.adapters.rcs import SimplyRCSAdapter
 from app.adapters.registry import AdapterRegistry
 from app.adapters.sendblue import SendblueAdapter
 from app.adapters.slack import SlackAdapter
 from app.adapters.telegram import TelegramAdapter
+from app.adapters.whatsapp import WhatsAppAdapter
 from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
-from app.api import auth_router, dashboard_router, google_oauth_router
+from app.api import auth_router, dashboard_router, google_oauth_router, growth_router
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
 from app.api.webhooks import webhooks_router
@@ -50,20 +52,24 @@ from app.core.logging import (
     get_logger,
 )
 from app.db.repositories import WorkspaceRepository
+from app.domain.discovery import infer_candidate_experience_from_text
 from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.billing import BillingService, SqlRedisBillingStore
 from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
+from app.services.contact_waterfall import ContactWaterfallService
 from app.services.debouncer import ActionHandler, MessageIntakeService, RedisDebounceBuffer
 from app.services.discovery_connectors import SharedDiscoveryService
 from app.services.followup_engine import FollowUpApprovalHandler, FollowUpEngineService
 from app.services.gmail_oauth import GoogleOAuthService, RedisGoogleOAuthStateStore
 from app.services.gmail_sender import GmailAPIClient
+from app.services.growth import GrowthService
 from app.services.hitl_router import OutreachHITLChannelBridge, RedisHITLSessionRegistry
 from app.services.inbox_watcher import GmailInboxWatcherService
-from app.services.pdf_parser import PDFParserService
+from app.services.pdf_parser import PDFExtractionError, PDFParserService
 from app.services.reply_prep import ReplyBriefActionHandler, ReplyPrepService
+from app.services.resume_tailor import TailoredResumeService
 from app.services.send_queue import JitteredSendQueueService
 from app.services.stt import GroqWhisperSTTService
 from app.services.web_auth import WebSessionService
@@ -108,6 +114,8 @@ def wire_messaging_services(
         registry.register(SlackAdapter.from_settings(settings, http_client=http_client))
         registry.register(TelegramAdapter.from_settings(settings, http_client=http_client))
         registry.register(SendblueAdapter.from_settings(settings, http_client=http_client))
+        registry.register(WhatsAppAdapter.from_settings(settings, http_client=http_client))
+        registry.register(SimplyRCSAdapter.from_settings(settings, http_client=http_client))
         app.state.adapter_registry = registry
 
     if getattr(app.state, "identity_store", None) is None:
@@ -214,6 +222,14 @@ def wire_web_and_billing_services(
             settings=settings,
             http_client=http_client,
         )
+    if getattr(app.state, "growth_service", None) is None:
+        app.state.growth_service = GrowthService.from_settings(
+            settings,
+            session_provider=session_provider,
+            contact_waterfall=ContactWaterfallService.from_settings(
+                settings, http_client=http_client
+            ),
+        )
     if raw_store is not None and getattr(app.state, "tenant_memory_store", None) is None:
         memory_store = TenantMemoryStore(raw_store)
         app.state.tenant_memory_store = memory_store
@@ -260,6 +276,7 @@ def wire_gmail_dispatch_services(
         gmail_client=gmail_client,
         memory_store=memory_store,
         cipher=cipher,
+        resume_tailor=TailoredResumeService() if settings.resume_tailoring_enabled else None,
         min_jitter_seconds=settings.send_jitter_min_seconds,
         max_jitter_seconds=settings.send_jitter_max_seconds,
         followup_step_1_days=settings.followup_step_1_days,
@@ -334,6 +351,23 @@ def wire_gmail_dispatch_services(
                 filename=filename,
                 pdf_bytes=pdf_bytes,
             )
+            try:
+                extracted_text = await PDFParserService().extract_text(pdf_bytes)
+            except PDFExtractionError:
+                extracted_text = ""
+            if extracted_text:
+                profile = await memory_store.get_profile(user_id=tenant_id, workspace_id=ws_id)
+                inferred_years, inferred_sen = infer_candidate_experience_from_text(extracted_text)
+                updates: dict[str, Any] = {"resume_summary": extracted_text[:1500].strip()}
+                if profile.years_of_experience is None and inferred_years is not None:
+                    updates["years_of_experience"] = inferred_years
+                if profile.seniority_level is None and inferred_sen is not None:
+                    updates["seniority_level"] = inferred_sen
+                await memory_store.save_profile(
+                    user_id=tenant_id,
+                    workspace_id=ws_id,
+                    profile=profile.model_copy(update=updates),
+                )
 
         intake.set_resume_handler(_save_resume)
 
@@ -640,6 +674,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(dashboard_router)
+    application.include_router(growth_router)
     application.include_router(google_oauth_router)
     application.include_router(webhooks_router)
     return application

@@ -30,6 +30,11 @@ EXPECTED_PART11_TABLES = {
     "billing_webhook_events",
 }
 
+# Tables added in migration 20261130_0003
+EXPECTED_PART12_TABLES = {
+    "referral_redemptions",
+}
+
 
 def test_all_part2_tables_registered_on_metadata() -> None:
     """SQLAlchemy Base.metadata includes every required multi-tenant table."""
@@ -43,6 +48,17 @@ def test_all_part11_tables_registered_on_metadata() -> None:
     assert "email_type_slug" in Base.metadata.tables["sent_emails"].columns
 
 
+def test_all_part12_tables_and_columns_registered_on_metadata() -> None:
+    """SQLAlchemy Base.metadata includes startup hiring requirements and referral columns."""
+    assert EXPECTED_PART12_TABLES.issubset(set(Base.metadata.tables.keys()))
+    startups_cols = Base.metadata.tables["shared_startups"].columns
+    for col in ("required_seniority", "min_years_experience", "target_roles", "remote_ok"):
+        assert col in startups_cols
+    users_cols = Base.metadata.tables["users"].columns
+    for col in ("referral_code", "referred_by_user_id", "bonus_days_balance"):
+        assert col in users_cols
+
+
 def test_alembic_initial_migration_is_discoverable() -> None:
     """Alembic script directory resolves cleanly with a single head revision."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -51,8 +67,8 @@ def test_alembic_initial_migration_is_discoverable() -> None:
 
     scripts = ScriptDirectory.from_config(cfg)
     heads = scripts.get_heads()
-    # Migration 20261129_0002 adds playbook analytics columns and billing tables.
-    assert heads == ["20261129_0002"]
+    # Migration 20261130_0003 adds startup requirement fields and referral tracking.
+    assert heads == ["20261130_0003"]
 
     migration_file = (
         repo_root
@@ -87,3 +103,24 @@ def test_alembic_part11_migration_is_discoverable() -> None:
     assert "billing_subscriptions" in source
     assert "billing_webhook_events" in source
     assert 'down_revision: str | Sequence[str] | None = "20261128_0001"' in source
+
+
+def test_alembic_part12_migration_is_discoverable() -> None:
+    """Migration 20261130_0003 adds startup requirements and referral tables."""
+    repo_root = Path(__file__).resolve().parents[2]
+    migration_file = (
+        repo_root
+        / "backend"
+        / "alembic"
+        / "versions"
+        / "20261130_0003_matching_requirements_and_referrals.py"
+    )
+    assert migration_file.exists(), "Part 12 migration file must exist"
+    source = migration_file.read_text(encoding="utf-8")
+    assert "required_seniority" in source
+    assert "min_years_experience" in source
+    assert "target_roles" in source
+    assert "remote_ok" in source
+    assert "referral_redemptions" in source
+    assert "referral_code" in source
+    assert 'down_revision: str | Sequence[str] | None = "20261129_0002"' in source

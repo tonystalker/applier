@@ -2,6 +2,7 @@
 
 from app.api.auth import router as auth_router
 from app.api.dashboard import router as dashboard_router
+from app.api.growth import router as growth_router
 from app.api.oauth_google import router as google_oauth_router
 
-__all__ = ["auth_router", "dashboard_router", "google_oauth_router"]
+__all__ = ["auth_router", "dashboard_router", "google_oauth_router", "growth_router"]

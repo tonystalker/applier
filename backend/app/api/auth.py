@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import Any
 
@@ -12,7 +13,7 @@ from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings, resolve_request_settings
 from app.core.logging import bind_request_context, get_logger
 from app.core.security import RequestContext
-from app.db.repositories import EmailTypeRepository, WorkspaceRepository
+from app.db.repositories import EmailTypeRepository, GrowthRepository, WorkspaceRepository
 from app.domain.billing import get_plan_entitlement
 from app.domain.enums import PlanTier
 from app.services.web_auth import (
@@ -44,6 +45,7 @@ class VerifyCodeRequest(BaseModel):
 
     email: str = Field(min_length=5, max_length=320)
     code: str = Field(min_length=4, max_length=16)
+    referral_code: str | None = Field(default=None, max_length=32)
 
 
 def _get_app_settings(request: Request) -> Settings:
@@ -131,6 +133,16 @@ async def verify_magic_code(
                 detail="Account is deactivated.",
             )
         await EmailTypeRepository(db_session).ensure_system_playbooks()
+        growth_repo = GrowthRepository(db_session)
+        await growth_repo.ensure_user_referral_code(user.id)
+        if body.referral_code and body.referral_code.strip():
+            with contextlib.suppress(ValueError):
+                await growth_repo.redeem_referral_code(
+                    referee_user_id=user.id,
+                    referral_code=body.referral_code.strip(),
+                    referrer_bonus_days=settings.referral_bonus_days_referrer,
+                    referee_bonus_days=settings.referral_bonus_days_referee,
+                )
         user_id_str = str(user.id)
         ws_id_str = str(workspace.id)
         user_email = user.email or verified_email

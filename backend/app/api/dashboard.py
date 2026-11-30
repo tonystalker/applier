@@ -9,7 +9,17 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.adapters.registry import AdapterRegistry
@@ -22,6 +32,7 @@ from app.db.repositories import (
     ApplicationLedgerRepository,
     EmailTypeRepository,
     OAuthCredentialRepository,
+    SharedStartupRepository,
     TenantAccessError,
     UserRuleRepository,
     WorkspaceRepository,
@@ -30,8 +41,9 @@ from app.domain.agent import assess_onboarding_completeness
 from app.domain.billing import PLAN_ENTITLEMENTS, BillingProvider
 from app.domain.channels import ChannelType
 from app.domain.crawler import InvalidSourceURLError, normalize_source_url
+from app.domain.discovery import infer_candidate_experience_from_text
 from app.domain.email_dispatch import WarmupStatus, compute_warmup_status
-from app.domain.enums import OAuthProvider, PlanTier, RuleCategory, WorkspaceMode
+from app.domain.enums import OAuthProvider, PlanTier, RuleCategory, SeniorityLevel, WorkspaceMode
 from app.domain.memory import EmailTypeConfig, UserProfileSchema
 from app.domain.saas import (
     ChannelOptionStatus,
@@ -44,6 +56,7 @@ from app.services.billing import BillingError, BillingService
 from app.services.channel_identity import ChannelIdentityStore, PreferredChat
 from app.services.gmail_oauth import GoogleOAuthError, GoogleOAuthService, GoogleOAuthStateStore
 from app.services.pdf_parser import PDFExtractionError, PDFParserService
+from app.services.resume_tailor import TailoredResumeService
 from app.services.send_queue import JitteredSendQueueService
 from app.services.web_auth import get_authenticated_context
 
@@ -71,6 +84,8 @@ class ProfileUpdateRequest(BaseModel):
 
     full_name: str | None = None
     headline: str | None = None
+    years_of_experience: float | None = Field(default=None, ge=0.0, le=60.0)
+    seniority_level: SeniorityLevel | None = None
     target_roles: list[str] | None = None
     preferred_locations: list[str] | None = None
     excluded_companies: list[str] | None = None
@@ -596,17 +611,101 @@ async def upload_resume_pdf(
     if extracted_text:
         profile = await memory_store.get_profile(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
         summary = extracted_text[:1500].strip()
+        inferred_years, inferred_sen = infer_candidate_experience_from_text(extracted_text)
+        profile_updates: dict[str, Any] = {"resume_summary": summary}
+        if profile.years_of_experience is None and inferred_years is not None:
+            profile_updates["years_of_experience"] = inferred_years
+        if profile.seniority_level is None and inferred_sen is not None:
+            profile_updates["seniority_level"] = inferred_sen
+        updated_profile = profile.model_copy(update=profile_updates)
         await memory_store.save_profile(
             user_id=ctx.user_id,
             workspace_id=ctx.workspace_id,
-            profile=profile.model_copy(update={"resume_summary": summary}),
+            profile=updated_profile,
         )
+        return {
+            "status": "uploaded",
+            "resume": meta.model_dump(mode="json"),
+            "extracted_chars": len(extracted_text),
+            "inferred_years_of_experience": updated_profile.years_of_experience,
+            "inferred_seniority_level": (
+                updated_profile.seniority_level.value if updated_profile.seniority_level else None
+            ),
+        }
 
     return {
         "status": "uploaded",
         "resume": meta.model_dump(mode="json"),
         "extracted_chars": len(extracted_text),
     }
+
+
+@router.get("/resume/tailor-preview")
+async def preview_tailored_resume(
+    request: Request,
+    startup_id: str | None = Query(default=None),
+    company_name: str | None = Query(default=None, max_length=200),
+    ctx: RequestContext = Depends(get_authenticated_context),
+    session_provider: AsyncSessionProvider = Depends(_get_session_provider),
+) -> Response:
+    """Render a tailored 1-page PDF resume reordered for a target startup or company."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    memory_store = _get_memory_store(request)
+    if memory_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Memory store is not initialized.",
+        )
+
+    startup_obj = None
+    if startup_id:
+        try:
+            startup_uuid = uuid.UUID(startup_id)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid startup_id UUID.",
+            ) from exc
+        async with session_provider.acquire() as db_session:
+            startup_obj = await SharedStartupRepository(db_session).get_startup_by_id(startup_uuid)
+            if startup_obj is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Startup not found.",
+                )
+
+    profile = await memory_store.get_profile(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
+    proof_cards = await memory_store.list_all_proof_cards(user_id=ctx.user_id)
+    loaded = await memory_store.get_resume_pdf(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
+
+    target_company = (
+        startup_obj.company_name
+        if startup_obj is not None
+        else ((company_name or "").strip() or "Target Startup")
+    )
+    tailor = TailoredResumeService()
+    built = tailor.build_tailored_attachment(
+        profile=profile,
+        proof_cards=proof_cards,
+        company_name=target_company,
+        startup_domain=startup_obj.domain if startup_obj else "",
+        startup_description=startup_obj.description if startup_obj else None,
+        funding_summary=startup_obj.funding_summary if startup_obj else None,
+        target_roles=list(startup_obj.target_roles or []) if startup_obj else [],
+        fallback_pdf_bytes=loaded[1] if loaded else None,
+        fallback_filename=loaded[0].filename if loaded else None,
+    )
+    if built is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Add Proof Cards or upload a resume PDF first.",
+        )
+    filename, pdf_bytes = built
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/playbooks")
@@ -927,12 +1026,23 @@ async def get_copilot_channels(
         ChannelOptionStatus(
             channel=ChannelType.WHATSAPP,
             label="WhatsApp Business",
-            region_note="UK & Western Europe (Coming soon)",
-            cost_note="Structured approval notifications",
-            status="coming_soon",
-            connected=False,
-            is_preferred=False,
-            detail=None,
+            region_note="UK & Western Europe (Scoped Workflow)",
+            cost_note="Structured approval alerts, voice notes & 24h templates",
+            status="connected" if ChannelType.WHATSAPP in connected else "ready",
+            connected=ChannelType.WHATSAPP in connected,
+            is_preferred=pref_channel == ChannelType.WHATSAPP,
+            detail=connected.get(ChannelType.WHATSAPP) or settings.whatsapp_business_number,
+            recommended=False,
+        ),
+        ChannelOptionStatus(
+            channel=ChannelType.RCS,
+            label="Branded Carrier RCS",
+            region_note="US & EU Verified Carrier RCS",
+            cost_note="Verified brand cards & native quick-reply buttons",
+            status="connected" if ChannelType.RCS in connected else "ready",
+            connected=ChannelType.RCS in connected,
+            is_preferred=pref_channel == ChannelType.RCS,
+            detail=connected.get(ChannelType.RCS) or settings.simplyrcs_brand_name,
             recommended=False,
         ),
     ]
@@ -950,11 +1060,6 @@ async def select_copilot_channel(
 ) -> dict[str, Any]:
     """Select preferred daily copilot channel for outbound morning drops & reply alerts."""
     assert ctx.user_id is not None and ctx.workspace_id is not None
-    if body.channel == ChannelType.WHATSAPP:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="WhatsApp Business is coming soon.",
-        )
 
     identity_store = _get_identity_store(request)
     if identity_store is None:
@@ -970,6 +1075,8 @@ async def select_copilot_channel(
                 ChannelType.SENDBLUE: "iMessage / RCS",
                 ChannelType.SLACK: "Slack",
                 ChannelType.TELEGRAM: "Telegram",
+                ChannelType.WHATSAPP: "WhatsApp Business",
+                ChannelType.RCS: "Branded Carrier RCS",
             }
             label = channel_names.get(body.channel, body.channel.value)
             raise HTTPException(
@@ -1061,6 +1168,78 @@ async def issue_telegram_verify_code(
         "command": f"/start {code}",
         "deep_link": deep_link,
         "expires_in_seconds": 900,
+    }
+
+
+@router.post("/channels/whatsapp/verify-code")
+async def issue_whatsapp_verify_code(
+    request: Request,
+    ctx: RequestContext = Depends(get_authenticated_context),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, Any]:
+    """Generate a 6-char inbound verification code for linking WhatsApp Business."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    identity_store = _get_identity_store(request)
+    if identity_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Channel identity store is not initialized.",
+        )
+    code = generate_verification_code(6)
+    await identity_store.create_verify_code(
+        ChannelType.WHATSAPP,
+        tenant_id=ctx.user_id,
+        workspace_id=ctx.workspace_id,
+        code=code,
+        ttl_seconds=900,
+    )
+    wa_num = (settings.whatsapp_business_number or "").strip()
+    digits = re.sub(r"\D+", "", wa_num)
+    deep_link = f"https://wa.me/{digits}?text={quote(code)}" if digits else None
+    return {
+        "code": code,
+        "business_number": wa_num or "Your WhatsApp Business line",
+        "deep_link": deep_link,
+        "expires_in_seconds": 900,
+        "instructions": (
+            f"Send {code} to {wa_num or 'your WhatsApp Business line'} to link structured "
+            "approval cards and voice/PDF intake."
+        ),
+    }
+
+
+@router.post("/channels/rcs/verify-code")
+async def issue_rcs_verify_code(
+    request: Request,
+    ctx: RequestContext = Depends(get_authenticated_context),
+    settings: Settings = Depends(_get_app_settings),
+) -> dict[str, Any]:
+    """Generate a 6-char inbound verification code for linking Branded Carrier RCS."""
+    assert ctx.user_id is not None and ctx.workspace_id is not None
+    identity_store = _get_identity_store(request)
+    if identity_store is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Channel identity store is not initialized.",
+        )
+    code = generate_verification_code(6)
+    await identity_store.create_verify_code(
+        ChannelType.RCS,
+        tenant_id=ctx.user_id,
+        workspace_id=ctx.workspace_id,
+        code=code,
+        ttl_seconds=900,
+    )
+    agent_id = (settings.simplyrcs_agent_id or "").strip() or settings.simplyrcs_brand_name
+    return {
+        "code": code,
+        "brand_name": settings.simplyrcs_brand_name,
+        "agent_id": agent_id,
+        "expires_in_seconds": 900,
+        "instructions": (
+            f"Reply with {code} in {settings.simplyrcs_brand_name} RCS chat to verify your "
+            "carrier RCS number."
+        ),
     }
 
 

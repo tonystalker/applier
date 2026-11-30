@@ -18,6 +18,7 @@ from app.domain.enums import (
     EmployeeBand,
     LeadStatus,
     RuleCategory,
+    SeniorityLevel,
     VerificationStatus,
     WorkspaceMode,
 )
@@ -252,6 +253,10 @@ class DiscoveredStartupCandidate(BaseModel):
     employee_band: EmployeeBand | None = None
     location: str | None = Field(default=None, max_length=200)
     industry: str | None = Field(default=None, max_length=200)
+    required_seniority: SeniorityLevel | None = None
+    min_years_experience: float | None = Field(default=None, ge=0.0, le=50.0)
+    target_roles: list[str] = Field(default_factory=list)
+    remote_ok: bool | None = None
     signal_source: DiscoverySignalSource = DiscoverySignalSource.EXA_SEARCH
     signal_url: str | None = Field(default=None, max_length=500)
     published_at: datetime | None = None
@@ -286,6 +291,8 @@ class DiscoveredStartupCandidate(BaseModel):
             self.funding_stage or "",
             self.industry or "",
             self.location or "",
+            " ".join(self.target_roles),
+            self.required_seniority.value if self.required_seniority else "",
         ]
         return " | ".join(part.strip() for part in parts if part and part.strip())
 
@@ -467,6 +474,8 @@ class MorningDropUserSummary(BaseModel):
     leads_retrying_contact: int = 0
     leads_skipped_saturation: int = 0
     leads_skipped_exclusions: int = 0
+    leads_skipped_eligibility: int = 0
+    leads_skipped_low_fit: int = 0
     leads_promoted_from_retry: int = 0
     leads_expired_retry: int = 0
     matches: list[RankedStartupMatch] = Field(default_factory=list)
@@ -533,3 +542,366 @@ def local_day_start_utc(timezone_name: str, now_utc: datetime) -> datetime:
     local_dt = aware_utc.astimezone(tz)
     local_midnight = local_dt.replace(hour=0, minute=0, second=0, microsecond=0)
     return local_midnight.astimezone(UTC)
+
+
+SENIORITY_RANK: dict[SeniorityLevel, int] = {
+    SeniorityLevel.INTERN: 0,
+    SeniorityLevel.NEW_GRAD: 1,
+    SeniorityLevel.EARLY_CAREER: 2,
+    SeniorityLevel.MID: 3,
+    SeniorityLevel.SENIOR: 4,
+    SeniorityLevel.STAFF_PLUS: 5,
+}
+
+_YEARS_EXP_RE = re.compile(
+    r"(?<!\d)(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?"
+    r"(?:relevant\s+|industry\s+|professional\s+|software\s+|engineering\s+|"
+    r"product\s+|hands-on\s+|full-time\s+)?(?:experience|exp\b)",
+    re.IGNORECASE,
+)
+_REQ_YEARS_RE = re.compile(
+    r"(?:minimum|min|at least|requires?|requiring|seeking|looking for|with)\s+"
+    r"(\d{1,2}(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)(?:\s+(?:of\s+)?(?:experience|exp))?",
+    re.IGNORECASE,
+)
+_ROLE_SPAN_RE = re.compile(
+    r"\b(founding\s+engineer|software\s+engineer|backend\s+engineer|frontend\s+engineer|"
+    r"full[- ]?stack\s+engineer|ml\s+engineer|machine\s+learning\s+engineer|"
+    r"ai\s+engineer|systems\s+engineer|platform\s+engineer|data\s+engineer|"
+    r"devops\s+engineer|infrastructure\s+engineer|product\s+engineer|"
+    r"product\s+manager|product\s+designer|growth\s+lead|sales\s+engineer)\b",
+    re.IGNORECASE,
+)
+_LOCATION_ALIASES: dict[str, tuple[str, ...]] = {
+    "sf": ("san francisco", "bay area", "sf", "silicon valley"),
+    "san francisco": ("san francisco", "sf", "bay area"),
+    "nyc": ("new york", "nyc", "manhattan", "brooklyn"),
+    "new york": ("new york", "nyc"),
+    "la": ("los angeles", "la"),
+    "los angeles": ("los angeles", "la"),
+    "uk": ("uk", "united kingdom", "london", "england"),
+    "london": ("london", "uk", "united kingdom"),
+    "eu": ("eu", "europe", "berlin", "paris", "amsterdam", "london", "dublin"),
+    "europe": ("europe", "eu", "berlin", "paris", "amsterdam", "dublin"),
+    "us": ("us", "usa", "united states", "san francisco", "new york", "austin", "seattle"),
+    "usa": ("usa", "us", "united states"),
+    "remote": ("remote", "distributed", "anywhere", "work from anywhere"),
+}
+
+
+def seniority_from_years(years: float) -> SeniorityLevel:
+    """Map numeric years of experience onto canonical SeniorityLevel."""
+    if years <= 0.0:
+        return SeniorityLevel.NEW_GRAD
+    if years < 1.0:
+        return SeniorityLevel.NEW_GRAD
+    if years < 3.0:
+        return SeniorityLevel.EARLY_CAREER
+    if years < 5.0:
+        return SeniorityLevel.MID
+    if years < 8.0:
+        return SeniorityLevel.SENIOR
+    return SeniorityLevel.STAFF_PLUS
+
+
+def infer_candidate_experience_from_text(
+    text: str | None,
+) -> tuple[float | None, SeniorityLevel | None]:
+    """Deterministically infer years_of_experience and seniority_level from resume/bio text."""
+    if not text or not text.strip():
+        return None, None
+    cleaned = text.strip()
+    lowered = cleaned.lower()
+
+    years_matches = [float(m.group(1)) for m in _YEARS_EXP_RE.finditer(cleaned)]
+    years_matches.extend(float(m.group(1)) for m in _REQ_YEARS_RE.finditer(cleaned))
+    bounded_years = [y for y in years_matches if 0.0 <= y <= 45.0]
+    inferred_years = max(bounded_years) if bounded_years else None
+
+    if inferred_years is None:
+        # Approximate experience from explicit work-history year spans when present.
+        year_ranges = re.findall(
+            r"\b(20[0-2]\d|199\d)\s*(?:-|to)\s*(20[0-2]\d|present|current|now)\b",
+            lowered,
+        )
+        if year_ranges:
+            current_year = datetime.now(UTC).year
+            starts: list[int] = []
+            ends: list[int] = []
+            for start_str, end_str in year_ranges:
+                s_yr = int(start_str)
+                e_yr = current_year if end_str in {"present", "current", "now"} else int(end_str)
+                if 1990 <= s_yr <= e_yr <= current_year + 1:
+                    starts.append(s_yr)
+                    ends.append(e_yr)
+            if starts and ends:
+                span = float(max(ends) - min(starts))
+                if 0.0 <= span <= 45.0:
+                    inferred_years = span
+
+    inferred_seniority: SeniorityLevel | None = None
+    if any(
+        tok in lowered
+        for tok in (
+            "staff engineer",
+            "principal engineer",
+            "distinguished engineer",
+            "vp engineering",
+        )
+    ):
+        inferred_seniority = SeniorityLevel.STAFF_PLUS
+    elif any(
+        tok in lowered
+        for tok in (
+            "senior software",
+            "senior engineer",
+            "senior backend",
+            "senior frontend",
+            "sr. ",
+        )
+    ):
+        inferred_seniority = SeniorityLevel.SENIOR
+    elif "new grad" in lowered or "recent graduate" in lowered or "entry level" in lowered:
+        inferred_seniority = SeniorityLevel.NEW_GRAD
+    elif "intern" in lowered and (inferred_years is None or inferred_years < 1.0):
+        inferred_seniority = SeniorityLevel.INTERN
+    elif "early career" in lowered or "junior" in lowered:
+        inferred_seniority = SeniorityLevel.EARLY_CAREER
+    elif inferred_years is not None:
+        inferred_seniority = seniority_from_years(inferred_years)
+
+    return inferred_years, inferred_seniority
+
+
+def parse_startup_hiring_requirements(
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    location: str | None = None,
+    raw_metadata: dict[str, Any] | None = None,
+) -> tuple[SeniorityLevel | None, float | None, list[str], bool | None]:
+    """Extract required_seniority, min_years_experience, target_roles, and remote_ok."""
+    meta = raw_metadata if isinstance(raw_metadata, dict) else {}
+    composite = " ".join(
+        p.strip() for p in (title or "", description or "", location or "") if p and p.strip()
+    )
+    lowered = composite.lower()
+
+    # 1. min_years_experience
+    min_years: float | None = None
+    raw_min = meta.get("min_years_experience")
+    if isinstance(raw_min, int | float) and 0 <= float(raw_min) <= 40:
+        min_years = float(raw_min)
+    else:
+        parsed_years: list[float] = []
+        for pattern in (_REQ_YEARS_RE, _YEARS_EXP_RE):
+            for match in pattern.finditer(composite):
+                val = float(match.group(1))
+                if 0.0 <= val <= 40.0:
+                    parsed_years.append(val)
+        if parsed_years:
+            min_years = min(parsed_years)
+
+    # 2. required_seniority
+    req_seniority: SeniorityLevel | None = None
+    raw_sen = meta.get("required_seniority")
+    if isinstance(raw_sen, str) and raw_sen.strip():
+        try:
+            req_seniority = SeniorityLevel(raw_sen.strip().lower())
+        except ValueError:
+            req_seniority = None
+
+    if req_seniority is None:
+        if any(
+            tok in lowered
+            for tok in (
+                "staff engineer",
+                "staff+",
+                "principal engineer",
+                "principal ",
+                "distinguished engineer",
+                "vp of engineering",
+                "head of engineering",
+            )
+        ):
+            req_seniority = SeniorityLevel.STAFF_PLUS
+        elif re.search(
+            r"\b(?:senior|sr\.?|lead)\s+(?:software|backend|frontend|full[- ]?stack|"
+            r"ml|ai|systems|platform|data|infrastructure|product|engineer|developer)\b",
+            lowered,
+        ) or re.search(r"\b(?:hiring|seeking|looking for)\s+(?:a\s+)?senior\b", lowered):
+            req_seniority = SeniorityLevel.SENIOR
+        elif "mid-level" in lowered or "mid level" in lowered:
+            req_seniority = SeniorityLevel.MID
+        elif "new grad" in lowered or "entry-level" in lowered or "entry level" in lowered:
+            req_seniority = SeniorityLevel.NEW_GRAD
+        elif "early career" in lowered or "junior" in lowered:
+            req_seniority = SeniorityLevel.EARLY_CAREER
+        elif re.search(r"\bintern(?:ship)?\b", lowered):
+            req_seniority = SeniorityLevel.INTERN
+        elif min_years is not None:
+            req_seniority = seniority_from_years(min_years)
+
+    # 3. target_roles
+    roles: list[str] = []
+    raw_roles = meta.get("target_roles")
+    if isinstance(raw_roles, list):
+        for r in raw_roles:
+            cleaned = str(r).strip()
+            if cleaned and cleaned not in roles:
+                roles.append(cleaned[:100])
+    for match in _ROLE_SPAN_RE.finditer(composite):
+        role_text = match.group(1).strip().title()
+        if role_text not in roles:
+            roles.append(role_text)
+    roles = roles[:8]
+
+    # 4. remote_ok
+    remote_ok: bool | None = None
+    if isinstance(meta.get("remote_ok"), bool):
+        remote_ok = bool(meta["remote_ok"])
+    else:
+        loc_low = (location or "").lower()
+        if (
+            any(
+                tok in lowered
+                for tok in (
+                    "remote",
+                    "work from anywhere",
+                    "distributed team",
+                    "fully distributed",
+                )
+            )
+            or "remote" in loc_low
+        ):
+            remote_ok = True
+        elif any(
+            tok in lowered
+            for tok in ("onsite only", "on-site only", "in-person only", "in office only")
+        ):
+            remote_ok = False
+
+    return req_seniority, min_years, roles, remote_ok
+
+
+def matches_preferred_locations(
+    *,
+    preferred_locations: Sequence[str],
+    startup_location: str | None,
+    startup_remote_ok: bool | None = None,
+    startup_description: str | None = None,
+) -> tuple[bool, str | None]:
+    """Enforce preferred_locations when set by the user."""
+    cleaned_prefs = [loc.strip().lower() for loc in preferred_locations if loc and loc.strip()]
+    if not cleaned_prefs:
+        return True, None
+
+    wants_remote = any(
+        pref in {"remote", "anywhere", "distributed", "global"} or "remote" in pref
+        for pref in cleaned_prefs
+    )
+    desc_low = (startup_description or "").lower()
+    loc_low = (startup_location or "").strip().lower()
+    effective_remote = (
+        startup_remote_ok is True
+        or "remote" in loc_low
+        or any(tok in desc_low for tok in ("remote-first", "fully remote", "remote ok", "remote"))
+    )
+
+    if wants_remote and effective_remote:
+        return True, None
+
+    if not loc_low:
+        if startup_remote_ok is False and not [p for p in cleaned_prefs if "remote" not in p]:
+            return False, "location_mismatch:onsite_only"
+        return True, None
+
+    expanded_targets: set[str] = set()
+    for pref in cleaned_prefs:
+        expanded_targets.add(pref)
+        for alias in _LOCATION_ALIASES.get(pref, ()):
+            expanded_targets.add(alias)
+
+    for target in expanded_targets:
+        if target in {"remote", "anywhere", "distributed", "global"}:
+            continue
+        if len(target) <= 3:
+            if re.search(rf"\b{re.escape(target)}\b", loc_low):
+                return True, None
+        elif target in loc_low:
+            return True, None
+
+    return False, f"location_mismatch:{startup_location or 'unspecified'}"
+
+
+def evaluate_candidate_eligibility(
+    *,
+    profile: UserProfileSchema,
+    startup_required_seniority: SeniorityLevel | str | None = None,
+    startup_min_years: float | None = None,
+    startup_target_roles: Sequence[str] = (),
+    startup_location: str | None = None,
+    startup_remote_ok: bool | None = None,
+    startup_description: str | None = None,
+    workspace_mode: WorkspaceMode = WorkspaceMode.JOB_HUNT,
+) -> tuple[bool, str | None]:
+    """Deterministic Candidate Eligibility, Seniority & Location Gate before DRAFT_READY."""
+    del startup_target_roles  # reserved for future exact-role gating extensions
+    loc_ok, loc_reason = matches_preferred_locations(
+        preferred_locations=profile.preferred_locations,
+        startup_location=startup_location,
+        startup_remote_ok=startup_remote_ok,
+        startup_description=startup_description,
+    )
+    if not loc_ok:
+        return False, loc_reason
+
+    if workspace_mode != WorkspaceMode.JOB_HUNT:
+        return True, None
+
+    # Resolve startup requirements (falling back to description parsing for older cached rows).
+    req_sen: SeniorityLevel | None = None
+    if isinstance(startup_required_seniority, SeniorityLevel):
+        req_sen = startup_required_seniority
+    elif isinstance(startup_required_seniority, str) and startup_required_seniority.strip():
+        try:
+            req_sen = SeniorityLevel(startup_required_seniority.strip().lower())
+        except ValueError:
+            req_sen = None
+
+    req_years = startup_min_years
+    if req_sen is None or req_years is None:
+        parsed_sen, parsed_years, _, _ = parse_startup_hiring_requirements(
+            description=startup_description,
+            location=startup_location,
+        )
+        if req_sen is None:
+            req_sen = parsed_sen
+        if req_years is None:
+            req_years = parsed_years
+
+    cand_years = profile.years_of_experience
+    cand_sen = profile.seniority_level
+    if cand_sen is None and cand_years is not None:
+        cand_sen = seniority_from_years(cand_years)
+
+    if cand_sen is not None and req_sen is not None:
+        cand_rank = SENIORITY_RANK[cand_sen]
+        req_rank = SENIORITY_RANK[req_sen]
+        # Hard-block early-career users (intern / new_grad / early_career) from Senior / Staff+
+        if (
+            cand_rank <= SENIORITY_RANK[SeniorityLevel.EARLY_CAREER]
+            and req_rank >= SENIORITY_RANK[SeniorityLevel.SENIOR]
+        ):
+            return False, f"seniority_mismatch:candidate={cand_sen.value}:requires={req_sen.value}"
+        # Block any jump of >= 2 seniority tiers (e.g., intern -> mid, mid -> staff_plus)
+        if req_rank - cand_rank >= 2:
+            return False, f"seniority_mismatch:candidate={cand_sen.value}:requires={req_sen.value}"
+
+    if cand_years is not None and req_years is not None:
+        if req_years >= 5.0 and cand_years < 3.0:
+            return False, f"experience_mismatch:candidate={cand_years}y:requires={req_years}y"
+        if cand_years + 1.5 < req_years:
+            return False, f"experience_mismatch:candidate={cand_years}y:requires={req_years}y"
+
+    return True, None
