@@ -16,7 +16,7 @@ export interface InViewProps {
 }
 
 const defaultVariants = {
-  hidden: { opacity: 0, y: 16 },
+  hidden: { opacity: 0, y: 10 },
   visible: { opacity: 1, y: 0 },
 };
 
@@ -24,8 +24,8 @@ export function InView({
   children,
   className,
   variants = defaultVariants,
-  transition = { duration: 0.45, ease: [0.22, 1, 0.36, 1] },
-  viewOptions = { margin: "0px 0px -60px 0px" },
+  transition = { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+  viewOptions = { margin: "0px 0px -24px 0px" },
   once = true,
 }: InViewProps) {
   const ref = React.useRef<HTMLDivElement>(null);

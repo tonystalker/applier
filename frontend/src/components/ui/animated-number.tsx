@@ -14,9 +14,9 @@ export interface AnimatedNumberProps {
 }
 
 const DEFAULT_SPRING_OPTIONS: SpringOptions = {
-  stiffness: 120,
-  damping: 20,
-  mass: 0.8,
+  stiffness: 260,
+  damping: 26,
+  mass: 0.45,
 };
 
 export function AnimatedNumber({

@@ -14,7 +14,7 @@ export interface BorderTrailProps {
 
 const DEFAULT_TRAIL_TRANSITION: Transition = {
   repeat: Infinity,
-  duration: 6,
+  duration: 4,
   ease: "linear",
 };
 

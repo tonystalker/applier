@@ -20,7 +20,7 @@ const DEFAULT_STEPS = [
 
 export function ThinkingPill({
   steps = DEFAULT_STEPS,
-  intervalMs = 2600,
+  intervalMs = 1900,
   className,
 }: ThinkingPillProps) {
   const stepsKey = steps.join("\0");
@@ -77,10 +77,10 @@ export function ThinkingPill({
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
             key={`${safeIndex}-${steps[safeIndex]}`}
-            initial={{ opacity: 0, y: 8, filter: "blur(2px)" }}
-            animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-            exit={{ opacity: 0, y: -8, filter: "blur(2px)" }}
-            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             className={cn(
               "whitespace-nowrap",
               isComplete ? "text-emerald-300" : "bencho-shimmer-dark"

@@ -71,7 +71,7 @@ export function ContinuousTabs<T extends string = string>({
                 {isActive && (
                   <motion.span
                     layoutId={`active-underline-${instanceId}`}
-                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    transition={{ type: "spring", stiffness: 560, damping: 36 }}
                     className={cn(
                       "absolute inset-x-1 bottom-0 h-0.5 rounded-full",
                       isObsidian ? "bg-[var(--cobalt-500)]" : "bg-[var(--cobalt-600)]"
@@ -131,7 +131,7 @@ export function ContinuousTabs<T extends string = string>({
               {isActive && (
                 <motion.span
                   layoutId={`active-pill-${instanceId}`}
-                  transition={{ type: "spring", stiffness: 390, damping: 30 }}
+                  transition={{ type: "spring", stiffness: 560, damping: 36 }}
                   className={cn(
                     "absolute inset-0 shadow-xs",
                     isObsidian
