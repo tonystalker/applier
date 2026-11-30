@@ -23,18 +23,29 @@ export function ThinkingPill({
   intervalMs = 2600,
   className,
 }: ThinkingPillProps) {
+  const stepsKey = steps.join("\0");
+  const [prevStepsKey, setPrevStepsKey] = React.useState(stepsKey);
   const [index, setIndex] = React.useState(0);
+
+  if (stepsKey !== prevStepsKey) {
+    setPrevStepsKey(stepsKey);
+    if (index !== 0) {
+      setIndex(0);
+    }
+  }
+
   const count = steps.length;
   const safeIndex = count > 0 ? index % count : 0;
   const isComplete = count > 0 && safeIndex === count - 1;
+  const safeInterval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 0;
 
   React.useEffect(() => {
-    if (count <= 1) return;
+    if (count <= 1 || safeInterval <= 0) return;
     const timer = window.setInterval(() => {
       setIndex((prev) => (prev + 1) % count);
-    }, intervalMs);
+    }, safeInterval);
     return () => window.clearInterval(timer);
-  }, [count, intervalMs]);
+  }, [count, safeInterval]);
 
   if (count === 0) return null;
 
@@ -65,7 +76,7 @@ export function ThinkingPill({
       <span className="relative h-4 overflow-hidden inline-flex items-center">
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
-            key={steps[safeIndex]}
+            key={`${safeIndex}-${steps[safeIndex]}`}
             initial={{ opacity: 0, y: 8, filter: "blur(2px)" }}
             animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
             exit={{ opacity: 0, y: -8, filter: "blur(2px)" }}

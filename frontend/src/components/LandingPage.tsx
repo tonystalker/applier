@@ -907,7 +907,24 @@ export function LandingPage({
                           <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
                           <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
                         </div>
-                        <ThinkingPill className="hidden sm:inline-flex" />
+                        <ThinkingPill
+                          className="hidden sm:inline-flex"
+                          steps={
+                            previewMode === "JOB_HUNT"
+                              ? [
+                                  "Distilling Proof Cards",
+                                  "Verifying founder source",
+                                  "Drafting 98-word note",
+                                  "Ready for 1-tap approval",
+                                ]
+                              : [
+                                  "Distilling Proof Cards",
+                                  "Verifying buyer source",
+                                  "Drafting signal-led note",
+                                  "Ready for 1-tap approval",
+                                ]
+                          }
+                        />
                       </div>
                       <div className="text-[11px] font-mono text-slate-400">
                         Outreach Copilot •{" "}
@@ -921,7 +938,7 @@ export function LandingPage({
                       </Badge>
                     </div>
 
-                    <div className="p-6 sm:p-8">
+                    <div className="relative z-10 p-6 sm:p-8">
                       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-white/10">
                         <div>
                           <div className="text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
@@ -1053,7 +1070,7 @@ export function LandingPage({
               className="relative overflow-hidden p-6 space-y-4 border-[var(--cobalt-500)]/45"
             >
               <Spotlight size={240} />
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div>
                   <div className="text-xs font-mono text-[var(--cobalt-tint)]">
                     OUTREACH COPILOT • PERSONAL GMAIL DRAFT
@@ -1067,7 +1084,7 @@ export function LandingPage({
                 <Badge variant="success">Verified • 98 words</Badge>
               </div>
 
-              <div className="space-y-3 text-sm leading-relaxed text-slate-100">
+              <div className="relative z-10 space-y-3 text-sm leading-relaxed text-slate-100">
                 {previewMode === "JOB_HUNT" ? (
                   <>
                     <p>
@@ -1411,7 +1428,7 @@ export function LandingPage({
             >
               <Spotlight size={220} />
               <BorderTrail size={72} />
-              <div>
+              <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Job Seeker Pro</div>
                   <Badge variant="darkGold">Most Popular</Badge>
@@ -1434,7 +1451,7 @@ export function LandingPage({
                   </li>
                 </ul>
               </div>
-              <Button type="button" size="md" onClick={focusSignIn} className="mt-6 w-full text-xs">
+              <Button type="button" size="md" onClick={focusSignIn} className="relative z-10 mt-6 w-full text-xs">
                 Choose Job Seeker Pro
               </Button>
             </Card>

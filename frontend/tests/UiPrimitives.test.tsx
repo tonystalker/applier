@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { MotionConfig } from "motion/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AnimatedGroup } from "@/components/ui/animated-group";
 import { AnimatedNumber } from "@/components/ui/animated-number";
@@ -19,13 +20,17 @@ describe("UI Primitives & Micro-interactions", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders AnimatedNumber with decimals, prefix/suffix, and guards non-finite values", () => {
+  it("renders AnimatedNumber with decimals, prefix/suffix, and guards non-finite or negative-zero values", () => {
     const { unmount } = render(<AnimatedNumber value={34.8} decimals={1} suffix="%" />);
     expect(screen.getByText("34.8%")).toBeInTheDocument();
     unmount();
 
-    render(<AnimatedNumber value={Number.NaN} prefix="$" />);
+    const { unmount: unmountNan } = render(<AnimatedNumber value={Number.NaN} prefix="$" />);
     expect(screen.getByText("$0")).toBeInTheDocument();
+    unmountNan();
+
+    render(<AnimatedNumber value={-0.01} decimals={1} />);
+    expect(screen.getByText("0.0")).toBeInTheDocument();
   });
 
   it("renders ContinuousTabs across variants and respects disabled state", () => {
@@ -103,7 +108,7 @@ describe("UI Primitives & Micro-interactions", () => {
     expect(screen.getByRole("checkbox", { name: /Include calendar/i })).toBeDisabled();
   });
 
-  it("cycles ThinkingPill stages and handles empty steps gracefully", () => {
+  it("cycles ThinkingPill stages, resets on steps change, and handles empty or zero-interval steps gracefully", () => {
     const { container, rerender } = render(
       <ThinkingPill steps={["Step One", "Step Two"]} intervalMs={10000} />
     );
@@ -111,6 +116,9 @@ describe("UI Primitives & Micro-interactions", () => {
 
     fireEvent.click(screen.getByRole("button"));
     expect(screen.getByText("Step Two")).toBeInTheDocument();
+
+    rerender(<ThinkingPill steps={["Next One", "Next One"]} intervalMs={0} />);
+    expect(screen.getByText("Next One")).toBeInTheDocument();
 
     rerender(<ThinkingPill steps={[]} />);
     expect(container.firstChild).toBeNull();
@@ -132,25 +140,26 @@ describe("UI Primitives & Micro-interactions", () => {
     expect(screen.getByText("Email sign-off")).toBeInTheDocument();
   });
 
-  it("plays VoiceMemoCard waveform and resets when transcription changes", () => {
+  it("plays VoiceMemoCard waveform, formats durations >= 60s, disables 0s playback, and resets on change", () => {
     vi.useFakeTimers();
     const { rerender } = render(
-      <VoiceMemoCard durationSeconds={14} transcription="Keep emails under 4 lines." />
+      <VoiceMemoCard durationSeconds={75} transcription="Keep emails under 4 lines." />
     );
-    expect(screen.getByText("0:14")).toBeInTheDocument();
+    expect(screen.getByText("1:15")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Play voice note preview/i }));
     act(() => {
       vi.advanceTimersByTime(2000);
     });
-    expect(screen.getByText("0:12")).toBeInTheDocument();
+    expect(screen.getByText("1:13")).toBeInTheDocument();
 
-    rerender(<VoiceMemoCard durationSeconds={14} transcription="Lead with 48% metric." />);
-    expect(screen.getByText("0:14")).toBeInTheDocument();
+    rerender(<VoiceMemoCard durationSeconds={0} transcription="Lead with 48% metric." />);
+    expect(screen.getByText("0:00")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Play voice note preview/i })).toBeDisabled();
   });
 
-  it("renders StatusIndicator, InView, AnimatedGroup, BorderTrail, and Spotlight safely", () => {
-    render(
+  it("renders StatusIndicator, InView, AnimatedGroup, BorderTrail, and Spotlight safely including reduced motion", () => {
+    const { unmount } = render(
       <InView>
         <AnimatedGroup>
           <div className="relative">
@@ -162,5 +171,15 @@ describe("UI Primitives & Micro-interactions", () => {
       </InView>
     );
     expect(screen.getByText("Live")).toBeInTheDocument();
+    unmount();
+
+    const { container } = render(
+      <MotionConfig reducedMotion="always">
+        <div className="relative">
+          <BorderTrail />
+        </div>
+      </MotionConfig>
+    );
+    expect(container.querySelector('[aria-hidden="true"]')?.children.length).toBe(0);
   });
 });

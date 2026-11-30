@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { motion, type Transition } from "motion/react";
+import { motion, type Transition, useReducedMotionConfig } from "motion/react";
 import { cn } from "@/lib/utils";
 
 export interface BorderTrailProps {
@@ -12,6 +12,12 @@ export interface BorderTrailProps {
   style?: React.CSSProperties;
 }
 
+const DEFAULT_TRAIL_TRANSITION: Transition = {
+  repeat: Infinity,
+  duration: 6,
+  ease: "linear",
+};
+
 export function BorderTrail({
   className,
   size = 72,
@@ -19,11 +25,16 @@ export function BorderTrail({
   onAnimationComplete,
   style,
 }: BorderTrailProps) {
-  const defaultTransition: Transition = {
-    repeat: Infinity,
-    duration: 6,
-    ease: "linear",
-  };
+  const shouldReduceMotion = useReducedMotionConfig();
+
+  if (shouldReduceMotion) {
+    return (
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 rounded-[inherit] border border-[var(--cobalt-500)]/30"
+      />
+    );
+  }
 
   return (
     <div
@@ -43,7 +54,7 @@ export function BorderTrail({
         animate={{
           offsetDistance: ["0%", "100%"],
         }}
-        transition={transition || defaultTransition}
+        transition={transition || DEFAULT_TRAIL_TRANSITION}
         onAnimationComplete={onAnimationComplete}
       />
     </div>

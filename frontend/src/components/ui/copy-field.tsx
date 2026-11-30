@@ -20,9 +20,12 @@ export function CopyField({
 }: CopyFieldProps) {
   const [copied, setCopied] = React.useState(false);
   const timerRef = React.useRef<number | null>(null);
+  const mountedRef = React.useRef(true);
 
   React.useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
@@ -35,12 +38,15 @@ export function CopyField({
     } catch {
       // Ignore clipboard errors in restricted contexts
     }
+    if (!mountedRef.current) return;
     setCopied(true);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
     timerRef.current = window.setTimeout(() => {
-      setCopied(false);
+      if (mountedRef.current) {
+        setCopied(false);
+      }
       timerRef.current = null;
     }, 2000);
   }
@@ -51,7 +57,7 @@ export function CopyField({
     <div
       data-done={copied ? "true" : undefined}
       className={cn(
-        "copy-field-root inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 transition",
+        "copy-field-root inline-flex max-w-full min-w-0 flex-wrap sm:flex-nowrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 transition",
         isDark
           ? "bg-[var(--obsidian-950)] border-[var(--obsidian-border)] text-white"
           : "bg-[var(--surface-stone)] border-[var(--border-subtle)] text-[var(--ink-primary)]",
@@ -60,7 +66,7 @@ export function CopyField({
     >
       <span
         className={cn(
-          "copy-field-text font-mono text-sm sm:text-base font-bold tracking-wider select-all",
+          "copy-field-text min-w-0 break-all font-mono text-sm sm:text-base font-bold tracking-wider select-all",
           isDark ? "text-[var(--gold-accent)]" : "text-[var(--ink-primary)]"
         )}
       >
@@ -72,7 +78,7 @@ export function CopyField({
         onClick={() => void handleCopy()}
         aria-label={copied ? `Copied ${value}` : `${label} ${value}`}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer",
+          "shrink-0 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer",
           isDark
             ? "bg-white/10 hover:bg-white/15 text-white border border-white/10"
             : "bg-white hover:bg-[var(--stone-hover)] text-[var(--ink-primary)] border border-[var(--border-strong)]"

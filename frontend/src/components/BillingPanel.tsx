@@ -87,7 +87,7 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
             >
               {isFeaturedDark && <Spotlight size={200} />}
               {plan.tier === "JOB_PRO" && <BorderTrail size={64} />}
-              <div>
+              <div className="relative z-10">
                 <div className="flex items-center justify-between gap-2">
                   <h3
                     className={`text-base font-semibold ${
@@ -151,13 +151,13 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
                   size="sm"
                   disabled={busyTier !== null}
                   onClick={() => handleCheckout(plan.tier)}
-                  className="w-full rounded-xl py-2"
+                  className="relative z-10 w-full rounded-xl py-2"
                 >
                   {busyTier === plan.tier ? "Creating checkout..." : `Upgrade to ${plan.name}`}
                 </Button>
               ) : (
                 <div
-                  className={`inline-flex items-center gap-1.5 text-xs ${
+                  className={`relative z-10 inline-flex items-center gap-1.5 text-xs ${
                     isFeaturedDark ? "text-slate-400" : "text-[var(--ink-muted)]"
                   }`}
                 >

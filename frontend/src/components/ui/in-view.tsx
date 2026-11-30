@@ -30,14 +30,20 @@ export function InView({
 }: InViewProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const isInView = useInView(ref, { ...viewOptions, once });
-  const hasIO = typeof IntersectionObserver !== "undefined";
+  const [noObserverFallback, setNoObserverFallback] = React.useState(false);
+
+  React.useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") {
+      setNoObserverFallback(true);
+    }
+  }, []);
 
   return (
     <motion.div
       ref={ref}
       className={className}
-      initial={hasIO ? "hidden" : "visible"}
-      animate={!hasIO || isInView ? "visible" : "hidden"}
+      initial="hidden"
+      animate={noObserverFallback || isInView ? "visible" : "hidden"}
       variants={variants}
       transition={transition}
     >

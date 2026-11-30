@@ -215,4 +215,9 @@ body {
     color: #e2e8f0;
     background-image: none;
   }
+  .copy-field-root .cpy-back,
+  .copy-field-root .cpy-pages,
+  .copy-field-root .cpy-tick {
+    transition: none;
+  }
 }

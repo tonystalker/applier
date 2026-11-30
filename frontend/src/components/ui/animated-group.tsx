@@ -90,7 +90,11 @@ export function AnimatedGroup({
       className={className}
     >
       {React.Children.map(children, (child, index) => (
-        <motion.div key={index} variants={itemVariants} className={cn("h-full", itemClassName)}>
+        <motion.div
+          key={React.isValidElement(child) && child.key != null ? child.key : index}
+          variants={itemVariants}
+          className={cn("h-full", itemClassName)}
+        >
           {child}
         </motion.div>
       ))}

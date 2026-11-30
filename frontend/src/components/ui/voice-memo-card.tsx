@@ -20,19 +20,21 @@ export function VoiceMemoCard({
   waveformHeights = DEFAULT_WAVEFORM,
   className,
 }: VoiceMemoCardProps) {
+  const safeDuration =
+    Number.isFinite(durationSeconds) && durationSeconds > 0 ? Math.round(durationSeconds) : 0;
   const [isPlaying, setIsPlaying] = React.useState(false);
   const [elapsed, setElapsed] = React.useState(0);
 
   React.useEffect(() => {
     setIsPlaying(false);
     setElapsed(0);
-  }, [transcription]);
+  }, [transcription, safeDuration]);
 
   React.useEffect(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || safeDuration <= 0) return;
     const timer = window.setInterval(() => {
       setElapsed((prev) => {
-        if (prev + 1 >= durationSeconds) {
+        if (prev + 1 >= safeDuration) {
           setIsPlaying(false);
           return 0;
         }
@@ -40,11 +42,13 @@ export function VoiceMemoCard({
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isPlaying, durationSeconds]);
+  }, [isPlaying, safeDuration]);
 
-  const progress = durationSeconds > 0 ? elapsed / durationSeconds : 0;
-  const remaining = Math.max(0, durationSeconds - elapsed);
-  const formattedTime = `0:${String(remaining).padStart(2, "0")}`;
+  const progress = safeDuration > 0 ? elapsed / safeDuration : 0;
+  const remaining = Math.max(0, safeDuration - elapsed);
+  const mins = Math.floor(remaining / 60);
+  const secs = remaining % 60;
+  const formattedTime = `${mins}:${String(secs).padStart(2, "0")}`;
 
   return (
     <div
@@ -56,9 +60,10 @@ export function VoiceMemoCard({
       <div className="flex items-center gap-2">
         <button
           type="button"
+          disabled={safeDuration <= 0}
           onClick={() => setIsPlaying((prev) => !prev)}
           aria-label={isPlaying ? "Pause voice note preview" : "Play voice note preview"}
-          className="h-6 w-6 rounded-full bg-white/20 hover:bg-white/30 inline-flex items-center justify-center shrink-0 transition cursor-pointer"
+          className="h-6 w-6 rounded-full bg-white/20 hover:bg-white/30 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center shrink-0 transition cursor-pointer"
         >
           {isPlaying ? (
             <Pause className="w-3 h-3 fill-white text-white" />
@@ -68,8 +73,9 @@ export function VoiceMemoCard({
         </button>
 
         <div className="flex items-center gap-0.5 flex-1 h-4" aria-hidden="true">
-          {waveformHeights.map((h, i) => {
-            const barRatio = i / waveformHeights.length;
+          {waveformHeights.map((rawH, i) => {
+            const h = Number.isFinite(rawH) ? Math.max(3, Math.min(16, rawH)) : 6;
+            const barRatio = i / Math.max(1, waveformHeights.length);
             const active = isPlaying && barRatio <= progress;
             return (
               <motion.span

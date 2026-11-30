@@ -10,10 +10,16 @@ export interface SpotlightProps {
   springOptions?: SpringOptions;
 }
 
+const DEFAULT_SPOTLIGHT_SPRING: SpringOptions = {
+  bounce: 0,
+  stiffness: 220,
+  damping: 28,
+};
+
 export function Spotlight({
   className,
   size = 240,
-  springOptions = { bounce: 0, stiffness: 220, damping: 28 },
+  springOptions = DEFAULT_SPOTLIGHT_SPRING,
 }: SpotlightProps) {
   const containerRef = React.useRef<HTMLDivElement>(null);
   const [isHovered, setIsHovered] = React.useState(false);
@@ -26,16 +32,31 @@ export function Spotlight({
   const spotlightTop = useTransform(mouseY, (y) => `${y - size / 2}px`);
 
   React.useEffect(() => {
-    if (containerRef.current) {
-      const parent = containerRef.current.parentElement;
-      if (parent) {
-        if (!parent.style.position) {
-          parent.style.position = "relative";
-        }
-        parent.style.overflow = "hidden";
-        setParentElement(parent);
-      }
+    const el = containerRef.current;
+    const parent = el?.parentElement;
+    if (!parent) return;
+
+    const prevPosition = parent.style.position;
+    const prevOverflow = parent.style.overflow;
+    const computed = window.getComputedStyle(parent);
+
+    let setPos = false;
+    let setOverflow = false;
+    if (computed.position === "static" && !prevPosition) {
+      parent.style.position = "relative";
+      setPos = true;
     }
+    if (computed.overflow !== "hidden") {
+      parent.style.overflow = "hidden";
+      setOverflow = true;
+    }
+
+    setParentElement(parent);
+
+    return () => {
+      if (setPos) parent.style.position = prevPosition;
+      if (setOverflow) parent.style.overflow = prevOverflow;
+    };
   }, []);
 
   const handleMouseMove = React.useCallback(
@@ -73,7 +94,7 @@ export function Spotlight({
       ref={containerRef}
       aria-hidden="true"
       className={cn(
-        "pointer-events-none absolute rounded-full bg-[radial-gradient(circle_at_center,var(--tw-gradient-stops),transparent_72%)] blur-2xl transition-opacity duration-300",
+        "pointer-events-none absolute z-0 rounded-full bg-[radial-gradient(circle_at_center,var(--tw-gradient-stops),transparent_72%)] blur-2xl transition-opacity duration-300",
         "from-[var(--cobalt-500)]/20 via-[var(--cobalt-tint)]/10 to-transparent",
         isHovered ? "opacity-100" : "opacity-0",
         className

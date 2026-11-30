@@ -13,23 +13,33 @@ export interface AnimatedNumberProps {
   springOptions?: SpringOptions;
 }
 
+const DEFAULT_SPRING_OPTIONS: SpringOptions = {
+  stiffness: 120,
+  damping: 20,
+  mass: 0.8,
+};
+
 export function AnimatedNumber({
   value,
   decimals = 0,
   prefix = "",
   suffix = "",
   className,
-  springOptions = { stiffness: 120, damping: 20, mass: 0.8 },
+  springOptions = DEFAULT_SPRING_OPTIONS,
 }: AnimatedNumberProps) {
   const safeValue = Number.isFinite(value) ? value : 0;
+  const safeDecimals = Number.isFinite(decimals)
+    ? Math.max(0, Math.min(6, Math.trunc(decimals)))
+    : 0;
   const spring = useSpring(safeValue, springOptions);
   const display = useTransform(spring, (current) => {
-    const factor = 10 ** decimals;
+    const factor = 10 ** safeDecimals;
     const rounded = Math.round(current * factor) / factor;
+    const clean = rounded === 0 ? 0 : rounded;
     const formatted =
-      decimals > 0
-        ? rounded.toFixed(decimals)
-        : Math.round(rounded).toLocaleString("en-US");
+      safeDecimals > 0
+        ? clean.toFixed(safeDecimals)
+        : Math.round(clean).toLocaleString("en-US");
     return `${prefix}${formatted}${suffix}`;
   });
 

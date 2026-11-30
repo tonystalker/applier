@@ -50,7 +50,7 @@ export function ContinuousTabs<T extends string = string>({
                 aria-current={isActive ? "page" : undefined}
                 onClick={() => onValueChange(item.id)}
                 className={cn(
-                  "relative px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 rounded-t-lg",
+                  "relative px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 rounded-t-lg disabled:opacity-50 disabled:cursor-not-allowed",
                   isActive
                     ? "text-[var(--ink-primary)]"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
@@ -101,7 +101,7 @@ export function ContinuousTabs<T extends string = string>({
               aria-pressed={isActive}
               onClick={() => onValueChange(item.id)}
               className={cn(
-                "relative inline-flex items-center gap-2 font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 disabled:opacity-50",
+                "relative inline-flex items-center gap-2 font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 disabled:opacity-50 disabled:cursor-not-allowed",
                 isPill ? "px-3.5 py-1.5 rounded-full text-xs" : "px-3.5 py-2 rounded-lg text-xs sm:text-sm",
                 isActive
                   ? "text-white"
