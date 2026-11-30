@@ -2,21 +2,40 @@
 
 :root {
   color-scheme: light;
-  --canvas-white: #ffffff;
-  --canvas-stone: #f5f4f1;
-  --canvas-obsidian: #080a0f;
-  --canvas-contrast: #0b0b0c;
-  --surface-obsidian: #121519;
-  --surface-slate: #192232;
-  --border-hairline: #ececec;
-  --border-obsidian: #344054;
+  /* Light Editorial Surfaces */
+  --surface-paper: #ffffff;
+  --surface-stone: #f5f4f1;
+  --surface-input: #faf9f6;
+  --border-subtle: #e8e6e0;
+  --border-strong: #d6d3cb;
+
+  /* Obsidian Showcase Surfaces */
+  --obsidian-950: #080a0f;
+  --obsidian-900: #111620;
+  --obsidian-850: #171f2e;
+  --obsidian-border: #2a3548;
+
+  /* Ink Hierarchy */
   --ink-primary: #0b0b0c;
-  --ink-muted: #5c5c66;
-  --accent-cobalt-top: #548bff;
-  --accent-cobalt-bottom: #3064f2;
-  --accent-lavender: #b8c5ff;
-  --accent-gold: #f5c46b;
-  --accent-peach: #ffd0c4;
+  --ink-secondary: #5a5a64;
+  --ink-muted: #858590;
+
+  /* Brand & Editorial Accents */
+  --cobalt-500: #548bff;
+  --cobalt-600: #2e63f5;
+  --cobalt-tint: #b8c5ff;
+  --peach-highlight: #ffd0c4;
+  --gold-accent: #f5c46b;
+
+  /* Semantic Statuses */
+  --success-ink: #137333;
+  --success-bg: #e6f4ea;
+  --warning-ink: #8a5300;
+  --warning-bg: #fef4d6;
+  --danger-ink: #b3261e;
+  --danger-bg: #fdecea;
+  --info-ink: #1d4ed8;
+  --info-bg: #eef4ff;
 }
 
 html {
@@ -25,7 +44,7 @@ html {
 
 body {
   font-family: var(--font-sans), "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  background-color: var(--canvas-white);
+  background-color: var(--surface-paper);
   color: var(--ink-primary);
   text-rendering: optimizeLegibility;
   overflow-x: hidden;
@@ -37,13 +56,22 @@ body {
   text-wrap: balance;
 }
 
+.font-display {
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
 .font-mono {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .hero-grid-bg {
   background-image:
-    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(84, 139, 255, 0.11), transparent 70%),
+    radial-gradient(ellipse 80% 52% at 50% -12%, rgba(84, 139, 255, 0.13), transparent 72%),
     linear-gradient(to right, rgba(11, 11, 12, 0.03) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(11, 11, 12, 0.03) 1px, transparent 1px);
   background-size: 100% 100%, 48px 48px, 48px 48px;
@@ -55,32 +83,23 @@ body {
 
 .card-lift:hover {
   transform: translateY(-2px);
-  box-shadow: 0 14px 32px -14px rgba(11, 11, 12, 0.12);
-}
-
-.font-display {
-  letter-spacing: -0.02em;
-  text-wrap: balance;
-}
-
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+  box-shadow: 0 16px 34px -14px rgba(11, 11, 12, 0.12);
 }
 
 .btn-cobalt {
-  background-image: linear-gradient(180deg, #548bff 0%, #3064f2 100%);
+  background-image: linear-gradient(180deg, var(--cobalt-500) 0%, var(--cobalt-600) 100%);
   border: 1px solid rgba(91, 124, 255, 0.45);
   box-shadow:
     0 1px 0 0 rgba(255, 255, 255, 0.22) inset,
-    0 10px 24px -6px rgba(48, 100, 242, 0.45);
+    0 10px 24px -6px rgba(46, 99, 245, 0.42);
   transition: transform 150ms ease, filter 150ms ease, box-shadow 150ms ease;
 }
 
 .btn-cobalt:hover:not(:disabled) {
-  filter: brightness(1.07);
+  filter: brightness(1.06);
   box-shadow:
     0 1px 0 0 rgba(255, 255, 255, 0.28) inset,
-    0 14px 28px -6px rgba(48, 100, 242, 0.55);
+    0 14px 28px -6px rgba(46, 99, 245, 0.52);
 }
 
 .btn-cobalt:active:not(:disabled) {
@@ -88,26 +107,47 @@ body {
 }
 
 .obsidian-card {
-  background-color: #121519;
-  border: 1px solid #344054;
-  border-radius: 20px;
+  background-color: var(--obsidian-900);
+  border: 1px solid var(--obsidian-border);
+  border-radius: 22px;
 }
 
 .obsidian-card-elevated {
-  background: linear-gradient(180deg, #192232 0%, #121519 100%);
-  border: 1px solid #344054;
-  border-radius: 20px;
+  background: linear-gradient(180deg, var(--obsidian-850) 0%, var(--obsidian-900) 100%);
+  border: 1px solid var(--obsidian-border);
+  border-radius: 22px;
 }
 
 .imessage-blue {
-  background: linear-gradient(180deg, #62bffb 0%, #3aa5f6 100%);
+  background: linear-gradient(180deg, #5ebdff 0%, #2f9df4 100%);
 }
 
-/* Smooth <details> marker removal */
-details.editorial-faq > summary {
-  list-style: none;
+@keyframes accordion-down {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--radix-accordion-content-height);
+    opacity: 1;
+  }
 }
 
-details.editorial-faq > summary::-webkit-details-marker {
-  display: none;
+@keyframes accordion-up {
+  from {
+    height: var(--radix-accordion-content-height);
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+.animate-accordion-down {
+  animation: accordion-down 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-accordion-up {
+  animation: accordion-up 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }

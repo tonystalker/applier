@@ -12,8 +12,13 @@ import {
   Upload,
 } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
-import { formatGmailScope } from "@/lib/labels";
+import { formatGmailScope, formatOnboardingField } from "@/lib/labels";
 import type { DashboardOverview, ProofCard, WorkspaceMode } from "@/lib/types";
+import { Alert } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card } from "./ui/card";
+import { Input, Select, Textarea } from "./ui/input";
 
 interface OnboardingViewProps {
   token: string | null;
@@ -32,34 +37,56 @@ export function OnboardingView({
   const [linkUrl, setLinkUrl] = useState("");
   const [linkLabel, setLinkLabel] = useState("github");
   const targetRolesKey = overview.profile.target_roles.join(", ");
+  const locationsKey = overview.profile.preferred_locations.join(", ");
+  const valuePropVal = overview.profile.value_proposition ?? "";
   const signOffVal = overview.profile.sign_off ?? "";
   const dailyCapStr = String(overview.workspace.daily_cap);
   const timezoneVal = overview.workspace.timezone;
 
   const [targetRolesInput, setTargetRolesInput] = useState(targetRolesKey);
+  const [locationsInput, setLocationsInput] = useState(locationsKey);
+  const [valuePropInput, setValuePropInput] = useState(valuePropVal);
   const [signOffInput, setSignOffInput] = useState(signOffVal);
   const [dailyCapInput, setDailyCapInput] = useState(dailyCapStr);
   const [timezoneInput, setTimezoneInput] = useState(timezoneVal);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const lastSyncedRef = useRef({ targetRolesKey, signOffVal, dailyCapStr, timezoneVal });
+  const lastSyncedRef = useRef({
+    targetRolesKey,
+    locationsKey,
+    valuePropVal,
+    signOffVal,
+    dailyCapStr,
+    timezoneVal,
+  });
 
   useEffect(() => {
     const prev = lastSyncedRef.current;
     if (
       prev.targetRolesKey !== targetRolesKey ||
+      prev.locationsKey !== locationsKey ||
+      prev.valuePropVal !== valuePropVal ||
       prev.signOffVal !== signOffVal ||
       prev.dailyCapStr !== dailyCapStr ||
       prev.timezoneVal !== timezoneVal
     ) {
       setTargetRolesInput(targetRolesKey);
+      setLocationsInput(locationsKey);
+      setValuePropInput(valuePropVal);
       setSignOffInput(signOffVal);
       setDailyCapInput(dailyCapStr);
       setTimezoneInput(timezoneVal);
-      lastSyncedRef.current = { targetRolesKey, signOffVal, dailyCapStr, timezoneVal };
+      lastSyncedRef.current = {
+        targetRolesKey,
+        locationsKey,
+        valuePropVal,
+        signOffVal,
+        dailyCapStr,
+        timezoneVal,
+      };
     }
-  }, [targetRolesKey, signOffVal, dailyCapStr, timezoneVal]);
+  }, [targetRolesKey, locationsKey, valuePropVal, signOffVal, dailyCapStr, timezoneVal]);
 
   async function handleModeSwitch(mode: WorkspaceMode) {
     setErrorMessage(null);
@@ -93,13 +120,26 @@ export function OnboardingView({
         daily_cap: safeCap,
         timezone: timezoneInput.trim() || "UTC",
       });
-      await apiClient.updateProfile(token, {
+      const profilePayload: Record<string, unknown> = {
         target_roles: targetRolesInput
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
         sign_off: signOffInput.trim() || null,
-      });
+      };
+      if (locationsInput.trim() || overview.profile.preferred_locations.length > 0) {
+        profilePayload.preferred_locations = locationsInput
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+      if (
+        overview.workspace.mode === "PRODUCT_MARKETING" &&
+        (valuePropInput.trim() || overview.profile.value_proposition)
+      ) {
+        profilePayload.value_proposition = valuePropInput.trim() || null;
+      }
+      await apiClient.updateProfile(token, profilePayload);
       setStatusMessage("Saved targeting, daily cap, timezone, and sign-off.");
       await onRefresh();
     } catch (err) {
@@ -190,33 +230,45 @@ export function OnboardingView({
     }
   }
 
+  const onboardingPrompt =
+    overview.onboarding.next_prompt ||
+    overview.onboarding.prompt_message ||
+    (overview.onboarding.missing_fields.length > 0
+      ? `Remaining setup: ${overview.onboarding.missing_fields
+          .map(formatOnboardingField)
+          .join(", ")}`
+      : null);
+
+  const completionPct =
+    overview.onboarding.completion_ratio !== undefined
+      ? Math.round(overview.onboarding.completion_ratio * 100)
+      : overview.onboarding.is_complete
+        ? 100
+        : Math.max(0, Math.round(((5 - overview.onboarding.missing_fields.length) / 5) * 100));
+
   return (
     <div className="space-y-6">
-      {statusMessage && (
-        <div className="rounded-2xl bg-[#e6f4ea] border border-[#137333]/15 px-4 py-3 text-sm font-medium text-[#137333]">
-          {statusMessage}
-        </div>
-      )}
+      {statusMessage && <Alert variant="success">{statusMessage}</Alert>}
       {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-2xl bg-[#fdecea] border border-[#b3261e]/15 px-4 py-3 text-sm font-medium text-[#b3261e]"
-        >
+        <Alert variant="danger" role="alert">
           {errorMessage}
-        </div>
+        </Alert>
       )}
 
       {/* Workspace Mode Switcher */}
-      <section className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs">
+      <Card className="p-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <h2 className="text-lg font-semibold text-[#0b0b0c] font-display">Workspace Mode</h2>
-            <p className="text-sm text-[#5c5c66]">
-              One dual-mode engine. Switch between founder Job Hunt outreach and B2B Product Marketing.
+            <h2 className="text-lg font-semibold text-[var(--ink-primary)] font-display">
+              Workspace Mode
+            </h2>
+            <p className="text-sm text-[var(--ink-secondary)]">
+              One dual-mode engine. Switch between founder Job Hunt outreach and B2B Product
+              Marketing.
             </p>
           </div>
           <div
-            className="inline-flex rounded-xl bg-[#f5f4f1] border border-[#ececec] p-1"
+            className="inline-flex rounded-xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-1"
             role="group"
             aria-label="Workspace mode switcher"
           >
@@ -226,8 +278,8 @@ export function OnboardingView({
               onClick={() => handleModeSwitch("JOB_HUNT")}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer ${
                 overview.workspace.mode === "JOB_HUNT"
-                  ? "bg-[#080a0f] text-white shadow-xs"
-                  : "text-[#5c5c66] hover:text-[#0b0b0c]"
+                  ? "bg-[var(--obsidian-950)] text-white shadow-xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <Briefcase className="w-4 h-4" />
@@ -239,8 +291,8 @@ export function OnboardingView({
               onClick={() => handleModeSwitch("PRODUCT_MARKETING")}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer ${
                 overview.workspace.mode === "PRODUCT_MARKETING"
-                  ? "bg-[#080a0f] text-white shadow-xs"
-                  : "text-[#5c5c66] hover:text-[#0b0b0c]"
+                  ? "bg-[var(--obsidian-950)] text-white shadow-xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <Rocket className="w-4 h-4" />
@@ -248,36 +300,30 @@ export function OnboardingView({
             </button>
           </div>
         </div>
-      </section>
+      </Card>
 
-      {/* Gmail OAuth Connect + Onboarding Completeness */}
+      {/* Gmail Connect + Onboarding Readiness */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs space-y-4">
+        <Card className="p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
-                <Mail className="w-5 h-5 text-[#3064f2]" />
+              <h2 className="text-lg font-semibold text-[var(--ink-primary)] flex items-center gap-2 font-display">
+                <Mail className="w-5 h-5 text-[var(--cobalt-600)]" />
                 Gmail Connection
               </h2>
-              <p className="text-sm text-[#5c5c66] mt-1">
+              <p className="text-sm text-[var(--ink-secondary)] mt-1">
                 Sends directly from your real Gmail with automatic warm-up limits and encrypted
                 access.
               </p>
             </div>
-            <span
-              className={`px-2.5 py-1 rounded-full text-xs font-semibold shrink-0 ${
-                overview.gmail.connected
-                  ? "bg-[#e6f4ea] text-[#137333]"
-                  : "bg-[#feefc3] text-[#8a5300]"
-              }`}
-            >
+            <Badge variant={overview.gmail.connected ? "success" : "warning"}>
               {overview.gmail.connected ? "Connected" : "Not Connected"}
-            </span>
+            </Badge>
           </div>
 
           {overview.gmail.connected ? (
-            <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-sm space-y-2.5">
-              <div className="font-semibold text-[#0b0b0c]">
+            <div className="rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-4 text-sm space-y-2.5">
+              <div className="font-semibold text-[var(--ink-primary)]">
                 Account: {overview.gmail.account_email}
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -285,67 +331,82 @@ export function OnboardingView({
                   ? overview.gmail.scopes.map(formatGmailScope)
                   : ["Send emails", "Read replies"]
                 ).map((perm) => (
-                  <span
-                    key={perm}
-                    className="px-2.5 py-0.5 rounded-full bg-white border border-[#ececec] text-[11px] font-medium text-[#5c5c66]"
-                  >
+                  <Badge key={perm} variant="paper">
                     {perm}
-                  </span>
+                  </Badge>
                 ))}
               </div>
-              <button
+              <Button
                 type="button"
+                variant="danger"
+                size="sm"
                 onClick={handleRevokeGmail}
                 disabled={busy}
-                className="mt-1 px-3 py-1.5 rounded-xl border border-[#b3261e]/25 bg-white text-xs font-semibold text-[#b3261e] hover:bg-[#fdecea] transition cursor-pointer"
+                className="mt-1 rounded-xl"
               >
                 Disconnect Gmail
-              </button>
+              </Button>
             </div>
           ) : (
             <div className="space-y-3">
-              <label className="flex items-center gap-2 text-sm text-[#5c5c66]">
+              <label className="flex items-center gap-2 text-sm text-[var(--ink-secondary)]">
                 <input
                   type="checkbox"
                   checked={includeCalendar}
                   onChange={(e) => setIncludeCalendar(e.target.checked)}
-                  className="rounded border-[#dcdad4]"
+                  className="rounded border-[var(--border-strong)]"
                 />
                 Include read-only Google Calendar slots for 60s Reply Prep Briefs
               </label>
-              <button
-                type="button"
-                onClick={handleConnectGmail}
-                disabled={busy}
-                className="btn-cobalt inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white cursor-pointer"
-              >
+              <Button type="button" onClick={handleConnectGmail} disabled={busy}>
                 <Mail className="w-4 h-4" />
                 Connect Gmail Safely
-              </button>
+              </Button>
             </div>
           )}
-        </section>
+        </Card>
 
-        <section className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-[#0b0b0c] font-display">
+        <Card className="p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-[var(--ink-primary)] font-display">
               Onboarding Readiness
             </h2>
-            <span className="text-xs font-semibold text-[#5c5c66] tabular-nums">
+            <span className="text-xs font-semibold text-[var(--ink-secondary)] tabular-nums">
               {overview.onboarding.is_complete
                 ? "Ready for Morning Drops"
-                : `${overview.onboarding.missing_fields.length} item(s) remaining`}
+                : `${completionPct}% complete • ${overview.onboarding.missing_fields.length} item(s) remaining`}
             </span>
           </div>
+
+          <div
+            className="h-1.5 w-full rounded-full bg-[var(--surface-stone)] overflow-hidden"
+            aria-hidden="true"
+          >
+            <div
+              className="h-full rounded-full bg-[var(--cobalt-600)] transition-all duration-300"
+              style={{ width: `${completionPct}%` }}
+            />
+          </div>
+
           {overview.onboarding.is_complete ? (
-              <div className="flex items-center gap-2 text-sm text-[#137333] bg-[#e6f4ea] border border-[#137333]/15 rounded-2xl p-4 font-medium">
-              <CheckCircle2 className="w-5 h-5 shrink-0" />
-              <span>Profile, proof links, and email sign-off are ready.</span>
-            </div>
+            <Alert variant="success" className="text-sm">
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 shrink-0" />
+                <span>Profile, proof links, and email sign-off are ready.</span>
+              </span>
+            </Alert>
           ) : (
-            <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-sm text-[#0b0b0c] whitespace-pre-line">
-              {overview.onboarding.prompt_message ||
-                `Missing fields: ${overview.onboarding.missing_fields.join(", ")}`}
+            <div className="rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-4 text-sm text-[var(--ink-primary)] whitespace-pre-line space-y-2">
+              <div>{onboardingPrompt}</div>
+              {overview.onboarding.missing_fields.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {overview.onboarding.missing_fields.map((field) => (
+                    <Badge key={field} variant="paper">
+                      {formatOnboardingField(field)}
+                    </Badge>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -353,134 +414,172 @@ export function OnboardingView({
             <div className="sm:col-span-2">
               <label
                 htmlFor="ob-target-roles"
-                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
               >
                 {overview.workspace.mode === "PRODUCT_MARKETING"
-                  ? "Target ICP / Buyer Personas (comma-separated)"
+                  ? "Target Buyer Roles & Personas (comma-separated)"
                   : "Target Roles (comma-separated)"}
               </label>
-              <input
+              <Input
                 id="ob-target-roles"
                 type="text"
                 value={targetRolesInput}
                 onChange={(e) => setTargetRolesInput(e.target.value)}
-                placeholder="Founding Engineer, Backend Engineer"
-                className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm focus:border-[#3064f2] focus:bg-white focus:outline-none"
+                placeholder={
+                  overview.workspace.mode === "PRODUCT_MARKETING"
+                    ? "Head of Engineering, VP Product, Founder"
+                    : "Founding Engineer, Backend Engineer"
+                }
+                className="mt-1.5"
               />
             </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="ob-locations"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
+              >
+                {overview.workspace.mode === "PRODUCT_MARKETING"
+                  ? "Target Regions (comma-separated)"
+                  : "Preferred Locations (comma-separated)"}
+              </label>
+              <Input
+                id="ob-locations"
+                type="text"
+                value={locationsInput}
+                onChange={(e) => setLocationsInput(e.target.value)}
+                placeholder="San Francisco, New York, Remote"
+                className="mt-1.5"
+              />
+            </div>
+
+            {overview.workspace.mode === "PRODUCT_MARKETING" && (
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="ob-value-prop"
+                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
+                >
+                  Product Value Proposition
+                </label>
+                <Input
+                  id="ob-value-prop"
+                  type="text"
+                  value={valuePropInput}
+                  onChange={(e) => setValuePropInput(e.target.value)}
+                  placeholder="Cut CI flake rate by 48% with zero workflow changes"
+                  className="mt-1.5"
+                />
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="ob-daily-cap"
-                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
               >
                 Daily Send Limit
               </label>
-              <input
+              <Input
                 id="ob-daily-cap"
                 type="number"
                 min={0}
                 max={30}
                 value={dailyCapInput}
                 onChange={(e) => setDailyCapInput(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm tabular-nums focus:border-[#3064f2] focus:bg-white focus:outline-none"
+                className="mt-1.5 tabular-nums"
               />
             </div>
             <div>
               <label
                 htmlFor="ob-timezone"
-                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
               >
                 Timezone
               </label>
-              <input
+              <Input
                 id="ob-timezone"
                 type="text"
                 value={timezoneInput}
                 onChange={(e) => setTimezoneInput(e.target.value)}
                 placeholder="America/New_York"
-                className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm focus:border-[#3064f2] focus:bg-white focus:outline-none"
+                className="mt-1.5"
               />
             </div>
             <div className="sm:col-span-2">
               <label
                 htmlFor="ob-signoff"
-                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
               >
                 Email Sign-Off
               </label>
-              <textarea
+              <Textarea
                 id="ob-signoff"
                 rows={2}
                 value={signOffInput}
                 onChange={(e) => setSignOffInput(e.target.value)}
                 placeholder={"Best,\nAlex"}
-                className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm focus:border-[#3064f2] focus:bg-white focus:outline-none"
+                className="mt-1.5"
               />
             </div>
             <div className="sm:col-span-2">
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-xl bg-[#080a0f] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#192232] transition cursor-pointer"
-              >
+              <Button type="submit" variant="obsidian" disabled={busy}>
                 Save Targeting &amp; Sign-Off
-              </button>
+              </Button>
             </div>
           </form>
-        </section>
+        </Card>
       </div>
 
       {/* Proof Links + Resume PDF Upload */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs space-y-4">
-          <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
-            <LinkIcon className="w-5 h-5 text-[#3064f2]" />
+        <Card className="p-6 space-y-4">
+          <h2 className="text-lg font-semibold text-[var(--ink-primary)] flex items-center gap-2 font-display">
+            <LinkIcon className="w-5 h-5 text-[var(--cobalt-600)]" />
             Proof Links &amp; Highlights ({proofCards.length})
           </h2>
           <form onSubmit={handleIngestLink} className="flex flex-col sm:flex-row gap-2">
-            <select
+            <Select
               aria-label="Link label"
               value={linkLabel}
               onChange={(e) => setLinkLabel(e.target.value)}
-              className="rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm"
             >
               <option value="github">GitHub</option>
               <option value="portfolio">Portfolio / Site</option>
               <option value="linkedin">LinkedIn / Press</option>
               <option value="docs">Product Docs</option>
-            </select>
-            <input
+            </Select>
+            <Input
               type="url"
               required
               value={linkUrl}
               onChange={(e) => setLinkUrl(e.target.value)}
               placeholder="https://github.com/you/project"
-              className="flex-1 rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3 py-2 text-sm focus:border-[#3064f2] focus:bg-white focus:outline-none"
+              className="flex-1"
             />
-            <button
-              type="submit"
-              disabled={busy}
-              className="btn-cobalt rounded-xl px-4 py-2 text-sm font-semibold text-white cursor-pointer"
-            >
+            <Button type="submit" disabled={busy}>
               Add Link
-            </button>
+            </Button>
           </form>
 
           <div className="space-y-2 max-h-64 overflow-y-auto">
             {proofCards.length === 0 ? (
-              <p className="text-sm text-[#5c5c66]">
+              <p className="text-sm text-[var(--ink-secondary)]">
                 No Proof Cards added yet. Add your GitHub, portfolio, or product docs URL above.
               </p>
             ) : (
               proofCards.map((card) => (
                 <div
                   key={card.proof_id}
-                  className="rounded-2xl border border-[#ececec] bg-[#fafaf8] p-3.5 flex items-start justify-between gap-3"
+                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-input)] p-3.5 flex items-start justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#0b0b0c]">{card.headline}</div>
-                    <div className="text-xs text-[#5c5c66] mt-0.5">{card.concrete_details}</div>
-                    <div className="text-xs text-[#3064f2] mt-1 truncate max-w-md font-mono">
+                    <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                      {card.headline}
+                    </div>
+                    <div className="text-xs text-[var(--ink-secondary)] mt-0.5">
+                      {card.concrete_details}
+                    </div>
+                    <div className="text-xs text-[var(--cobalt-600)] mt-1 truncate max-w-md font-mono">
                       {card.source_url}
                     </div>
                   </div>
@@ -489,7 +588,7 @@ export function OnboardingView({
                     disabled={busy}
                     aria-label={`Delete proof ${card.headline}`}
                     onClick={() => handleDeleteProof(card.proof_id)}
-                    className="p-1.5 text-[#8c8c96] hover:text-[#b3261e] disabled:opacity-40 transition cursor-pointer"
+                    className="p-1.5 text-[var(--ink-muted)] hover:text-[var(--danger-ink)] disabled:opacity-40 transition cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -497,20 +596,20 @@ export function OnboardingView({
               ))
             )}
           </div>
-        </section>
+        </Card>
 
-        <section className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs space-y-4">
-          <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
-            <FileText className="w-5 h-5 text-[#3064f2]" />
+        <Card className="p-6 space-y-4">
+          <h2 className="text-lg font-semibold text-[var(--ink-primary)] flex items-center gap-2 font-display">
+            <FileText className="w-5 h-5 text-[var(--cobalt-600)]" />
             Resume / Product Deck PDF
           </h2>
-          <p className="text-sm text-[#5c5c66]">
+          <p className="text-sm text-[var(--ink-secondary)]">
             Stored privately in your workspace to surface highlights and optionally attach to your
             emails.
           </p>
-          <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#dcdad4] bg-[#fafaf8] p-6 cursor-pointer hover:border-[#3064f2] hover:bg-[#3064f2]/[0.03] transition">
-            <Upload className="w-6 h-6 text-[#5c5c66] mb-2" />
-            <span className="text-sm font-medium text-[#0b0b0c]">
+          <label className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--border-strong)] bg-[var(--surface-input)] p-6 cursor-pointer hover:border-[var(--cobalt-600)] hover:bg-[var(--cobalt-600)]/[0.03] transition">
+            <Upload className="w-6 h-6 text-[var(--ink-secondary)] mb-2" />
+            <span className="text-sm font-medium text-[var(--ink-primary)]">
               Upload Resume PDF (max 10 MB)
             </span>
             <input
@@ -521,15 +620,17 @@ export function OnboardingView({
             />
           </label>
           {overview.resume && (
-            <div className="rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-3.5 text-sm">
-              <div className="font-semibold text-[#0b0b0c]">{overview.resume.filename}</div>
-              <div className="text-xs text-[#5c5c66] tabular-nums mt-0.5">
+            <div className="rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-3.5 text-sm">
+              <div className="font-semibold text-[var(--ink-primary)]">
+                {overview.resume.filename}
+              </div>
+              <div className="text-xs text-[var(--ink-secondary)] tabular-nums mt-0.5">
                 {(overview.resume.size_bytes / 1024).toFixed(1)} KB • Uploaded{" "}
                 {new Date(overview.resume.uploaded_at).toLocaleDateString()}
               </div>
             </div>
           )}
-        </section>
+        </Card>
       </div>
     </div>
   );

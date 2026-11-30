@@ -94,6 +94,10 @@ async def slack_oauth_callback(
 
     consumed = await identity_store.consume_oauth_state(state)
     if consumed is None:
+        if is_browser:
+            settings = resolve_request_settings(request.app.state)
+            target = f"{settings.frontend_url.rstrip('/')}/?slack=error"
+            return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired Slack OAuth state.",
@@ -114,6 +118,10 @@ async def slack_oauth_callback(
     try:
         oauth_data = await adapter.exchange_oauth_code(code=code)
     except ChannelAdapterError as exc:
+        if is_browser:
+            settings = resolve_request_settings(request.app.state)
+            target = f"{settings.frontend_url.rstrip('/')}/?slack=error"
+            return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

@@ -88,7 +88,7 @@ PLAN_ENTITLEMENTS: dict[PlanTier, PlanEntitlement] = {
         features=[
             "10 founder emails/day via your real Gmail",
             "3 / 4 / 5-day automated in-thread follow-ups",
-            "Voice note edits & HITL approval cards",
+            "Voice note edits & 1-tap approval cards",
         ],
     ),
     PlanTier.JOB_PRO: PlanEntitlement(
@@ -107,7 +107,7 @@ PLAN_ENTITLEMENTS: dict[PlanTier, PlanEntitlement] = {
         sendblue_enabled=True,
         features=[
             "Up to 15 founder emails/day with warm-up protection",
-            "Custom email_types playbooks & auto-highlighted previews",
+            "Custom outreach playbooks & auto-highlighted previews",
             "60-second Reply Prep Briefs & PDF resume attachments",
         ],
     ),

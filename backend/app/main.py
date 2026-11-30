@@ -435,6 +435,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         and "outreach_dev_password" in settings.database_url
     ):
         logger.warning("insecure_default_database_password", app_env=settings.app_env)
+    if settings.app_env in {"staging", "production"} and not (
+        settings.resend_api_key and settings.resend_api_key.get_secret_value().strip()
+    ):
+        logger.warning("resend_api_key_unconfigured", app_env=settings.app_env)
 
     engine = create_async_engine(
         settings.database_url,

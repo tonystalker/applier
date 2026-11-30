@@ -257,12 +257,47 @@ async def test_oauth_callbacks_redirect_browsers_and_resume_upload_sanitizes_fil
             assert s_cancel.status_code == 302
             assert s_cancel.headers["location"] == "https://app.outreach.example/?slack=cancelled"
 
+            # Expired/unknown OAuth state in browser redirects cleanly instead of raw JSON 400
+            g_expired = await api.get(
+                "/api/v1/oauth/google/callback",
+                params={"state": "expired-state", "code": "abc"},
+                headers={"Accept": "text/html,application/xhtml+xml"},
+            )
+            assert g_expired.status_code == 302
+            assert g_expired.headers["location"] == "https://app.outreach.example/?gmail=error"
+
+            s_expired = await api.get(
+                "/api/v1/oauth/slack/callback",
+                params={"state": "expired-state", "code": "abc"},
+                headers={"Accept": "text/html,application/xhtml+xml"},
+            )
+            assert s_expired.status_code == 302
+            assert s_expired.headers["location"] == "https://app.outreach.example/?slack=error"
+
             ml = await api.post("/api/v1/auth/magic-link", json={"email": "alice@example.com"})
             verify = await api.post(
                 "/api/v1/auth/verify",
                 json={"email": "alice@example.com", "code": ml.json()["dev_code"]},
             )
             token = verify.json()["access_token"]
+
+            channels_resp = await api.get(
+                "/api/v1/dashboard/channels",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert channels_resp.status_code == 200
+            channels_blob = json.dumps(channels_resp.json())
+            assert "Block Kit" not in channels_blob
+            assert "API cost" not in channels_blob
+
+            billing_resp = await api.get(
+                "/api/v1/dashboard/billing",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert billing_resp.status_code == 200
+            billing_blob = json.dumps(billing_resp.json())
+            assert "email_types" not in billing_blob
+            assert "HITL" not in billing_blob
 
             pdf_bytes = build_minimal_pdf("Alice Systems Engineer")
             upload = await api.post(

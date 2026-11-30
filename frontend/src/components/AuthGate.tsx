@@ -4,6 +4,10 @@ import { useState } from "react";
 import { ArrowRight, Lock, Mail, ShieldCheck, Sparkles } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import type { VerifyAuthResponse } from "@/lib/types";
+import { Alert } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 
 interface AuthGateProps {
   onAuthenticated: (auth: VerifyAuthResponse) => void;
@@ -18,7 +22,6 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
   const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
   const [showHeroName, setShowHeroName] = useState(false);
 
   async function handleRequestCode(e: React.FormEvent) {
@@ -63,20 +66,20 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
       id="sign-in"
       className={
         variant === "hero"
-          ? "bg-white rounded-[24px] sm:rounded-[28px] border border-[#e3e1dc] p-3 sm:p-4 shadow-[0_20px_50px_-15px_rgba(11,11,12,0.12)] max-w-3xl"
-          : "bg-white py-8 px-6 shadow-[0_20px_50px_-15px_rgba(11,11,12,0.1)] border border-[#ececec] rounded-[20px]"
+          ? "bg-white rounded-[24px] sm:rounded-[28px] border border-[var(--border-subtle)] p-3 sm:p-4 shadow-[0_24px_60px_-18px_rgba(11,11,12,0.14)] max-w-3xl"
+          : "bg-white py-8 px-6 shadow-[0_24px_60px_-18px_rgba(11,11,12,0.12)] border border-[var(--border-subtle)] rounded-[22px]"
       }
     >
       {step === "email" ? (
         <form onSubmit={handleRequestCode} className="space-y-3">
           {variant === "hero" ? (
             <div className="space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-2xl sm:rounded-full border border-[#dcdad4] bg-[#fafaf8] p-1.5 focus-within:border-[#3064f2] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#3064f2]/10 transition">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-2xl sm:rounded-full border border-[var(--border-strong)] bg-[var(--surface-input)] p-1.5 focus-within:border-[var(--cobalt-600)] focus-within:bg-white focus-within:ring-4 focus-within:ring-[var(--cobalt-600)]/10 transition">
                 <label htmlFor="auth-email" className="sr-only">
                   Work or Personal Email
                 </label>
                 <div className="flex items-center gap-2.5 flex-1 min-w-0 px-3">
-                  <Mail className="w-4 h-4 text-[#8c8c96] shrink-0" />
+                  <Mail className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />
                   <input
                     id="auth-email"
                     type="email"
@@ -84,17 +87,18 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@company.com"
-                    className="w-full min-w-0 bg-transparent py-2 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:outline-none"
+                    className="w-full min-w-0 bg-transparent py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                   />
                 </div>
-                <button
+                <Button
                   type="submit"
                   disabled={busy}
-                  className="btn-cobalt shrink-0 inline-flex justify-center items-center gap-1.5 rounded-xl sm:rounded-full px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  size="pill"
+                  className="rounded-xl sm:rounded-full shrink-0"
                 >
                   <span>{busy ? "Sending..." : "Continue with Magic Code"}</span>
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
+                </Button>
               </div>
 
               {showHeroName ? (
@@ -102,39 +106,39 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
                   <label htmlFor="auth-name" className="sr-only">
                     Full Name (optional)
                   </label>
-                  <input
+                  <Input
                     id="auth-name"
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Full Name (optional, e.g. Alex Rivera)"
-                    className="flex-1 rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2 text-xs text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
+                    className="flex-1 text-xs"
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => {
                       setShowHeroName(false);
                       setFullName("");
                     }}
-                    className="text-[11px] font-medium text-[#5c5c66] hover:text-[#0b0b0c] self-start sm:self-auto px-2 py-1 cursor-pointer"
+                    className="self-start sm:self-auto text-[11px]"
                   >
                     Hide
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 text-[11px] text-[#5c5c66]">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 text-[11px] text-[var(--ink-secondary)]">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] font-medium text-[#0b0b0c]">
+                    <Badge variant="neutral" className="text-[var(--ink-primary)]">
                       No password signup
-                    </span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#e6f4ea] text-[#137333] font-medium">
-                      Approval required
-                    </span>
+                    </Badge>
+                    <Badge variant="success">Approval required</Badge>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowHeroName(true)}
-                    className="text-[11px] font-medium text-[#3064f2] hover:underline cursor-pointer"
+                    className="text-[11px] font-semibold text-[var(--cobalt-600)] hover:underline cursor-pointer"
                   >
                     + Add full name
                   </button>
@@ -146,138 +150,127 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
               <div>
                 <label
                   htmlFor="auth-email"
-                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
                 >
                   Work or Personal Email
                 </label>
-                <input
+                <Input
                   id="auth-email"
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@company.com"
-                  className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
+                  className="mt-1.5 py-2.5"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="auth-name"
-                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+                  className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
                 >
                   Full Name (optional)
                 </label>
-                <input
+                <Input
                   id="auth-name"
                   type="text"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Alex Rivera"
-                  className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm text-[#0b0b0c] placeholder:text-[#8c8c96] focus:border-[#3064f2] focus:bg-white focus:outline-none transition"
+                  className="mt-1.5 py-2.5"
                 />
               </div>
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full btn-cobalt inline-flex justify-center items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
+              <Button type="submit" disabled={busy} className="w-full py-2.5">
                 <Mail className="w-4 h-4 shrink-0" />
                 <span>{busy ? "Sending..." : "Continue with Magic Code"}</span>
-              </button>
+              </Button>
             </div>
           )}
 
           {error && (
-            <p
-              role="alert"
-              className="text-xs font-medium text-[#b3261e] bg-[#fdecea] border border-[#b3261e]/15 rounded-xl px-3 py-2"
-            >
-              {error}
-            </p>
+            <Alert variant="danger" role="alert" className="py-2 text-xs">
+              <span>{error}</span>
+            </Alert>
           )}
         </form>
       ) : (
         <form onSubmit={handleVerify} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#5c5c66]">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--ink-secondary)]">
             <span>
               Enter the 6-digit sign-in code sent to{" "}
-              <span className="font-semibold text-[#0b0b0c]">{email}</span>.
+              <span className="font-semibold text-[var(--ink-primary)]">{email}</span>.
             </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#e6f4ea] text-[#137333] text-xs font-semibold">
+            <Badge variant="success">
               <ShieldCheck className="w-3.5 h-3.5" />
               Single-use code
-            </span>
+            </Badge>
           </div>
 
           {devCodeHint && (
-            <div className="rounded-xl bg-[#feefc3] border border-[#8a5300]/20 px-3.5 py-2 text-xs text-[#8a5300]">
-              Local dev code: <strong className="font-mono tracking-wider">{devCodeHint}</strong>
-            </div>
+            <Alert variant="warning" className="py-2 text-xs">
+              <span>
+                Local dev code:{" "}
+                <strong className="font-mono tracking-wider">{devCodeHint}</strong>
+              </span>
+            </Alert>
           )}
 
           <div>
             <label
               htmlFor="auth-code"
-              className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[#5c5c66]"
+              className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]"
             >
               6-Digit Verification Code
             </label>
-            <input
+            <Input
               id="auth-code"
               type="text"
               required
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="123456"
-              className="mt-1.5 w-full rounded-xl border border-[#dcdad4] bg-[#fafaf8] px-3.5 py-2.5 text-sm font-mono tracking-[0.25em] text-[#0b0b0c] focus:border-[#3064f2] focus:bg-white focus:outline-none"
+              className="mt-1.5 py-2.5 font-mono tracking-[0.25em]"
             />
           </div>
 
           {error && (
-            <p
-              role="alert"
-              className="text-xs font-medium text-[#b3261e] bg-[#fdecea] border border-[#b3261e]/15 rounded-xl px-3 py-2"
-            >
-              {error}
-            </p>
+            <Alert variant="danger" role="alert" className="py-2 text-xs">
+              <span>{error}</span>
+            </Alert>
           )}
 
           <div className="flex gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
               onClick={() => {
                 setError(null);
                 setStep("email");
               }}
-              className="px-4 py-2.5 rounded-xl border border-[#dcdad4] text-sm font-medium text-[#0b0b0c] hover:bg-[#f5f4f1] transition cursor-pointer"
             >
               Back
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="flex-1 btn-cobalt inline-flex justify-center items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
-            >
+            </Button>
+            <Button type="submit" disabled={busy} className="flex-1 py-2.5">
               <Sparkles className="w-4 h-4" />
               {busy ? "Verifying..." : "Verify & Enter Workspace"}
-            </button>
+            </Button>
           </div>
         </form>
       )}
 
-      <div className="mt-3.5 pt-3 border-t border-[#ececec] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c5c66]">
+      <div className="mt-3.5 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
         <div className="flex items-center gap-1.5">
-          <Lock className="w-3.5 h-3.5 text-[#137333] shrink-0" />
+          <Lock className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0" />
           <span>Encrypted email access</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <ShieldCheck className="w-3.5 h-3.5 text-[#137333] shrink-0" />
+          <ShieldCheck className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0" />
           <span>Minimal permissions</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Sparkles className="w-3.5 h-3.5 text-[#3064f2] shrink-0" />
+          <Sparkles className="w-3.5 h-3.5 text-[var(--cobalt-600)] shrink-0" />
           <span>Built-in warm-up limits</span>
         </div>
       </div>
@@ -289,18 +282,18 @@ export function AuthGate({ onAuthenticated, variant = "standalone" }: AuthGatePr
   }
 
   return (
-    <div className="min-h-screen bg-[#f5f4f1] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[var(--surface-stone)] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-lg">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-[#ececec] text-[#0b0b0c] text-xs font-semibold mb-4 shadow-2xs">
-          <span className="h-2 w-2 rounded-full bg-[#137333]" />
+        <Badge variant="paper" className="mb-4 px-3 py-1 text-xs text-[var(--ink-primary)] shadow-2xs">
+          <span className="h-2 w-2 rounded-full bg-[var(--success-ink)]" />
           Nothing sends without your approval
-        </div>
-        <h1 className="font-editorial text-4xl sm:text-5xl text-[#0b0b0c] leading-[1.06]">
+        </Badge>
+        <h1 className="font-editorial text-4xl sm:text-5xl text-[var(--ink-primary)] leading-[1.06]">
           Welcome to Outreach Copilot
         </h1>
-        <p className="mt-3 text-sm text-[#5c5c66] leading-relaxed">
-          Connect your Gmail safely, switch between Job Hunt &amp; Product Marketing,
-          tailor your outreach playbooks, and pick iMessage, Slack, or Telegram as your daily copilot.
+        <p className="mt-3 text-sm text-[var(--ink-secondary)] leading-relaxed">
+          Connect your Gmail safely, switch between Job Hunt &amp; Product Marketing, tailor your
+          outreach playbooks, and pick iMessage, Slack, or Telegram as your daily copilot.
         </p>
       </div>
 

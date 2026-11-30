@@ -178,6 +178,9 @@ async def google_oauth_callback(
 
     consumed = await state_store.consume_state(state)
     if consumed is None:
+        if is_browser:
+            target = f"{settings.frontend_url.rstrip('/')}/?gmail=error"
+            return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or expired Google OAuth state.",
@@ -199,6 +202,9 @@ async def google_oauth_callback(
     try:
         tokens = await oauth_service.exchange_code(code=code)
     except GoogleOAuthError as exc:
+        if is_browser:
+            target = f"{settings.frontend_url.rstrip('/')}/?gmail=error"
+            return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=str(exc),

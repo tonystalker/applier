@@ -4,6 +4,10 @@ import { useState } from "react";
 import { Check, CreditCard, Shield } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import type { BillingSummaryResponse, PlanTier } from "@/lib/types";
+import { Alert } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card } from "./ui/card";
 
 interface BillingPanelProps {
   token: string | null;
@@ -29,27 +33,33 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-[20px] border border-[#ececec] p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <Card className="p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-[#0b0b0c] flex items-center gap-2 font-display">
-            <CreditCard className="w-5 h-5 text-[#3064f2]" />
+          <h2 className="text-lg font-semibold text-[var(--ink-primary)] flex items-center gap-2 font-display">
+            <CreditCard className="w-5 h-5 text-[var(--cobalt-600)]" />
             Plans &amp; Billing
           </h2>
-          <p className="text-sm text-[#5c5c66] mt-1">
+          <p className="text-sm text-[var(--ink-secondary)] mt-1">
             Current plan:{" "}
-            <strong className="text-[#0b0b0c]">{billing.current_entitlement.name}</strong> (
-            {billing.current_entitlement.daily_send_limit} Gmail sends/day). US sales tax &amp; EU
+            <strong className="text-[var(--ink-primary)]">
+              {billing.current_entitlement.name}
+            </strong>{" "}
+            ({billing.current_entitlement.daily_send_limit} Gmail sends/day). US sales tax &amp; EU
             VAT are handled automatically at checkout.
           </p>
         </div>
-        <div className="inline-flex items-center gap-1 rounded-xl bg-[#f5f4f1] border border-[#ececec] p-1">
+        <div
+          className="inline-flex items-center gap-1 rounded-xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-1"
+          role="group"
+          aria-label="Checkout partner"
+        >
           <button
             type="button"
             onClick={() => setProvider("dodo")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
               provider === "dodo"
-                ? "bg-[#080a0f] text-white shadow-xs"
-                : "text-[#5c5c66] hover:text-[#0b0b0c]"
+                ? "bg-[var(--obsidian-950)] text-white shadow-xs"
+                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
             Dodo Payments
@@ -59,22 +69,19 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
             onClick={() => setProvider("paddle")}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
               provider === "paddle"
-                ? "bg-[#080a0f] text-white shadow-xs"
-                : "text-[#5c5c66] hover:text-[#0b0b0c]"
+                ? "bg-[var(--obsidian-950)] text-white shadow-xs"
+                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
             }`}
           >
             Paddle
           </button>
         </div>
-      </div>
+      </Card>
 
       {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-2xl bg-[#fdecea] border border-[#b3261e]/15 px-4 py-3 text-sm font-medium text-[#b3261e]"
-        >
+        <Alert variant="danger" role="alert">
           {errorMessage}
-        </div>
+        </Alert>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -82,72 +89,67 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
           const isCurrent = plan.tier === billing.current_entitlement.tier;
           const isFeaturedDark = plan.tier === "JOB_PRO" || plan.tier === "GROWTH";
           return (
-            <div
+            <Card
               key={plan.tier}
-              className={
-                isFeaturedDark
-                  ? `obsidian-card-elevated p-5 flex flex-col justify-between gap-4 text-white ${
-                      isCurrent ? "border-[#f5c46b]/70 ring-1 ring-[#f5c46b]/40" : ""
-                    }`
-                  : `bg-white rounded-[20px] border p-5 shadow-2xs flex flex-col justify-between gap-4 ${
-                      isCurrent ? "border-[#3064f2] ring-1 ring-[#3064f2]/40" : "border-[#ececec]"
-                    }`
-              }
+              variant={isFeaturedDark ? "obsidianElevated" : "light"}
+              className={`p-5 flex flex-col justify-between gap-4 ${
+                isCurrent
+                  ? isFeaturedDark
+                    ? "border-[var(--gold-accent)]/70 ring-1 ring-[var(--gold-accent)]/40"
+                    : "border-[var(--cobalt-600)] ring-1 ring-[var(--cobalt-600)]/40"
+                  : ""
+              }`}
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <h3
                     className={`text-base font-semibold ${
-                      isFeaturedDark ? "text-white" : "text-[#0b0b0c]"
+                      isFeaturedDark ? "text-white" : "text-[var(--ink-primary)]"
                     }`}
                   >
                     {plan.name}
                   </h3>
                   {isCurrent ? (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                        isFeaturedDark
-                          ? "bg-[#f5c46b]/15 text-[#f5c46b] border border-[#f5c46b]/30"
-                          : "bg-[#e6f4ea] text-[#137333]"
-                      }`}
-                    >
-                      Current
-                    </span>
+                    <Badge variant={isFeaturedDark ? "darkGold" : "success"}>Current</Badge>
                   ) : plan.tier === "JOB_PRO" ? (
-                    <span className="px-2 py-0.5 rounded-full bg-[#f5c46b]/15 text-[#f5c46b] text-[11px] font-semibold">
-                      Popular
-                    </span>
+                    <Badge variant="darkGold">Popular</Badge>
                   ) : null}
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span
                     className={`text-2xl font-bold tabular-nums ${
-                      isFeaturedDark ? "text-white" : "text-[#0b0b0c]"
+                      isFeaturedDark ? "text-white" : "text-[var(--ink-primary)]"
                     }`}
                   >
                     {plan.price_display}
                   </span>
-                  <span className={`text-xs ${isFeaturedDark ? "text-slate-400" : "text-[#5c5c66]"}`}>
+                  <span
+                    className={`text-xs ${
+                      isFeaturedDark ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
                     / {plan.billing_interval}
                   </span>
                 </div>
                 <div
                   className={`mt-2 text-xs font-semibold tabular-nums ${
-                    isFeaturedDark ? "text-[#b8c5ff]" : "text-[#3064f2]"
+                    isFeaturedDark ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
                   }`}
                 >
                   {plan.daily_send_limit} sends/day • {plan.max_workspaces} workspace(s)
                 </div>
                 <ul
                   className={`mt-4 space-y-2 text-xs ${
-                    isFeaturedDark ? "text-slate-300" : "text-[#5c5c66]"
+                    isFeaturedDark ? "text-slate-300" : "text-[var(--ink-secondary)]"
                   }`}
                 >
                   {plan.features.map((feat) => (
                     <li key={feat} className="flex items-start gap-1.5">
                       <Check
                         className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                          isFeaturedDark ? "text-[#b8c5ff]" : "text-[#137333]"
+                          isFeaturedDark
+                            ? "text-[var(--cobalt-tint)]"
+                            : "text-[var(--success-ink)]"
                         }`}
                       />
                       <span>{feat}</span>
@@ -157,25 +159,26 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
               </div>
 
               {plan.tier !== "FREE" && !isCurrent ? (
-                <button
+                <Button
                   type="button"
+                  size="sm"
                   disabled={busyTier !== null}
                   onClick={() => handleCheckout(plan.tier)}
-                  className="w-full btn-cobalt rounded-xl px-3 py-2 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                  className="w-full rounded-xl py-2"
                 >
                   {busyTier === plan.tier ? "Creating checkout..." : `Upgrade to ${plan.name}`}
-                </button>
+                </Button>
               ) : (
                 <div
                   className={`inline-flex items-center gap-1.5 text-xs ${
-                    isFeaturedDark ? "text-slate-400" : "text-[#8c8c96]"
+                    isFeaturedDark ? "text-slate-400" : "text-[var(--ink-muted)]"
                   }`}
                 >
                   <Shield className="w-3.5 h-3.5" />
                   {isCurrent ? "Current plan" : "Included free plan"}
                 </div>
               )}
-            </div>
+            </Card>
           );
         })}
       </div>

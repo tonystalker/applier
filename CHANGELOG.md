@@ -733,3 +733,19 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
   - Hardened `Dockerfile` (non-root `appuser`, `alembic.ini`, `HEALTHCHECK`, `--proxy-headers`), added production-only `prod-deps` + non-root `.next` ownership in `frontend/Dockerfile`, and updated `docker-compose.yml` (`required: false` `.env`, `migrate`, `frontend`, and full background worker fleet).
   - Extracted `frontend/src/lib/labels.ts` to format plan tiers, channel names, Gmail permission badges, and playbook titles without exposing raw enums, OAuth scope URLs, or provider names (`SENDBLUE`, `JOB_PRO`, `Phase 3`) in the dashboard; fixed comparison-table `border-separate` corner rendering and refined hero/pricing/footer polish in `LandingPage.tsx`.
 - **Tests:** Added `tests/integration/test_production_hardening.py`, wildcard CORS test in `tests/unit/test_config.py`, and copy/placeholder/notice/zero-jargon dashboard assertions in `frontend/tests/TrustDashboard.test.tsx`.
+
+---
+
+## [UI Design System, Palette & Production Hardening] — Radix UI Primitives & End-to-End Polish (2026-11-30)
+
+### 1. What Was Built
+- **Connected Accessible UI Library & Unified Color Palette (`frontend/`):**
+  - Installed `@radix-ui/react-tabs`, `@radix-ui/react-accordion`, `@radix-ui/react-slot`, `class-variance-authority`, `clsx`, and `tailwind-merge`.
+  - Standardized semantic color palette tokens in `frontend/src/app/globals.css` (`--surface-paper`, `--surface-stone`, `--surface-input`, `--obsidian-950/900/850`, `--cobalt-500/600`, `--cobalt-tint`, `--peach-highlight`, `--gold-accent`, and semantic success/warning/danger/info surfaces) and built reusable primitives under `frontend/src/components/ui/` (`button.tsx`, `badge.tsx`, `card.tsx`, `input.tsx`, `alert.tsx`, `tabs.tsx`, `accordion.tsx`) + `frontend/src/lib/utils.ts`.
+  - Upgraded `LandingPage.tsx`, `AuthGate.tsx`, `TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `LedgerAnalytics.tsx`, `ChannelSelector.tsx`, and `BillingPanel.tsx` onto the unified UI primitives and palette; wired Radix `Tabs` for the Live Product Timeline (now adapting dynamically across `Job Hunt` and `Product Marketing` preview modes) and Radix `Accordion` for the FAQ.
+- **Zero-Jargon & Onboarding Readiness Fixes (`frontend/` + `backend/`):**
+  - Fixed `OnboardingAssessment` mapping in `frontend/src/lib/types.ts` and `OnboardingView.tsx` to read `next_prompt` and `completion_ratio` from the backend, added `formatOnboardingField()` in `frontend/src/lib/labels.ts` so internal field keys (`target_roles_or_icp`, `locations_or_exclusions`) never leak to the UI, and exposed Preferred Locations and Product Value Proposition fields in the Onboarding form.
+  - Removed remaining internal terms from backend API responses (`email_types`, `HITL` in `backend/app/domain/billing.py`; `Block Kit`, `API cost` in `backend/app/api/dashboard.py`) and sample copy (`Bitcask`/`WAL`/`KV`).
+- **Backend OAuth & Startup Hardening (`backend/`):**
+  - Added graceful browser `302` redirects (`?gmail=error`, `?slack=error`) on expired/invalid OAuth state or upstream token exchange failures in `oauth_google.py` and `webhooks/slack.py` (while keeping JSON 400/502 errors for API callers), handled those query flags in `TrustDashboard.tsx`, and added a startup warning log when `RESEND_API_KEY` is missing in staging/production (`main.py`).
+- **Tests:** Extended `tests/integration/test_production_hardening.py` and `frontend/tests/TrustDashboard.test.tsx`.

@@ -542,4 +542,45 @@ describe("TrustDashboard", () => {
     );
     expect(window.location.search).toBe("");
   });
+
+  it("formats incomplete onboarding fields without raw enum slugs, opens FAQ accordion, and handles OAuth error redirects", async () => {
+    vi.mocked(apiClient.getOverview).mockResolvedValueOnce({
+      ...mockOverview,
+      onboarding: {
+        workspace_mode: "JOB_HUNT",
+        is_complete: false,
+        completed_fields: ["active_links"],
+        missing_fields: ["target_roles_or_icp", "locations_or_exclusions", "sign_off"],
+        completion_ratio: 0.2,
+        next_prompt: "What target roles should I pitch you for?",
+      },
+    });
+
+    // 1. Landing page Radix Accordion interaction
+    const { unmount } = render(<TrustDashboard />);
+    const faqButton = screen.getByRole("button", {
+      name: /Does Outreach Copilot ever send an email without my approval\?/i,
+    });
+    fireEvent.click(faqButton);
+    expect(
+      screen.getByText(/Every cold email pauses and waits for your explicit 1-tap approval/i)
+    ).toBeInTheDocument();
+    unmount();
+
+    // 2. Dashboard incomplete onboarding + ?gmail=error notice
+    window.history.replaceState({}, "", "/?gmail=error");
+    window.localStorage.setItem("outreach_copilot_token", "tok_incomplete");
+    render(<TrustDashboard />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/Gmail authorization expired or could not be completed/i)
+      ).toBeInTheDocument()
+    );
+    expect(screen.getByText(/What target roles should I pitch you for\?/i)).toBeInTheDocument();
+    expect(screen.getByText("Target roles or personas")).toBeInTheDocument();
+    expect(screen.getByText("Locations or exclusions")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("target_roles_or_icp");
+    expect(document.body.textContent).not.toContain("locations_or_exclusions");
+  });
 });

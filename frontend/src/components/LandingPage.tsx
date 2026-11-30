@@ -5,7 +5,6 @@ import {
   ArrowRight,
   ArrowUpRight,
   Check,
-  ChevronDown,
   FileText,
   Lock,
   Mail,
@@ -19,6 +18,17 @@ import {
 } from "lucide-react";
 import type { VerifyAuthResponse, WorkspaceMode } from "@/lib/types";
 import { AuthGate } from "./AuthGate";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "./ui/accordion";
+import { Alert } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card } from "./ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
 interface LandingPageProps {
   onAuthenticated: (auth: VerifyAuthResponse) => void;
@@ -29,96 +39,187 @@ interface LandingPageProps {
 
 type TimelineKey = "immediately" | "five_min" | "week_one";
 
-const TIMELINE_SCENES: Record<
-  TimelineKey,
-  {
-    badge: string;
-    title: string;
-    needsYou: number;
-    subtitle: string;
-    items: { label: string; detail: string; status: string; tone: "lavender" | "gold" | "green" }[];
-  }
-> = {
-  immediately: {
-    badge: "Immediately",
-    title: "Distill your links & resume into verified Proof Cards",
-    needsYou: 0,
-    subtitle:
-      "Drop your GitHub, portfolio, or product docs. We turn your real work into concise Proof Cards with verifiable source links.",
-    items: [
-      {
-        label: "github.com/alex/bitcask-go",
-        detail: "100k ops/sec Go storage engine • 412 stars • v1.4 release",
-        status: "2 Proof Cards",
-        tone: "green",
-      },
-      {
-        label: "alexrivera.dev/raft-notes",
-        detail: "Distributed consensus benchmark + failure-recovery trace",
-        status: "Verified URL",
-        tone: "lavender",
-      },
-      {
-        label: "Alex_Rivera_CV.pdf",
-        detail: "4,180 chars indexed • Attached only when you toggle Resume ON",
-        status: "Encrypted",
-        tone: "gold",
-      },
-    ],
+interface SceneItem {
+  label: string;
+  detail: string;
+  status: string;
+  tone: "lavender" | "gold" | "green";
+}
+
+interface TimelineScene {
+  badge: string;
+  title: string;
+  needsYou: number;
+  subtitle: string;
+  items: SceneItem[];
+}
+
+const TIMELINE_SCENES_BY_MODE: Record<WorkspaceMode, Record<TimelineKey, TimelineScene>> = {
+  JOB_HUNT: {
+    immediately: {
+      badge: "Immediately",
+      title: "Distill your links & resume into verified Proof Cards",
+      needsYou: 0,
+      subtitle:
+        "Drop your GitHub, portfolio, or case studies. We turn your real work into concise Proof Cards with verifiable source links.",
+      items: [
+        {
+          label: "github.com/alex/fast-store",
+          detail: "100k ops/sec open-source storage engine • 412 stars • v1.4 release",
+          status: "2 Proof Cards",
+          tone: "green",
+        },
+        {
+          label: "alexrivera.dev/scaling-notes",
+          detail: "Distributed consensus benchmark + failure-recovery trace",
+          status: "Verified URL",
+          tone: "lavender",
+        },
+        {
+          label: "Alex_Rivera_CV.pdf",
+          detail: "4,180 chars indexed • Attached only when you toggle Resume ON",
+          status: "Encrypted",
+          tone: "gold",
+        },
+      ],
+    },
+    five_min: {
+      badge: "About 5 minutes",
+      title: "Morning Drop arrives in iMessage, Slack, or Telegram",
+      needsYou: 3,
+      subtitle:
+        "Only verified contacts with a public source link make the cut. Zero guessed addresses. Nothing leaves your Gmail until you tap Approve.",
+      items: [
+        {
+          label: "Acme AI (YC W25) — Jane Founder",
+          detail: "Source: yc.com/companies/acme-ai • Observation: v0.9 release latency note",
+          status: "Needs you",
+          tone: "gold",
+        },
+        {
+          label: "Vektor Labs — CTO",
+          detail: "Source: vektorlabs.dev/about • 14-day outreach check: 1/3 slots",
+          status: "Needs you",
+          tone: "gold",
+        },
+        {
+          label: "Natural Send Pacing",
+          detail: "4–12 min spaced delivery • Warm-up Day 2 cap: 3/day",
+          status: "Armed",
+          tone: "lavender",
+        },
+      ],
+    },
+    week_one: {
+      badge: "Week 1 onward",
+      title: "Smart reply detection & Playbook performance",
+      needsYou: 1,
+      subtitle:
+        "Automatic detection for founder replies, your manual Gmail replies, out-of-office return dates, and bounces with automatic co-founder recovery.",
+      items: [
+        {
+          label: "Founder Technical Pitch",
+          detail: "18 sent • 7 founder replies • Auto-highlighted observation hook",
+          status: "38.9% reply",
+          tone: "green",
+        },
+        {
+          label: "Short Audit",
+          detail: "17 sent • 5 founder replies • Day +3/+7/+12 fresh-proof follow-ups",
+          status: "29.4% reply",
+          tone: "lavender",
+        },
+        {
+          label: "OOO & Bounce Recovery",
+          detail: "1 thread paused until Dec 4 • 1 bounce routed to verified co-founder",
+          status: "Auto-handled",
+          tone: "gold",
+        },
+      ],
+    },
   },
-  five_min: {
-    badge: "About 5 minutes",
-    title: "Morning Drop arrives in iMessage, Slack, or Telegram",
-    needsYou: 3,
-    subtitle:
-      "Only verified contacts with a public source link make the cut. Zero guessed addresses. Nothing leaves your Gmail until you tap Approve.",
-    items: [
-      {
-        label: "Acme AI (YC W25) — Jane Founder",
-        detail: "Source: yc.com/companies/acme-ai • Micro-audit: v0.9 query latency",
-        status: "Needs you",
-        tone: "gold",
-      },
-      {
-        label: "Vektor Labs — CTO",
-        detail: "Source: vektorlabs.dev/about • 14-day outreach check: 1/3 slots",
-        status: "Needs you",
-        tone: "gold",
-      },
-      {
-        label: "Natural Send Pacing",
-        detail: "4–12 min spaced delivery • Warm-up Day 2 cap: 3/day",
-        status: "Armed",
-        tone: "lavender",
-      },
-    ],
-  },
-  week_one: {
-    badge: "Week 1 onward",
-    title: "Smart reply detection & Playbook performance",
-    needsYou: 1,
-    subtitle:
-      "Automatic detection for founder replies, your manual Gmail replies, out-of-office return dates, and bounces with automatic co-founder recovery.",
-    items: [
-      {
-        label: "Founder Technical Pitch",
-        detail: "18 sent • 7 founder replies • Auto-highlighted micro-audit hook",
-        status: "38.9% reply",
-        tone: "green",
-      },
-      {
-        label: "Short Audit",
-        detail: "17 sent • 5 founder replies • Day +3/+7/+12 fresh-proof follow-ups",
-        status: "29.4% reply",
-        tone: "lavender",
-      },
-      {
-        label: "OOO & Bounce Recovery",
-        detail: "1 thread paused until Dec 4 • 1 bounce routed to verified co-founder",
-        status: "Auto-handled",
-        tone: "gold",
-      },
-    ],
+  PRODUCT_MARKETING: {
+    immediately: {
+      badge: "Immediately",
+      title: "Distill your product docs & case studies into Proof Cards",
+      needsYou: 0,
+      subtitle:
+        "Drop your product homepage, changelog, or customer case studies. We turn live buyer outcomes into concise Proof Cards with verifiable links.",
+      items: [
+        {
+          label: "tracepilot.dev/case/vektor",
+          detail: "48% fewer flaky test reruns • Customer quote + live metric",
+          status: "2 Proof Cards",
+          tone: "green",
+        },
+        {
+          label: "tracepilot.dev/changelog",
+          detail: "Zero-config GitHub integration • 90-second sandbox setup",
+          status: "Verified URL",
+          tone: "lavender",
+        },
+        {
+          label: "TracePilot_Overview.pdf",
+          detail: "One-pager indexed • Attached only when a buyer asks for details",
+          status: "Encrypted",
+          tone: "gold",
+        },
+      ],
+    },
+    five_min: {
+      badge: "About 5 minutes",
+      title: "Signal-triggered buyer drops arrive in Slack or iMessage",
+      needsYou: 3,
+      subtitle:
+        "Spot launches, new funding rounds, and team growth triggers, then send personalized notes from your real Gmail only after 1-tap approval.",
+      items: [
+        {
+          label: "Northstar Dev — Head of Eng",
+          detail: "Signal: Product Hunt v2 launch • Verified on northstar.dev/team",
+          status: "Needs you",
+          tone: "gold",
+        },
+        {
+          label: "Beacon Cloud — VP Product",
+          detail: "Signal: $6M Seed announced • 14-day outreach check: 1/3 slots",
+          status: "Needs you",
+          tone: "gold",
+        },
+        {
+          label: "Natural Send Pacing",
+          detail: "4–12 min spaced delivery • Domain warm-up guardrails active",
+          status: "Armed",
+          tone: "lavender",
+        },
+      ],
+    },
+    week_one: {
+      badge: "Week 1 onward",
+      title: "Campaign reply analytics & automatic thread protection",
+      needsYou: 1,
+      subtitle:
+        "See which outreach playbook earns the highest buyer reply rate while automatic out-of-office pauses and bounce recovery protect your domain.",
+      items: [
+        {
+          label: "Product Beta Invite",
+          detail: "18 sent • 7 buyer replies • Launch-day observation hook",
+          status: "38.9% reply",
+          tone: "green",
+        },
+        {
+          label: "B2B Partnership",
+          detail: "19 sent • 5 buyer replies • Day +3/+7/+12 fresh-proof follow-ups",
+          status: "26.3% reply",
+          tone: "lavender",
+        },
+        {
+          label: "OOO & Bounce Recovery",
+          detail: "2 threads paused for buyer return • 1 bounce routed to co-founder",
+          status: "Auto-handled",
+          tone: "gold",
+        },
+      ],
+    },
   },
 };
 
@@ -129,11 +230,11 @@ const FAQ_ITEMS = [
   },
   {
     q: "Why does Gmail only request send and read-only permissions?",
-    a: "We follow strict minimal-permission principles so your inbox stays yours. Your access token is encrypted at rest with automatic key rotation, Calendar availability is strictly optional for Reply Prep Briefs, and you can disconnect in one click.",
+    a: "We follow strict minimal-permission principles so your inbox stays yours. Your access is encrypted at rest with automatic rotation, Calendar availability is strictly optional for Reply Prep Briefs, and you can disconnect in one click.",
   },
   {
     q: "What is the 14-day founder anti-saturation cap?",
-    a: "When multiple members match the same freshly funded startup, we cap outreach to at most 3 high-fit candidates per founder every 14 days and route additional matches to another verified co-founder. That prevents inbox fatigue and protects everyone's deliverability.",
+    a: "When multiple members match the same freshly funded startup, we cap outreach to at most 3 high-fit senders per founder every 14 days and route additional matches to another verified co-founder. That prevents inbox fatigue and protects everyone's deliverability.",
   },
   {
     q: "How does iMessage / RCS linking work in seconds?",
@@ -145,7 +246,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "How do Day +3, +7, and +12 follow-ups avoid repeating the same pitch?",
-    a: "Each conversation tracks which highlights you have already shared. Follow-ups automatically pick an unused Proof Card and reply inline inside your original Gmail thread—stopping the instant you or the founder replies.",
+    a: "Each conversation tracks which highlights you have already shared. Follow-ups automatically pick an unused Proof Card and reply inline inside your original Gmail thread—stopping the instant you or the recipient replies.",
   },
 ];
 
@@ -166,86 +267,80 @@ export function LandingPage({
     }
   }
 
-  const scene = TIMELINE_SCENES[activeScene];
+  const scenes = TIMELINE_SCENES_BY_MODE[previewMode];
+  const scene = scenes[activeScene];
 
   return (
-    <div className="min-h-screen bg-white text-[#0b0b0c] overflow-x-hidden">
+    <div className="min-h-screen bg-[var(--surface-paper)] text-[var(--ink-primary)] overflow-x-hidden">
       {loadError && (
-        <div
+        <Alert
+          variant="warning"
           role="alert"
-          className="bg-[#feefc3] border-b border-[#8a5300]/20 px-4 py-2.5 text-center text-xs font-medium text-[#8a5300] flex flex-wrap items-center justify-center gap-3"
+          className="rounded-none border-x-0 border-t-0 justify-center text-center text-xs py-2.5 flex-wrap"
         >
           <span>{loadError}</span>
-          {onRetrySession && (
-            <button
-              type="button"
-              onClick={onRetrySession}
-              className="px-2.5 py-1 rounded-lg bg-[#080a0f] text-white font-semibold hover:bg-[#192232] transition cursor-pointer"
-            >
-              Retry Workspace
-            </button>
-          )}
-          {onClearSession && (
-            <button
-              type="button"
-              onClick={onClearSession}
-              className="px-2.5 py-1 rounded-lg border border-[#8a5300]/30 bg-white text-[#8a5300] font-semibold hover:bg-[#fafaf8] transition cursor-pointer"
-            >
-              Sign out
-            </button>
-          )}
-        </div>
+          <div className="flex items-center gap-2">
+            {onRetrySession && (
+              <Button type="button" variant="obsidian" size="sm" onClick={onRetrySession}>
+                Retry Workspace
+              </Button>
+            )}
+            {onClearSession && (
+              <Button type="button" variant="outline" size="sm" onClick={onClearSession}>
+                Sign out
+              </Button>
+            )}
+          </div>
+        </Alert>
       )}
 
       {/* Editorial Sticky Navbar */}
-      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-xl border-b border-[#ececec]">
+      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-xl border-b border-[var(--border-subtle)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a href="#hero" className="flex items-center gap-2.5 group shrink-0">
-            <span className="h-8 w-8 rounded-xl bg-[#080a0f] text-white inline-flex items-center justify-center shadow-xs group-hover:scale-[1.03] transition-transform">
-              <ShieldCheck className="w-4 h-4 text-[#b8c5ff]" />
+            <span className="h-8 w-8 rounded-xl bg-[var(--obsidian-950)] text-white inline-flex items-center justify-center shadow-xs group-hover:scale-[1.03] transition-transform">
+              <ShieldCheck className="w-4 h-4 text-[var(--cobalt-tint)]" />
             </span>
-            <span className="font-semibold tracking-tight text-sm sm:text-base text-[#0b0b0c]">
+            <span className="font-semibold tracking-tight text-sm sm:text-base text-[var(--ink-primary)]">
               Outreach Copilot
             </span>
           </a>
 
-          <nav className="hidden lg:flex items-center gap-7 text-xs font-medium text-[#5c5c66]">
-            <a href="#problem-solution" className="hover:text-[#0b0b0c] transition">
+          <nav className="hidden lg:flex items-center gap-7 text-xs font-medium text-[var(--ink-secondary)]">
+            <a href="#problem-solution" className="hover:text-[var(--ink-primary)] transition">
               Why Direct
             </a>
-            <a href="#how-it-works" className="hover:text-[#0b0b0c] transition">
+            <a href="#how-it-works" className="hover:text-[var(--ink-primary)] transition">
               How it works
             </a>
-            <a href="#zero-slop" className="hover:text-[#0b0b0c] transition">
+            <a href="#zero-slop" className="hover:text-[var(--ink-primary)] transition">
               Draft Quality
             </a>
-            <a href="#channels" className="hover:text-[#0b0b0c] transition">
+            <a href="#channels" className="hover:text-[var(--ink-primary)] transition">
               Channels
             </a>
-            <a href="#pricing" className="hover:text-[#0b0b0c] transition">
+            <a href="#pricing" className="hover:text-[var(--ink-primary)] transition">
               Pricing
             </a>
-            <a href="#faq" className="hover:text-[#0b0b0c] transition">
+            <a href="#faq" className="hover:text-[var(--ink-primary)] transition">
               FAQ
             </a>
           </nav>
 
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               onClick={focusSignIn}
-              className="hidden sm:inline-flex px-3.5 py-2 rounded-xl text-xs font-semibold text-[#5c5c66] hover:text-[#0b0b0c] hover:bg-[#f5f4f1] transition cursor-pointer"
+              className="hidden sm:inline-flex px-3.5 py-2"
             >
               Sign in
-            </button>
-            <button
-              type="button"
-              onClick={focusSignIn}
-              className="btn-cobalt inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-            >
+            </Button>
+            <Button type="button" size="sm" onClick={focusSignIn} className="px-4 py-2 rounded-xl">
               <span>Get started</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </Button>
           </div>
         </div>
       </header>
@@ -253,18 +348,18 @@ export function LandingPage({
       {/* Hero Section — Editorial Architectural Canvas */}
       <section
         id="hero"
-        className="relative overflow-hidden hero-grid-bg bg-gradient-to-b from-white via-white to-[#f5f4f1] pt-12 sm:pt-20 pb-16 sm:pb-24 border-b border-[#ececec]"
+        className="relative overflow-hidden hero-grid-bg bg-gradient-to-b from-white via-white to-[var(--surface-stone)] pt-12 sm:pt-20 pb-16 sm:pb-24 border-b border-[var(--border-subtle)]"
       >
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#e6f4ea] border border-[#137333]/15 text-[#137333] text-[11px] sm:text-xs font-semibold shadow-2xs">
-              <span className="h-2 w-2 rounded-full bg-[#137333] animate-pulse shrink-0" />
+            <Badge variant="success" className="px-3 py-1.5 text-[11px] sm:text-xs shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-[var(--success-ink)] animate-pulse shrink-0" />
               <span>Morning Drops live • Zero blind sends</span>
-            </div>
+            </Badge>
 
             {/* Dual-Mode Preview Switcher */}
             <div
-              className="inline-flex rounded-full bg-[#f5f4f1] border border-[#e3e1dc] p-1 shadow-2xs"
+              className="inline-flex rounded-full bg-[var(--surface-stone)] border border-[var(--border-strong)] p-1 shadow-2xs"
               role="group"
               aria-label="Preview workspace mode"
             >
@@ -273,8 +368,8 @@ export function LandingPage({
                 onClick={() => setPreviewMode("JOB_HUNT")}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
                   previewMode === "JOB_HUNT"
-                    ? "bg-[#080a0f] text-white shadow-xs"
-                    : "text-[#5c5c66] hover:text-[#0b0b0c]"
+                    ? "bg-[var(--obsidian-950)] text-white shadow-xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 Job Hunt
@@ -284,8 +379,8 @@ export function LandingPage({
                 onClick={() => setPreviewMode("PRODUCT_MARKETING")}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
                   previewMode === "PRODUCT_MARKETING"
-                    ? "bg-[#080a0f] text-white shadow-xs"
-                    : "text-[#5c5c66] hover:text-[#0b0b0c]"
+                    ? "bg-[var(--obsidian-950)] text-white shadow-xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 Product Marketing
@@ -293,7 +388,7 @@ export function LandingPage({
             </div>
           </div>
 
-          <h1 className="font-editorial text-[38px] sm:text-6xl lg:text-[68px] leading-[1.03] text-[#0b0b0c] max-w-4xl">
+          <h1 className="font-editorial text-[38px] sm:text-6xl lg:text-[68px] leading-[1.03] text-[var(--ink-primary)] max-w-4xl">
             {previewMode === "JOB_HUNT" ? (
               <>
                 Skip the ATS queue. Text your copilot,{" "}
@@ -301,7 +396,7 @@ export function LandingPage({
                   <span className="relative z-10">email the founder.</span>
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 right-0 bottom-1 sm:bottom-1.5 h-3 sm:h-3.5 bg-[#ffd0c4] -z-0 rounded-sm"
+                    className="absolute left-0 right-0 bottom-1 sm:bottom-1.5 h-3 sm:h-3.5 bg-[var(--peach-highlight)] -z-0 rounded-sm"
                   />
                 </span>
               </>
@@ -312,14 +407,14 @@ export function LandingPage({
                   <span className="relative z-10">Close from your real Gmail.</span>
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 right-0 bottom-1 sm:bottom-1.5 h-3 sm:h-3.5 bg-[#ffd0c4] -z-0 rounded-sm"
+                    className="absolute left-0 right-0 bottom-1 sm:bottom-1.5 h-3 sm:h-3.5 bg-[var(--peach-highlight)] -z-0 rounded-sm"
                   />
                 </span>
               </>
             )}
           </h1>
 
-          <p className="mt-6 text-base sm:text-xl text-[#5c5c66] max-w-2xl leading-relaxed font-normal">
+          <p className="mt-6 text-base sm:text-xl text-[var(--ink-secondary)] max-w-2xl leading-relaxed font-normal">
             {previewMode === "JOB_HUNT"
               ? "A voice-first outreach copilot that turns your GitHub, portfolio, and resume into verified founder emails—approved by you in 5 seconds over iMessage, Slack, or Telegram."
               : "Spot launch, YC, and funding triggers, match verified buyer contacts with public sources, and send thoughtful B2B outreach from your real Gmail with 1-tap approval."}
@@ -332,52 +427,55 @@ export function LandingPage({
 
           {/* Metrics Proof Strip */}
           <div className="mt-12 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
                 {previewMode === "JOB_HUNT" ? "34.8%" : "31.4%"}
               </div>
-              <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
+              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
                 {previewMode === "JOB_HUNT"
                   ? "Founder reply rate vs 1.4% ATS forms"
                   : "Signal-triggered reply vs 1.2% blasts"}
               </div>
-            </div>
-            <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
+            </Card>
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
                 4–12 min
               </div>
-              <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
+              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
                 Natural send pacing + inbox warm-up
               </div>
-            </div>
-            <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#0b0b0c] tabular-nums">
+            </Card>
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
                 3 max
               </div>
-              <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
+              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
                 Senders per founder every 14 days
               </div>
-            </div>
-            <div className="card-lift rounded-2xl bg-white border border-[#ececec] p-4 sm:p-5 shadow-2xs">
-              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[#137333] tabular-nums">
+            </Card>
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+              <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--success-ink)] tabular-nums">
                 0 blind sends
               </div>
-              <div className="text-xs font-medium text-[#5c5c66] mt-1.5 leading-snug">
+              <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
                 Explicit human approval before dispatch
               </div>
-            </div>
+            </Card>
           </div>
         </div>
       </section>
 
       {/* Problem vs. Solution — Warm Stone Band */}
-      <section id="problem-solution" className="bg-[#f5f4f1] py-16 sm:py-24 border-b border-[#ececec]">
+      <section
+        id="problem-solution"
+        className="bg-[var(--surface-stone)] py-16 sm:py-24 border-b border-[var(--border-subtle)]"
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-2xl">
-            <span className="inline-flex items-center px-3 py-1 rounded-full bg-white border border-[#ececec] text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5c5c66]">
+            <Badge variant="paper" className="px-3 py-1 uppercase tracking-[0.08em]">
               The Problem vs. Direct Proof
-            </span>
-            <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] mt-3 leading-[1.06]">
+            </Badge>
+            <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] mt-3 leading-[1.06]">
               {previewMode === "JOB_HUNT"
                 ? "Cold forms auto-reject. Verified proof lands in the founder's primary inbox."
                 : "Burner blasts hit spam. Signal-driven proof lands in the buyer's primary inbox."}
@@ -386,52 +484,52 @@ export function LandingPage({
 
           <div className="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Left: ATS Auto-rejected / Blast table */}
-            <div className="card-lift bg-white rounded-[22px] border border-[#ececec] p-6 sm:p-7 shadow-xs flex flex-col justify-between">
+            <Card hoverLift className="p-6 sm:p-7 shadow-xs flex flex-col justify-between">
               <div>
-                <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#ececec]">
+                <div className="flex items-center justify-between gap-2 pb-4 border-b border-[var(--border-subtle)]">
                   <div>
-                    <div className="text-sm font-semibold text-[#0b0b0c]">
+                    <div className="text-sm font-semibold text-[var(--ink-primary)]">
                       {previewMode === "JOB_HUNT"
                         ? "Traditional ATS & Blast Sequencers"
                         : "Spray-and-Pray Outbound Sequencers"}
                     </div>
-                    <div className="text-xs text-[#5c5c66] mt-0.5">
+                    <div className="text-xs text-[var(--ink-secondary)] mt-0.5">
                       {previewMode === "JOB_HUNT"
                         ? "600+ applicants per posting • automated keyword filters"
                         : "Shared burner domains • unverified scraped lists"}
                     </div>
                   </div>
-                  <span className="shrink-0 px-2.5 py-1 rounded-full bg-[#fdecea] text-[#b3261e] text-xs font-semibold">
+                  <Badge variant="danger" className="text-xs">
                     {previewMode === "JOB_HUNT" ? "1.4% reply rate" : "1.2% reply rate"}
-                  </span>
+                  </Badge>
                 </div>
 
-                <div className="mt-4 divide-y divide-[#ececec] text-sm">
+                <div className="mt-4 divide-y divide-[var(--border-subtle)] text-sm">
                   {(previewMode === "JOB_HUNT"
                     ? [
                         {
                           company: "Stripe",
                           role: "Backend Engineer",
                           status: "Auto-rejected (42s)",
-                          tone: "red",
+                          tone: "danger" as const,
                         },
                         {
                           company: "Linear",
                           role: "Product Engineer",
                           status: "No response • 640 queued",
-                          tone: "amber",
+                          tone: "warning" as const,
                         },
                         {
                           company: "Vercel",
                           role: "GTM Engineer",
                           status: "ATS keyword mismatch",
-                          tone: "red",
+                          tone: "danger" as const,
                         },
                         {
                           company: "Cursor",
                           role: "Founding Systems",
                           status: "Stalled in recruiter triage",
-                          tone: "amber",
+                          tone: "warning" as const,
                         },
                       ]
                     : [
@@ -439,108 +537,104 @@ export function LandingPage({
                           company: "Series A SaaS List",
                           role: "2,400 scraped contacts",
                           status: "14% hard bounce rate",
-                          tone: "red",
+                          tone: "danger" as const,
                         },
                         {
                           company: "Burner Domain #3",
                           role: "300 blasts/day",
                           status: "Landed in Promotions",
-                          tone: "amber",
+                          tone: "warning" as const,
                         },
                         {
                           company: "Generic AI Opener",
                           role: "Template personalization",
                           status: "Flagged as template spam",
-                          tone: "red",
+                          tone: "danger" as const,
                         },
                         {
                           company: "Rigid Sequence",
                           role: "Missed OOO return",
                           status: "Follow-up fired blindly",
-                          tone: "amber",
+                          tone: "warning" as const,
                         },
                       ]
                   ).map((row) => (
                     <div key={row.company} className="py-3.5 flex items-center justify-between gap-3">
                       <div>
-                        <div className="font-semibold text-[#0b0b0c]">{row.company}</div>
-                        <div className="text-xs text-[#5c5c66]">{row.role}</div>
+                        <div className="font-semibold text-[var(--ink-primary)]">{row.company}</div>
+                        <div className="text-xs text-[var(--ink-secondary)]">{row.role}</div>
                       </div>
-                      <span
-                        className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                          row.tone === "red"
-                            ? "bg-[#fdecea] text-[#b3261e]"
-                            : "bg-[#feefc3] text-[#8a5300]"
-                        }`}
-                      >
+                      <Badge variant={row.tone} className="text-xs">
                         {row.status}
-                      </span>
+                      </Badge>
                     </div>
                   ))}
                 </div>
               </div>
 
-              <div className="mt-5 pt-4 border-t border-[#ececec] text-xs text-[#5c5c66] flex items-center gap-2">
-                <X className="w-4 h-4 text-[#b3261e] shrink-0" />
+              <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] text-xs text-[var(--ink-secondary)] flex items-center gap-2">
+                <X className="w-4 h-4 text-[var(--danger-ink)] shrink-0" />
                 <span>
-                  Buried beside generic blasts or filtered before a decision-maker ever sees your work.
+                  Buried beside generic blasts or filtered before a decision-maker ever sees your
+                  work.
                 </span>
               </div>
-            </div>
+            </Card>
 
             {/* Right: Founder / Buyer Direct Gmail Thread */}
-            <div className="card-lift bg-white rounded-[22px] border border-[#dcdad4] p-6 sm:p-7 shadow-sm flex flex-col justify-between">
+            <Card
+              hoverLift
+              className="border-[var(--border-strong)] p-6 sm:p-7 shadow-sm flex flex-col justify-between"
+            >
               <div>
-                <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#ececec]">
+                <div className="flex items-center justify-between gap-2 pb-4 border-b border-[var(--border-subtle)]">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="h-9 w-9 rounded-full bg-[#080a0f] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    <span className="h-9 w-9 rounded-full bg-[var(--obsidian-950)] text-white text-xs font-bold flex items-center justify-center shrink-0">
                       {previewMode === "JOB_HUNT" ? "JF" : "MK"}
                     </span>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#0b0b0c] truncate">
+                      <div className="text-sm font-semibold text-[var(--ink-primary)] truncate">
                         {previewMode === "JOB_HUNT"
-                          ? "Re: Go KV storage + Acme v0.9"
+                          ? "Re: Open-source storage engine + Acme v0.9"
                           : "Re: Cut CI flake rate 48% after your launch"}
                       </div>
-                      <div className="text-xs text-[#5c5c66] truncate">
+                      <div className="text-xs text-[var(--ink-secondary)] truncate">
                         {previewMode === "JOB_HUNT"
                           ? "Jane Founder <jane@acme.ai> • Verified via yc.com"
                           : "Maya Kim <maya@northstar.dev> • Verified via Changelog"}
                       </div>
                     </div>
                   </div>
-                  <span className="shrink-0 px-2.5 py-1 rounded-full bg-[#e6f4ea] text-[#137333] text-xs font-semibold">
+                  <Badge variant="success" className="text-xs">
                     Replied in 3h
-                  </span>
+                  </Badge>
                 </div>
 
                 {/* Sent Message */}
-                <div className="mt-4 rounded-2xl bg-[#f5f4f1] border border-[#ececec] p-4 text-xs sm:text-sm text-[#0b0b0c] space-y-2.5 leading-relaxed">
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-[#5c5c66]">
-                    <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#ececec]">
+                <div className="mt-4 rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-4 text-xs sm:text-sm text-[var(--ink-primary)] space-y-2.5 leading-relaxed">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <Badge variant="paper">
                       {previewMode === "JOB_HUNT"
                         ? "Founder Technical Pitch"
                         : "Product Beta Invite"}
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#ececec]">
-                      98 words • Verified proof
-                    </span>
+                    </Badge>
+                    <Badge variant="paper">98 words • Verified proof</Badge>
                   </div>
                   {previewMode === "JOB_HUNT" ? (
                     <>
                       <p>
                         Jane — saw your{" "}
-                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
-                          v0.9 write-ahead log latency note
+                        <span className="bg-[var(--peach-highlight)]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          v0.9 cold-restart latency note
                         </span>{" "}
                         on the Acme changelog.
                       </p>
                       <p>
-                        I just shipped a{" "}
-                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
-                          Bitcask Go KV engine hitting 100k ops/sec
+                        I just shipped an{" "}
+                        <span className="bg-[var(--peach-highlight)]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          open-source storage engine hitting 100k ops/sec
                         </span>{" "}
-                        (<span className="underline text-[#3064f2]">github.com/alex/bitcask-go</span>)
+                        (<span className="underline text-[var(--cobalt-600)]">github.com/alex/fast-store</span>)
                         with zero-copy compaction. Worth sending a 2-minute benchmark diff?
                       </p>
                     </>
@@ -548,27 +642,27 @@ export function LandingPage({
                     <>
                       <p>
                         Maya — congrats on the{" "}
-                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
-                          Northstar v2 SDK launch
+                        <span className="bg-[var(--peach-highlight)]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                          Northstar v2 product launch
                         </span>{" "}
                         on Product Hunt yesterday.
                       </p>
                       <p>
                         We helped{" "}
-                        <span className="bg-[#ffd0c4]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
+                        <span className="bg-[var(--peach-highlight)]/70 px-1 py-0.5 rounded box-decoration-clone font-medium">
                           Vektor cut flaky CI reruns by 48%
                         </span>{" "}
-                        (<span className="underline text-[#3064f2]">tracepilot.dev/case/vektor</span>
-                        ). Want a 90-second sandbox run against your public SDK repo?
+                        (<span className="underline text-[var(--cobalt-600)]">tracepilot.dev/case/vektor</span>
+                        ). Want a 90-second sandbox run against your public repository?
                       </p>
                     </>
                   )}
-                  <p className="text-[#5c5c66]">Best, Alex</p>
+                  <p className="text-[var(--ink-secondary)]">Best, Alex</p>
                 </div>
 
                 {/* Founder / Buyer Reply */}
-                <div className="mt-3 rounded-2xl bg-[#e6f4ea]/65 border border-[#137333]/20 p-4 text-xs sm:text-sm text-[#0b0b0c]">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#137333] mb-1">
+                <div className="mt-3 rounded-2xl bg-[var(--success-bg)]/65 border border-[var(--success-ink)]/20 p-4 text-xs sm:text-sm text-[var(--ink-primary)]">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--success-ink)] mb-1">
                     <span>
                       {previewMode === "JOB_HUNT"
                         ? "Jane Founder • Primary Inbox"
@@ -578,52 +672,56 @@ export function LandingPage({
                   </div>
                   <p>
                     {previewMode === "JOB_HUNT"
-                      ? "“Hey Alex — actually read your Bitcask compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?”"
-                      : "“Hey Alex — CI flake rate jumped right after launch. Happy to test a sandbox run on Thursday afternoon if you send the link.”"}
+                      ? "“Hey Alex — actually read your compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?”"
+                      : "“Hey Alex — test flake rate jumped right after launch. Happy to try a sandbox run on Thursday afternoon if you send the link.”"}
                   </p>
                 </div>
               </div>
 
-              <div className="mt-5 pt-4 border-t border-[#ececec] text-xs text-[#137333] font-medium flex items-center gap-2">
+              <div className="mt-5 pt-4 border-t border-[var(--border-subtle)] text-xs text-[var(--success-ink)] font-medium flex items-center gap-2">
                 <Check className="w-4 h-4 shrink-0" />
                 <span>
                   60-second Reply Prep Brief + 2 calendar-aware reply drafts pushed to your phone.
                 </span>
               </div>
-            </div>
+            </Card>
           </div>
         </div>
       </section>
 
       {/* 4-Step Daily Loop Workflow Cards */}
-      <section className="bg-white py-16 sm:py-24 border-b border-[#ececec]">
+      <section className="bg-white py-16 sm:py-24 border-b border-[var(--border-subtle)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-2xl">
-            <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5c5c66]">
+            <Badge variant="neutral" className="px-3 py-1 uppercase tracking-[0.08em]">
               Voice-First Daily Loop
-            </span>
-            <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] mt-3 leading-[1.06]">
+            </Badge>
+            <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] mt-3 leading-[1.06]">
               Four texts a day. The same sharp copilot across iMessage, Slack, &amp; Telegram.
             </h2>
           </div>
 
           <div className="mt-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {/* Step 1 */}
-            <div className="card-lift rounded-[22px] bg-[#f5f4f1] border border-[#ececec] p-5 flex flex-col justify-between">
+            <Card variant="stone" hoverLift className="p-5 flex flex-col justify-between">
               <div>
-                <div className="text-[11px] font-mono font-semibold tracking-wider text-[#5c5c66]">
+                <div className="text-[11px] font-mono font-semibold tracking-wider text-[var(--ink-secondary)]">
                   STEP 01
                 </div>
-                <h3 className="text-base font-semibold text-[#0b0b0c] mt-1">
+                <h3 className="text-base font-semibold text-[var(--ink-primary)] mt-1">
                   Drop links or a voice memo
                 </h3>
                 <div className="mt-4 space-y-2.5">
                   <div className="ml-auto max-w-[92%] imessage-blue text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs shadow-xs">
                     <div className="flex items-center gap-2 font-medium">
                       <FileText className="w-3.5 h-3.5 shrink-0" />
-                      <span>Alex_Rivera_CV.pdf</span>
+                      <span>
+                        {previewMode === "JOB_HUNT"
+                          ? "Alex_Rivera_CV.pdf"
+                          : "TracePilot_OnePager.pdf"}
+                      </span>
                     </div>
-                    <div className="text-[10px] text-white/80 mt-0.5">240 KB • PDF Attachment</div>
+                    <div className="text-[10px] text-white/85 mt-0.5">240 KB • PDF Attachment</div>
                   </div>
                   <div className="ml-auto max-w-[92%] imessage-blue text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs shadow-xs">
                     <div className="flex items-center gap-2">
@@ -640,328 +738,382 @@ export function LandingPage({
                       <span className="font-mono text-[10px] tabular-nums">0:14</span>
                     </div>
                     <div className="text-[11px] text-white/95 mt-1.5">
-                      &ldquo;Target seed AI infra, keep emails under 4 lines.&rdquo;
+                      {previewMode === "JOB_HUNT"
+                        ? "“Target seed startups, keep emails under 4 lines.”"
+                        : "“Target Series A eng leaders, lead with the 48% metric.”"}
                     </div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-[#5c5c66] mt-5 leading-relaxed">
+              <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
                 Rapid bursts merge into one thought, and voice memos transcribe automatically.
               </p>
-            </div>
+            </Card>
 
             {/* Step 2 */}
-            <div className="card-lift rounded-[22px] bg-[#f5f4f1] border border-[#ececec] p-5 flex flex-col justify-between">
+            <Card variant="stone" hoverLift className="p-5 flex flex-col justify-between">
               <div>
-                <div className="text-[11px] font-mono font-semibold tracking-wider text-[#5c5c66]">
+                <div className="text-[11px] font-mono font-semibold tracking-wider text-[var(--ink-secondary)]">
                   STEP 02
                 </div>
-                <h3 className="text-base font-semibold text-[#0b0b0c] mt-1">
+                <h3 className="text-base font-semibold text-[var(--ink-primary)] mt-1">
                   8:00 AM Morning Drop
                 </h3>
                 <div className="mt-4 space-y-2">
-                  <div className="mr-auto max-w-[95%] bg-[#e9e9eb] text-[#0b0b0c] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs">
-                    <div className="font-semibold">Acme AI (YC W25) • 94% match</div>
-                    <div className="text-[11px] text-[#5c5c66] mt-0.5">
-                      Contact: Jane Founder (yc.com/companies/acme-ai)
+                  <div className="mr-auto max-w-[95%] bg-white border border-[var(--border-subtle)] text-[var(--ink-primary)] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs shadow-2xs">
+                    <div className="font-semibold">
+                      {previewMode === "JOB_HUNT"
+                        ? "Acme AI (YC W25) • 94% match"
+                        : "Northstar Dev (Launch) • 93% match"}
                     </div>
-                    <div className="mt-2 bg-white rounded-xl p-2 text-[11px] border border-black/5 leading-snug">
-                      &ldquo;Saw your v0.9 WAL latency note — built a Go KV hitting 100k ops/s...&rdquo;
+                    <div className="text-[11px] text-[var(--ink-secondary)] mt-0.5">
+                      {previewMode === "JOB_HUNT"
+                        ? "Contact: Jane Founder (yc.com/companies/acme-ai)"
+                        : "Contact: Maya Kim (northstar.dev/team)"}
+                    </div>
+                    <div className="mt-2 bg-[var(--surface-stone)] rounded-xl p-2 text-[11px] border border-[var(--border-subtle)] leading-snug">
+                      {previewMode === "JOB_HUNT"
+                        ? "“Saw your v0.9 latency note — shipped a storage engine hitting 100k ops/s...”"
+                        : "“Congrats on Northstar v2 — we helped Vektor cut flaky reruns by 48%...”"}
                     </div>
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      <span className="px-2 py-0.5 rounded-md bg-[#137333] text-white text-[10px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--success-ink)] text-white text-[10px] font-semibold">
                         Approve
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-white text-[#0b0b0c] text-[10px] font-semibold border border-black/10">
+                      <span className="px-2 py-0.5 rounded-md bg-white text-[var(--ink-primary)] text-[10px] font-semibold border border-[var(--border-strong)]">
                         Edit
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-white text-[#5c5c66] text-[10px] font-semibold border border-black/10">
+                      <span className="px-2 py-0.5 rounded-md bg-white text-[var(--ink-secondary)] text-[10px] font-semibold border border-[var(--border-strong)]">
                         Skip
                       </span>
                     </div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-[#5c5c66] mt-5 leading-relaxed">
+              <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
                 Verified contacts only. Zero guessed addresses; public source URL on every lead.
               </p>
-            </div>
+            </Card>
 
             {/* Step 3 */}
-            <div className="card-lift rounded-[22px] bg-[#f5f4f1] border border-[#ececec] p-5 flex flex-col justify-between">
+            <Card variant="stone" hoverLift className="p-5 flex flex-col justify-between">
               <div>
-                <div className="text-[11px] font-mono font-semibold tracking-wider text-[#5c5c66]">
+                <div className="text-[11px] font-mono font-semibold tracking-wider text-[var(--ink-secondary)]">
                   STEP 03
                 </div>
-                <h3 className="text-base font-semibold text-[#0b0b0c] mt-1">
+                <h3 className="text-base font-semibold text-[var(--ink-primary)] mt-1">
                   1-tap edit or global rule
                 </h3>
                 <div className="mt-4 space-y-2">
                   <div className="ml-auto max-w-[92%] imessage-blue text-white rounded-2xl rounded-br-sm px-3.5 py-2 text-xs shadow-xs">
-                    &ldquo;Always mention my zero-copy compaction benchmark, never say quick chat.&rdquo;
+                    {previewMode === "JOB_HUNT"
+                      ? "“Always mention my zero-copy compaction benchmark, never say quick chat.”"
+                      : "“Lead with the 90-second sandbox, never use buzzwords.”"}
                   </div>
-                  <div className="mr-auto max-w-[95%] bg-[#e9e9eb] text-[#0b0b0c] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs">
-                    <div className="font-semibold text-[#137333]">
+                  <div className="mr-auto max-w-[95%] bg-white border border-[var(--border-subtle)] text-[var(--ink-primary)] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs shadow-2xs">
+                    <div className="font-semibold text-[var(--success-ink)]">
                       Preference updated: Writing style
                     </div>
-                    <div className="text-[11px] text-[#5c5c66] mt-1">
+                    <div className="text-[11px] text-[var(--ink-secondary)] mt-1">
                       Draft refreshed in place &amp; queued with natural send spacing.
                     </div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-[#5c5c66] mt-5 leading-relaxed">
+              <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
                 Preferences update cleanly in place — no stale prompt bloat or contradictions.
               </p>
-            </div>
+            </Card>
 
             {/* Step 4 */}
-            <div className="card-lift rounded-[22px] bg-[#f5f4f1] border border-[#ececec] p-5 flex flex-col justify-between">
+            <Card variant="stone" hoverLift className="p-5 flex flex-col justify-between">
               <div>
-                <div className="text-[11px] font-mono font-semibold tracking-wider text-[#5c5c66]">
+                <div className="text-[11px] font-mono font-semibold tracking-wider text-[var(--ink-secondary)]">
                   STEP 04
                 </div>
-                <h3 className="text-base font-semibold text-[#0b0b0c] mt-1">
+                <h3 className="text-base font-semibold text-[var(--ink-primary)] mt-1">
                   60-sec Reply Prep Brief
                 </h3>
                 <div className="mt-4 space-y-2">
-                  <div className="mr-auto max-w-[95%] bg-[#e9e9eb] text-[#0b0b0c] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs space-y-1.5">
-                    <div className="font-semibold text-[#3064f2]">
-                      Founder Reply Detected — Acme AI
+                  <div className="mr-auto max-w-[95%] bg-white border border-[var(--border-subtle)] text-[var(--ink-primary)] rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-xs space-y-1.5 shadow-2xs">
+                    <div className="font-semibold text-[var(--cobalt-600)]">
+                      {previewMode === "JOB_HUNT"
+                        ? "Founder Reply Detected — Acme AI"
+                        : "Buyer Reply Detected — Northstar"}
                     </div>
-                    <div className="text-[11px] text-[#0b0b0c]">
-                      • $4.2M seed • 11 engineers • Hiring systems lead
+                    <div className="text-[11px] text-[var(--ink-primary)]">
+                      {previewMode === "JOB_HUNT"
+                        ? "• $4.2M seed • 11 engineers • Hiring systems lead"
+                        : "• Series A • 28 engineers • Launched v2 yesterday"}
                     </div>
-                    <div className="text-[11px] text-[#5c5c66]">
-                      • 3 likely technical questions + Thu 2:00 PM PT open slot
+                    <div className="text-[11px] text-[var(--ink-secondary)]">
+                      • 3 likely questions + Thu 2:00 PM PT open slot
                     </div>
                     <div className="pt-1 flex gap-1.5">
-                      <span className="px-2 py-0.5 rounded-md bg-[#3064f2] text-white text-[10px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--cobalt-600)] text-white text-[10px] font-semibold">
                         Send Draft #1
                       </span>
-                      <span className="px-2 py-0.5 rounded-md bg-white text-[#0b0b0c] text-[10px] font-semibold border border-black/10">
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--surface-stone)] text-[var(--ink-primary)] text-[10px] font-semibold border border-[var(--border-subtle)]">
                         Draft #2
                       </span>
                     </div>
                   </div>
                 </div>
               </div>
-              <p className="text-xs text-[#5c5c66] mt-5 leading-relaxed">
-                Follow-ups cancel automatically the instant you or the founder replies.
+              <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
+                Follow-ups cancel automatically the instant you or the recipient replies.
               </p>
-            </div>
+            </Card>
           </div>
         </div>
       </section>
 
-      {/* Obsidian Dark Live Product Story Scenes */}
-      <section id="how-it-works" className="bg-[#080a0f] text-white py-20 sm:py-24 border-b border-white/10">
+      {/* Obsidian Dark Live Product Story Scenes (Radix Tabs) */}
+      <section
+        id="how-it-works"
+        className="bg-[var(--obsidian-950)] text-white py-20 sm:py-24 border-b border-white/10"
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
-          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
-            <div className="max-w-2xl">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#192232] border border-[#344054] text-[#b8c5ff] text-xs font-semibold">
-                <Sparkles className="w-3.5 h-3.5" />
-                Live Product Timeline
-              </span>
-              <h2 className="font-editorial text-3xl sm:text-5xl text-white mt-3 leading-[1.06]">
-                Watch one workspace go from raw links to founder replies.
-              </h2>
-            </div>
-
-            {/* Interactive Timeline Pills */}
-            <div
-              className="inline-flex flex-wrap gap-1.5 rounded-2xl bg-[#121519] border border-[#344054] p-1.5 self-start"
-              role="tablist"
-              aria-label="Product timeline scenes"
-            >
-              {(["immediately", "five_min", "week_one"] as TimelineKey[]).map((key) => (
-                <button
-                  key={key}
-                  id={`timeline-tab-${key}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeScene === key}
-                  aria-controls="timeline-panel"
-                  onClick={() => setActiveScene(key)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                    activeScene === key
-                      ? "btn-cobalt text-white"
-                      : "text-slate-300 hover:text-white hover:bg-white/5"
-                  }`}
-                >
-                  {TIMELINE_SCENES[key].badge}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div
-            id="timeline-panel"
-            role="tabpanel"
-            aria-labelledby={`timeline-tab-${activeScene}`}
-            className="mt-10 obsidian-card-elevated p-6 sm:p-8 shadow-2xl"
+          <Tabs
+            value={activeScene}
+            onValueChange={(val) => setActiveScene(val as TimelineKey)}
           >
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-white/10">
-              <div>
-                <div className="text-xs font-mono uppercase tracking-wider text-[#b8c5ff]">
-                  {scene.badge}
-                </div>
-                <h3 className="text-xl sm:text-2xl font-semibold text-white mt-1 font-display">
-                  {scene.title}
-                </h3>
-                <p className="text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
-                  {scene.subtitle}
-                </p>
+            <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
+              <div className="max-w-2xl">
+                <Badge variant="darkLavender" className="px-3 py-1 text-xs">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Live Product Timeline
+                </Badge>
+                <h2 className="font-editorial text-3xl sm:text-5xl text-white mt-3 leading-[1.06]">
+                  {previewMode === "JOB_HUNT"
+                    ? "Watch one workspace go from raw links to founder replies."
+                    : "Watch one workspace go from product docs to buyer replies."}
+                </h2>
               </div>
-              <div className="shrink-0 inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#080a0f] border border-[#344054] self-start sm:self-auto">
-                <span className="text-xs text-slate-400">Needs you</span>
-                <span
-                  className={`text-lg font-bold tabular-nums px-2.5 py-0.5 rounded-lg ${
-                    scene.needsYou > 0
-                      ? "bg-[#f5c46b]/15 text-[#f5c46b] border border-[#f5c46b]/30"
-                      : "bg-[#e6f4ea]/15 text-emerald-300 border border-emerald-400/20"
-                  }`}
-                >
-                  {scene.needsYou}
-                </span>
-              </div>
+
+              <TabsList tone="obsidian" aria-label="Product timeline scenes" className="self-start">
+                {(["immediately", "five_min", "week_one"] as TimelineKey[]).map((key) => (
+                  <TabsTrigger
+                    key={key}
+                    id={`timeline-tab-${key}`}
+                    value={key}
+                    tone="obsidian"
+                  >
+                    {scenes[key].badge}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
             </div>
 
-            <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-              {scene.items.map((item) => (
-                <div
-                  key={item.label}
-                  className="rounded-2xl bg-[#080a0f]/80 border border-[#344054] p-4 sm:p-5 flex flex-col justify-between gap-3 hover:border-[#5b7cff]/50 transition"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="text-sm font-semibold text-white break-words">
-                        {item.label}
+            <TabsContent value={activeScene} className="mt-10">
+              <Card variant="obsidianElevated" className="overflow-hidden shadow-2xl">
+                {/* Sleek App Showcase Window Bar */}
+                <div className="px-6 py-3.5 border-b border-white/10 bg-[var(--obsidian-950)]/60 flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2" aria-hidden="true">
+                    <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                    <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400">
+                    Outreach Copilot •{" "}
+                    {previewMode === "JOB_HUNT" ? "Job Hunt Workspace" : "Product Marketing Workspace"}
+                  </div>
+                  <Badge variant="darkSuccess" className="text-[10px]">
+                    Guardrails Active
+                  </Badge>
+                </div>
+
+                <div className="p-6 sm:p-8">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-white/10">
+                    <div>
+                      <div className="text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
+                        {scene.badge}
                       </div>
+                      <h3 className="text-xl sm:text-2xl font-semibold text-white mt-1 font-display">
+                        {scene.title}
+                      </h3>
+                      <p className="text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
+                        {scene.subtitle}
+                      </p>
+                    </div>
+                    <div className="shrink-0 inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] self-start sm:self-auto">
+                      <span className="text-xs text-slate-400">Needs you</span>
                       <span
-                        className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
-                          item.tone === "gold"
-                            ? "bg-[#f5c46b]/15 text-[#f5c46b] border border-[#f5c46b]/30"
-                            : item.tone === "green"
-                              ? "bg-emerald-500/15 text-emerald-300 border border-emerald-400/25"
-                              : "bg-[#b8c5ff]/15 text-[#b8c5ff] border border-[#b8c5ff]/30"
+                        className={`text-lg font-bold tabular-nums px-2.5 py-0.5 rounded-lg ${
+                          scene.needsYou > 0
+                            ? "bg-[var(--gold-accent)]/15 text-[var(--gold-accent)] border border-[var(--gold-accent)]/30"
+                            : "bg-emerald-500/15 text-emerald-300 border border-emerald-400/20"
                         }`}
                       >
-                        {item.status}
+                        {scene.needsYou}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-400 mt-2.5 leading-relaxed">{item.detail}</p>
+                  </div>
+
+                  <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {scene.items.map((item) => (
+                      <div
+                        key={item.label}
+                        className="rounded-2xl bg-[var(--obsidian-950)]/85 border border-[var(--obsidian-border)] p-4 sm:p-5 flex flex-col justify-between gap-3 hover:border-[var(--cobalt-500)]/55 transition"
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="text-sm font-semibold text-white break-words">
+                              {item.label}
+                            </div>
+                            <Badge
+                              variant={
+                                item.tone === "gold"
+                                  ? "darkGold"
+                                  : item.tone === "green"
+                                    ? "darkSuccess"
+                                    : "darkLavender"
+                              }
+                              className="tabular-nums"
+                            >
+                              {item.status}
+                            </Badge>
+                          </div>
+                          <p className="text-xs text-slate-400 mt-2.5 leading-relaxed">
+                            {item.detail}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
+              </Card>
+            </TabsContent>
+          </Tabs>
         </div>
       </section>
 
       {/* Dark Contrast "Humanized emails. Not AI slop." Gmail Compose Critique */}
-      <section id="zero-slop" className="bg-[#0b0b0c] text-[#f5f5f7] py-20 sm:py-24 border-b border-white/10">
+      <section
+        id="zero-slop"
+        className="bg-[var(--ink-primary)] text-[#f5f5f7] py-20 sm:py-24 border-b border-white/10"
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-2xl">
-            <span className="inline-flex items-center px-3 py-1 rounded-full bg-white/5 border border-white/15 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#ffd0c4]">
+            <Badge variant="darkPeach" className="px-3 py-1 uppercase tracking-[0.08em]">
               Crafted Outreach Engine
-            </span>
+            </Badge>
             <h2 className="font-editorial text-3xl sm:text-5xl text-white mt-3 leading-[1.06]">
               Humanized emails. Not AI slop.
             </h2>
             <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed">
               Every draft opens with a real observation from the startup&apos;s homepage,
-              changelog, or repo, pairs it with up to 2 concrete Proof Cards, strips generic fluff,
-              and signs off cleanly in your exact voice.
+              changelog, or product release, pairs it with up to 2 concrete Proof Cards, strips
+              generic fluff, and signs off cleanly in your exact voice.
             </p>
           </div>
 
           <div className="mt-10 grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Critique Mockup */}
-            <div className="obsidian-card p-6 space-y-4">
+            <Card variant="obsidian" className="p-6 space-y-4">
               <div className="flex items-center justify-between border-b border-white/10 pb-3">
                 <div className="text-xs font-mono text-slate-400">
-                  TYPICAL AI COLD EMAIL (BLOCKED)
+                  TYPICAL AUTOMATED COLD EMAIL (BLOCKED)
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#fdecea] text-[#b3261e] text-[11px] font-semibold">
-                  3 clichés flagged
-                </span>
+                <Badge variant="danger">3 clichés flagged</Badge>
               </div>
               <div className="space-y-3.5 text-sm leading-relaxed text-slate-300">
                 <p>
-                  <span className="line-through text-red-400/90">
+                  <span className="line-through text-rose-300/90">
                     I hope this email finds you well!
                   </span>{" "}
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#feefc3] text-[#8a5300] text-[11px] font-semibold align-middle">
+                  <Badge variant="warning" className="rounded align-middle">
                     Banned cliché
-                  </span>
+                  </Badge>
                 </p>
                 <p>
-                  <span className="line-through text-red-400/90">
+                  <span className="line-through text-rose-300/90">
                     I&apos;m reaching out because I&apos;m passionate about leveraging cutting-edge
                     synergies at your innovative company.
                   </span>{" "}
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#feefc3] text-[#8a5300] text-[11px] font-semibold align-middle">
+                  <Badge variant="warning" className="rounded align-middle">
                     No real proof
-                  </span>
+                  </Badge>
                 </p>
                 <p>
-                  <span className="line-through text-red-400/90">
+                  <span className="line-through text-rose-300/90">
                     Let me know if you&apos;d like to hop on a quick 15-minute call to explore
                     potential synergies!
                   </span>{" "}
-                  <span className="inline-block px-2 py-0.5 rounded bg-[#feefc3] text-[#8a5300] text-[11px] font-semibold align-middle">
-                    High-friction CTA
-                  </span>
+                  <Badge variant="warning" className="rounded align-middle">
+                    High-friction ask
+                  </Badge>
                 </p>
               </div>
-            </div>
+            </Card>
 
             {/* Rewritten Gmail Window */}
-            <div className="obsidian-card-elevated p-6 space-y-4 border-[#5b7cff]/40">
+            <Card variant="obsidianElevated" className="p-6 space-y-4 border-[var(--cobalt-500)]/45">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div>
-                  <div className="text-xs font-mono text-[#b8c5ff]">
+                  <div className="text-xs font-mono text-[var(--cobalt-tint)]">
                     OUTREACH COPILOT • PERSONAL GMAIL DRAFT
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5">
-                    To: jane@acme.ai • Subj: Go KV storage + Acme v0.9
+                    {previewMode === "JOB_HUNT"
+                      ? "To: jane@acme.ai • Subj: Open-source storage engine + Acme v0.9"
+                      : "To: maya@northstar.dev • Subj: Cut CI flake rate 48% after your launch"}
                   </div>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#e6f4ea] text-[#137333] text-[11px] font-semibold">
-                  Verified • 98 words
-                </span>
+                <Badge variant="success">Verified • 98 words</Badge>
               </div>
 
               <div className="space-y-3 text-sm leading-relaxed text-slate-100">
-                <p>
-                  Jane — noticed in your{" "}
-                  <span className="bg-[#ffd0c4]/20 text-[#ffd0c4] px-1.5 py-0.5 rounded box-decoration-clone">
-                    v0.9 changelog
-                  </span>{" "}
-                  that write-ahead log sync is still single-threaded on cold restarts.
-                </p>
-                <p>
-                  I built a{" "}
-                  <span className="bg-[#b8c5ff]/20 text-[#b8c5ff] px-1.5 py-0.5 rounded box-decoration-clone">
-                    Bitcask-style Go KV engine (100k ops/sec, github.com/alex/bitcask-go)
-                  </span>{" "}
-                  that cut recovery p99 by 63% using segmented hints.
-                </p>
-                <p>Want me to send over the 15-line recovery benchmark?</p>
+                {previewMode === "JOB_HUNT" ? (
+                  <>
+                    <p>
+                      Jane — noticed in your{" "}
+                      <span className="bg-[var(--peach-highlight)]/20 text-[var(--peach-highlight)] px-1.5 py-0.5 rounded box-decoration-clone">
+                        v0.9 changelog
+                      </span>{" "}
+                      that cold-restart recovery still runs single-threaded.
+                    </p>
+                    <p>
+                      I built an{" "}
+                      <span className="bg-[var(--cobalt-tint)]/20 text-[var(--cobalt-tint)] px-1.5 py-0.5 rounded box-decoration-clone">
+                        open-source storage engine (100k ops/sec, github.com/alex/fast-store)
+                      </span>{" "}
+                      that cut recovery latency by 63% using segmented hints.
+                    </p>
+                    <p>Want me to send over the 15-line recovery benchmark?</p>
+                  </>
+                ) : (
+                  <>
+                    <p>
+                      Maya — congrats on the{" "}
+                      <span className="bg-[var(--peach-highlight)]/20 text-[var(--peach-highlight)] px-1.5 py-0.5 rounded box-decoration-clone">
+                        Northstar v2 launch
+                      </span>{" "}
+                      yesterday.
+                    </p>
+                    <p>
+                      We helped{" "}
+                      <span className="bg-[var(--cobalt-tint)]/20 text-[var(--cobalt-tint)] px-1.5 py-0.5 rounded box-decoration-clone">
+                        Vektor cut flaky CI reruns by 48% (tracepilot.dev/case/vektor)
+                      </span>{" "}
+                      right after their v2 release.
+                    </p>
+                    <p>Want a 90-second sandbox run against your public repository?</p>
+                  </>
+                )}
                 <p className="text-slate-400 pt-1">
                   Best,
                   <br />
                   Alex
                 </p>
               </div>
-            </div>
+            </Card>
           </div>
 
           {/* 3 Gmail Safety Promises */}
           <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-5 hover:border-white/20 transition">
-              <Mail className="w-5 h-5 text-[#b8c5ff]" />
+              <Mail className="w-5 h-5 text-[var(--cobalt-tint)]" />
               <h3 className="text-sm font-semibold text-white mt-3">Minimal Gmail Permissions</h3>
               <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                 Requests only send and read-only access (plus optional Calendar availability). Never
@@ -969,17 +1121,17 @@ export function LandingPage({
               </p>
             </div>
             <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-5 hover:border-white/20 transition">
-              <Lock className="w-5 h-5 text-[#b8c5ff]" />
+              <Lock className="w-5 h-5 text-[var(--cobalt-tint)]" />
               <h3 className="text-sm font-semibold text-white mt-3">
-                Encrypted Token Storage
+                Encrypted Credential Storage
               </h3>
               <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                Access tokens are encrypted at rest with automatic key rotation and 1-click instant
-                disconnect from your dashboard.
+                Inbox permissions are encrypted at rest with automatic key rotation and 1-click
+                instant disconnect from your dashboard.
               </p>
             </div>
             <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-5 hover:border-white/20 transition">
-              <ShieldCheck className="w-5 h-5 text-[#f5c46b]" />
+              <ShieldCheck className="w-5 h-5 text-[var(--gold-accent)]" />
               <h3 className="text-sm font-semibold text-white mt-3">
                 14-Day Warm-Up &amp; Spam Protection
               </h3>
@@ -993,7 +1145,7 @@ export function LandingPage({
       </section>
 
       {/* 3-Column Comparison Table */}
-      <section className="bg-[#080a0f] text-white py-20 sm:py-24 border-b border-white/10">
+      <section className="bg-[var(--obsidian-950)] text-white py-20 sm:py-24 border-b border-white/10">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-2xl">
             <h2 className="font-editorial text-3xl sm:text-5xl text-white leading-[1.06]">
@@ -1012,9 +1164,9 @@ export function LandingPage({
                     Manual Cold Email
                   </th>
                   <th className="py-4 px-4 border-b border-white/10 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    Generic AI Sequencers
+                    Generic Sequencers
                   </th>
-                  <th className="py-4 pl-4 pr-4 text-xs font-semibold uppercase tracking-wider text-[#f5c46b] bg-[#192232] rounded-t-2xl border-t border-x border-b border-b-white/10 border-[#344054]">
+                  <th className="py-4 pl-4 pr-4 text-xs font-semibold uppercase tracking-wider text-[var(--gold-accent)] bg-[var(--obsidian-850)] rounded-t-2xl border-t border-x border-b border-b-white/10 border-[var(--obsidian-border)]">
                     Outreach Copilot
                   </th>
                 </tr>
@@ -1024,7 +1176,7 @@ export function LandingPage({
                   [
                     "Sending identity",
                     "Real Gmail (manual)",
-                    "Burner domains / shared IPs",
+                    "Burner domains / shared senders",
                     "Your real Gmail + natural pacing",
                   ],
                   [
@@ -1048,7 +1200,7 @@ export function LandingPage({
                   [
                     "Reply handling",
                     "Forgotten threads",
-                    "Dumb follow-ups keep firing",
+                    "Blind follow-ups keep firing",
                     "Smart reply detection + 60s Prep Brief",
                   ],
                 ].map(([cap, manual, blaster, copilot], idx, arr) => {
@@ -1060,12 +1212,12 @@ export function LandingPage({
                       <td className={`py-4 px-4 text-slate-400 ${rowBorder}`}>{manual}</td>
                       <td className={`py-4 px-4 text-slate-400 ${rowBorder}`}>{blaster}</td>
                       <td
-                        className={`py-4 px-4 font-medium text-white bg-[#192232] border-x border-[#344054] ${
+                        className={`py-4 px-4 font-medium text-white bg-[var(--obsidian-850)] border-x border-[var(--obsidian-border)] ${
                           isLast ? "rounded-b-2xl border-b" : "border-b border-b-white/10"
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5">
-                          <Check className="w-4 h-4 text-[#b8c5ff] shrink-0" />
+                          <Check className="w-4 h-4 text-[var(--cobalt-tint)] shrink-0" />
                           <span>{copilot}</span>
                         </span>
                       </td>
@@ -1079,18 +1231,21 @@ export function LandingPage({
       </section>
 
       {/* Channels & Ecosystem Strip */}
-      <section id="channels" className="bg-[#f5f4f1] py-16 sm:py-20 border-b border-[#ececec]">
+      <section
+        id="channels"
+        className="bg-[var(--surface-stone)] py-16 sm:py-20 border-b border-[var(--border-subtle)]"
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
             <div>
-              <span className="inline-flex items-center px-3 py-1 rounded-full bg-white border border-[#ececec] text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5c5c66]">
+              <Badge variant="paper" className="px-3 py-1 uppercase tracking-[0.08em]">
                 Your Daily Surface
-              </span>
-              <h2 className="font-editorial text-3xl sm:text-4xl text-[#0b0b0c] mt-2">
+              </Badge>
+              <h2 className="font-editorial text-3xl sm:text-4xl text-[var(--ink-primary)] mt-2">
                 Pick your daily copilot channel.
               </h2>
             </div>
-            <p className="text-xs sm:text-sm text-[#5c5c66] max-w-md">
+            <p className="text-xs sm:text-sm text-[var(--ink-secondary)] max-w-md">
               Switch apps anytime inside your dashboard without losing your writing preferences,
               Proof Cards, or outreach history.
             </p>
@@ -1125,19 +1280,18 @@ export function LandingPage({
             ].map((ch) => {
               const Icon = ch.icon;
               return (
-                <div
-                  key={ch.title}
-                  className="card-lift bg-white rounded-[22px] border border-[#ececec] p-5 shadow-2xs"
-                >
+                <Card key={ch.title} hoverLift className="p-5">
                   <div className="flex items-center justify-between gap-2">
-                    <Icon className="w-5 h-5 text-[#3064f2]" />
-                    <span className="px-2.5 py-0.5 rounded-full bg-[#f5f4f1] text-[11px] font-semibold text-[#5c5c66]">
-                      {ch.badge}
-                    </span>
+                    <Icon className="w-5 h-5 text-[var(--cobalt-600)]" />
+                    <Badge variant="neutral">{ch.badge}</Badge>
                   </div>
-                  <h3 className="text-base font-semibold text-[#0b0b0c] mt-3.5">{ch.title}</h3>
-                  <p className="text-xs text-[#5c5c66] mt-1.5 leading-relaxed">{ch.desc}</p>
-                </div>
+                  <h3 className="text-base font-semibold text-[var(--ink-primary)] mt-3.5">
+                    {ch.title}
+                  </h3>
+                  <p className="text-xs text-[var(--ink-secondary)] mt-1.5 leading-relaxed">
+                    {ch.desc}
+                  </p>
+                </Card>
               );
             })}
           </div>
@@ -1145,150 +1299,152 @@ export function LandingPage({
       </section>
 
       {/* Pricing Split */}
-      <section id="pricing" className="bg-white py-20 sm:py-24 border-b border-[#ececec]">
+      <section id="pricing" className="bg-white py-20 sm:py-24 border-b border-[var(--border-subtle)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
             <div className="max-w-2xl">
-              <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5c5c66]">
+              <Badge variant="neutral" className="px-3 py-1 uppercase tracking-[0.08em]">
                 Simple, Transparent Pricing
-              </span>
-              <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] mt-3 leading-[1.06]">
+              </Badge>
+              <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] mt-3 leading-[1.06]">
                 Start free to inspect drafts. Upgrade when you ship.
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-              <span className="px-3 py-1 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[#5c5c66]">
+              <Badge variant="neutral" className="px-3 py-1 text-xs">
                 Run it yourself: Free &amp; Weekly Sprint
-              </span>
-              <span className="px-3 py-1 rounded-full bg-[#080a0f] border border-[#344054] text-[#f5c46b]">
+              </Badge>
+              <Badge variant="obsidian" className="px-3 py-1 text-xs">
                 Pro &amp; Growth: Full Copilot Suite
-              </span>
+              </Badge>
             </div>
           </div>
 
           <div className="mt-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {/* FREE */}
-            <div className="card-lift rounded-[22px] bg-[#f5f4f1] border border-[#ececec] p-6 flex flex-col justify-between">
+            <Card variant="stone" hoverLift className="p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-sm font-semibold text-[#0b0b0c]">Free</div>
-                  <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-white border border-[#ececec] text-[11px] font-semibold text-[#5c5c66]">
-                    Starter
-                  </span>
+                  <div className="text-sm font-semibold text-[var(--ink-primary)]">Free</div>
+                  <Badge variant="paper">Starter</Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
-                  <span className="text-3xl font-bold text-[#0b0b0c] tabular-nums">$0</span>
-                  <span className="text-xs text-[#5c5c66]">/ forever</span>
+                  <span className="text-3xl font-bold text-[var(--ink-primary)] tabular-nums">
+                    $0
+                  </span>
+                  <span className="text-xs text-[var(--ink-secondary)]">/ forever</span>
                 </div>
-                <div className="mt-2 text-xs font-semibold text-[#5c5c66]">
+                <div className="mt-2 text-xs font-semibold text-[var(--ink-secondary)]">
                   0 Gmail sends/day • 1 workspace
                 </div>
-                <ul className="mt-4 space-y-2 text-xs text-[#5c5c66]">
+                <ul className="mt-4 space-y-2 text-xs text-[var(--ink-secondary)]">
                   <li className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
+                    <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
                     <span>Daily matched startups &amp; verified founder names</span>
                   </li>
                   <li className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
+                    <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
                     <span>1 copy-paste personalized draft/day</span>
                   </li>
                 </ul>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="md"
                 onClick={focusSignIn}
-                className="mt-6 w-full rounded-xl border border-[#dcdad4] bg-white px-4 py-2.5 text-xs font-semibold text-[#0b0b0c] hover:bg-[#fafaf8] transition cursor-pointer"
+                className="mt-6 w-full text-xs"
               >
                 Start Free
-              </button>
-            </div>
+              </Button>
+            </Card>
 
             {/* WEEKLY_SPRINT */}
-            <div className="card-lift rounded-[22px] bg-white border border-[#ececec] p-6 shadow-2xs flex flex-col justify-between">
+            <Card hoverLift className="p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-sm font-semibold text-[#0b0b0c]">Weekly Sprint</div>
-                  <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-[#f5f4f1] border border-[#ececec] text-[11px] font-semibold text-[#5c5c66]">
-                    Self-Serve
-                  </span>
+                  <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                    Weekly Sprint
+                  </div>
+                  <Badge variant="neutral">Self-Serve</Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
-                  <span className="text-3xl font-bold text-[#0b0b0c] tabular-nums">$7</span>
-                  <span className="text-xs text-[#5c5c66]">/ week</span>
+                  <span className="text-3xl font-bold text-[var(--ink-primary)] tabular-nums">
+                    $7
+                  </span>
+                  <span className="text-xs text-[var(--ink-secondary)]">/ week</span>
                 </div>
-                <div className="mt-2 text-xs font-semibold text-[#3064f2]">
+                <div className="mt-2 text-xs font-semibold text-[var(--cobalt-600)]">
                   10 sends/day • 1 workspace
                 </div>
-                <ul className="mt-4 space-y-2 text-xs text-[#5c5c66]">
+                <ul className="mt-4 space-y-2 text-xs text-[var(--ink-secondary)]">
                   <li className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
+                    <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
                     <span>10 founder emails/day via your real Gmail</span>
                   </li>
                   <li className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 text-[#137333] shrink-0 mt-0.5" />
+                    <Check className="w-3.5 h-3.5 text-[var(--success-ink)] shrink-0 mt-0.5" />
                     <span>Automated follow-ups &amp; voice note edits</span>
                   </li>
                 </ul>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="obsidian"
+                size="md"
                 onClick={focusSignIn}
-                className="mt-6 w-full rounded-xl bg-[#080a0f] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#192232] transition cursor-pointer"
+                className="mt-6 w-full text-xs"
               >
                 Start Weekly Sprint
-              </button>
-            </div>
+              </Button>
+            </Card>
 
             {/* JOB_PRO (Featured Obsidian Cobalt) */}
-            <div className="card-lift obsidian-card-elevated p-6 flex flex-col justify-between text-white border-[#5b7cff]/60 ring-1 ring-[#5b7cff]/30 shadow-xl">
+            <Card
+              variant="obsidianElevated"
+              hoverLift
+              className="p-6 flex flex-col justify-between border-[var(--cobalt-500)]/60 ring-1 ring-[var(--cobalt-500)]/30 shadow-xl"
+            >
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Job Seeker Pro</div>
-                  <span className="shrink-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-[#f5c46b]/15 text-[#f5c46b] border border-[#f5c46b]/30 text-[11px] font-semibold">
-                    Most Popular
-                  </span>
+                  <Badge variant="darkGold">Most Popular</Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span className="text-3xl font-bold text-white tabular-nums">$19</span>
                   <span className="text-xs text-slate-400">/ month</span>
                 </div>
-                <div className="mt-2 text-xs font-semibold text-[#b8c5ff]">
+                <div className="mt-2 text-xs font-semibold text-[var(--cobalt-tint)]">
                   15 sends/day • 2 workspaces
                 </div>
                 <ul className="mt-4 space-y-2 text-xs text-slate-300">
                   <li className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 text-[#b8c5ff] shrink-0 mt-0.5" />
+                    <Check className="w-3.5 h-3.5 text-[var(--cobalt-tint)] shrink-0 mt-0.5" />
                     <span>iMessage + Slack + Telegram copilot</span>
                   </li>
                   <li className="flex items-start gap-1.5">
-                    <Check className="w-3.5 h-3.5 text-[#b8c5ff] shrink-0 mt-0.5" />
+                    <Check className="w-3.5 h-3.5 text-[var(--cobalt-tint)] shrink-0 mt-0.5" />
                     <span>Custom playbooks + 60s Reply Prep Briefs</span>
                   </li>
                 </ul>
               </div>
-              <button
-                type="button"
-                onClick={focusSignIn}
-                className="mt-6 w-full btn-cobalt rounded-xl px-4 py-2.5 text-xs font-semibold text-white cursor-pointer"
-              >
+              <Button type="button" size="md" onClick={focusSignIn} className="mt-6 w-full text-xs">
                 Choose Job Seeker Pro
-              </button>
-            </div>
+              </Button>
+            </Card>
 
             {/* GROWTH */}
-            <div className="card-lift obsidian-card p-6 flex flex-col justify-between text-white">
+            <Card variant="obsidian" hoverLift className="p-6 flex flex-col justify-between">
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Growth / Outbound</div>
-                  <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full bg-[#b8c5ff]/15 text-[#b8c5ff] text-[11px] font-semibold">
-                    GTM Teams
-                  </span>
+                  <Badge variant="darkLavender">GTM Teams</Badge>
                 </div>
                 <div className="mt-2 flex items-baseline gap-1">
                   <span className="text-3xl font-bold text-white tabular-nums">$39</span>
                   <span className="text-xs text-slate-400">/ month</span>
                 </div>
-                <div className="mt-2 text-xs font-semibold text-[#b8c5ff]">
+                <div className="mt-2 text-xs font-semibold text-[var(--cobalt-tint)]">
                   30 sends/day • 5 workspaces
                 </div>
                 <ul className="mt-4 space-y-2 text-xs text-slate-300">
@@ -1302,48 +1458,47 @@ export function LandingPage({
                   </li>
                 </ul>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="outlineDark"
+                size="md"
                 onClick={focusSignIn}
-                className="mt-6 w-full rounded-xl border border-[#344054] bg-white/5 px-4 py-2.5 text-xs font-semibold text-white hover:bg-white/10 transition cursor-pointer"
+                className="mt-6 w-full text-xs"
               >
                 Choose Growth
-              </button>
-            </div>
+              </Button>
+            </Card>
           </div>
         </div>
       </section>
 
-      {/* FAQ <details> Accordion */}
-      <section id="faq" className="bg-[#f5f4f1] py-16 sm:py-24 border-b border-[#ececec]">
+      {/* FAQ Radix Accordion */}
+      <section
+        id="faq"
+        className="bg-[var(--surface-stone)] py-16 sm:py-24 border-b border-[var(--border-subtle)]"
+      >
         <div className="max-w-4xl mx-auto px-4 sm:px-6">
-          <h2 className="font-editorial text-3xl sm:text-5xl text-[#0b0b0c] text-center">
+          <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] text-center">
             Frequently asked questions
           </h2>
-          <div className="mt-10 space-y-3">
-            {FAQ_ITEMS.map((item) => (
-              <details
-                key={item.q}
-                className="editorial-faq group bg-white rounded-2xl border border-[#ececec] px-5 py-4 shadow-2xs"
-              >
-                <summary className="flex items-center justify-between gap-4 cursor-pointer text-sm sm:text-base font-semibold text-[#0b0b0c]">
-                  <span>{item.q}</span>
-                  <ChevronDown className="w-4 h-4 text-[#5c5c66] shrink-0 transition-transform group-open:rotate-180" />
-                </summary>
-                <p className="mt-3 text-sm text-[#5c5c66] leading-relaxed">{item.a}</p>
-              </details>
+          <Accordion type="single" collapsible className="mt-10 space-y-3">
+            {FAQ_ITEMS.map((item, idx) => (
+              <AccordionItem key={item.q} value={`faq-${idx}`}>
+                <AccordionTrigger>{item.q}</AccordionTrigger>
+                <AccordionContent>{item.a}</AccordionContent>
+              </AccordionItem>
             ))}
-          </div>
+          </Accordion>
         </div>
       </section>
 
       {/* Dark Editorial Footer */}
-      <footer className="bg-[#080a0f] text-slate-300 py-14">
+      <footer className="bg-[var(--obsidian-950)] text-slate-300 py-14">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col md:flex-row md:items-center md:justify-between gap-8">
           <div className="max-w-md">
             <div className="flex items-center gap-2.5">
-              <span className="h-8 w-8 rounded-xl bg-[#192232] border border-[#344054] inline-flex items-center justify-center">
-                <ShieldCheck className="w-4 h-4 text-[#b8c5ff]" />
+              <span className="h-8 w-8 rounded-xl bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] inline-flex items-center justify-center">
+                <ShieldCheck className="w-4 h-4 text-[var(--cobalt-tint)]" />
               </span>
               <span className="font-semibold text-white">Outreach Copilot</span>
             </div>
@@ -1366,14 +1521,10 @@ export function LandingPage({
             <a href="#pricing" className="hover:text-white transition">
               Pricing
             </a>
-            <button
-              type="button"
-              onClick={focusSignIn}
-              className="btn-cobalt inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white cursor-pointer"
-            >
+            <Button type="button" size="sm" onClick={focusSignIn} className="rounded-xl px-4 py-2">
               <span>Get Started Free</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+            </Button>
           </div>
         </div>
         <div className="max-w-6xl mx-auto px-4 sm:px-6 mt-10 pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[11px] text-slate-500">

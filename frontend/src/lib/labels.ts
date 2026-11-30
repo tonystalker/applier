@@ -47,3 +47,15 @@ export function formatPlaybookTitle(slug: string): string {
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
 }
+
+const ONBOARDING_FIELD_LABELS: Record<string, string> = {
+  target_roles_or_icp: "Target roles or personas",
+  active_links: "Proof links",
+  resume_or_summary: "Resume or summary",
+  locations_or_exclusions: "Locations or exclusions",
+  sign_off: "Email sign-off",
+};
+
+export function formatOnboardingField(field: string): string {
+  return ONBOARDING_FIELD_LABELS[field] ?? formatPlaybookTitle(field);
+}

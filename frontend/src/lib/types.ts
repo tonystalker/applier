@@ -68,9 +68,13 @@ export interface ResumeMetadata {
 }
 
 export interface OnboardingAssessment {
+  workspace_mode?: WorkspaceMode;
   is_complete: boolean;
+  completed_fields?: string[];
   missing_fields: string[];
-  prompt_message: string | null;
+  completion_ratio?: number;
+  next_prompt?: string | null;
+  prompt_message?: string | null;
 }
 
 export interface DashboardOverview {

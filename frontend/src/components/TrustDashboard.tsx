@@ -20,6 +20,10 @@ import { LandingPage } from "./LandingPage";
 import { LedgerAnalytics } from "./LedgerAnalytics";
 import { OnboardingView } from "./OnboardingView";
 import { PlaybookEditor } from "./PlaybookEditor";
+import { Alert } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card } from "./ui/card";
 
 type TabKey = "onboarding" | "playbooks" | "ledger" | "channels" | "billing";
 
@@ -43,7 +47,10 @@ export function TrustDashboard() {
   } | null>(null);
   const [billing, setBilling] = useState<BillingSummaryResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{
+    tone: "success" | "warning";
+    text: string;
+  } | null>(null);
 
   const loadAll = useCallback(async (authToken: string) => {
     setLoadError(null);
@@ -69,7 +76,7 @@ export function TrustDashboard() {
         setToken(null);
       } else {
         setLoadError(
-          err instanceof ApiError ? err.message : "API temporarily unreachable. Please retry."
+          err instanceof ApiError ? err.message : "Service temporarily unreachable. Please retry."
         );
       }
     }
@@ -81,17 +88,45 @@ export function TrustDashboard() {
     const gmailParam = params.get("gmail");
     const slackParam = params.get("slack");
     if (billingParam === "success") {
-      setBannerNotice("Subscription updated! Your new plan limits are now active.");
+      setBannerNotice({
+        tone: "success",
+        text: "Subscription updated! Your new plan limits are now active.",
+      });
     } else if (billingParam === "cancelled") {
-      setBannerNotice("Checkout was cancelled. Your current plan remains unchanged.");
+      setBannerNotice({
+        tone: "warning",
+        text: "Checkout was cancelled. Your current plan remains unchanged.",
+      });
     } else if (gmailParam === "connected") {
-      setBannerNotice("Gmail connected safely. Warm-up guardrails are active.");
+      setBannerNotice({
+        tone: "success",
+        text: "Gmail connected safely. Warm-up guardrails are active.",
+      });
     } else if (gmailParam === "cancelled") {
-      setBannerNotice("Gmail connection was cancelled. You can connect anytime in Setup.");
+      setBannerNotice({
+        tone: "warning",
+        text: "Gmail connection was cancelled. You can connect anytime in Setup.",
+      });
+    } else if (gmailParam === "error") {
+      setBannerNotice({
+        tone: "warning",
+        text: "Gmail authorization expired or could not be completed. Please try connecting again.",
+      });
     } else if (slackParam === "installed") {
-      setBannerNotice("Slack Copilot connected to your workspace.");
+      setBannerNotice({
+        tone: "success",
+        text: "Slack Copilot connected to your workspace.",
+      });
     } else if (slackParam === "cancelled") {
-      setBannerNotice("Slack connection was cancelled.");
+      setBannerNotice({
+        tone: "warning",
+        text: "Slack connection was cancelled.",
+      });
+    } else if (slackParam === "error") {
+      setBannerNotice({
+        tone: "warning",
+        text: "Slack connection expired or could not be completed. Please try again.",
+      });
     }
     if (billingParam || gmailParam || slackParam) {
       window.history.replaceState({}, "", window.location.pathname);
@@ -150,7 +185,7 @@ export function TrustDashboard() {
 
   if (!hydrated) {
     return (
-      <div className="min-h-screen bg-[#f5f4f1] flex items-center justify-center text-sm text-[#5c5c66]">
+      <div className="min-h-screen bg-[var(--surface-stone)] flex items-center justify-center text-sm text-[var(--ink-secondary)]">
         Loading workspace...
       </div>
     );
@@ -182,44 +217,43 @@ export function TrustDashboard() {
       ?.name ?? formatPlaybookTitle(overview.profile.active_email_type_slug);
 
   return (
-    <div className="min-h-screen bg-[#f5f4f1] text-[#0b0b0c]">
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#ececec]">
+    <div className="min-h-screen bg-[var(--surface-stone)] text-[var(--ink-primary)]">
+      <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-[var(--border-subtle)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="h-7 w-7 rounded-lg bg-[#080a0f] text-white inline-flex items-center justify-center">
-                <ShieldCheck className="w-4 h-4 text-[#b8c5ff]" />
+              <span className="h-7 w-7 rounded-lg bg-[var(--obsidian-950)] text-white inline-flex items-center justify-center">
+                <ShieldCheck className="w-4 h-4 text-[var(--cobalt-tint)]" />
               </span>
-              <span className="text-lg font-bold tracking-tight text-[#0b0b0c]">
+              <span className="text-lg font-bold tracking-tight text-[var(--ink-primary)]">
                 Outreach Copilot
               </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#e6f4ea] border border-[#137333]/15 text-[#137333] text-xs font-semibold">
+              <Badge variant="success" className="text-xs">
                 {overview.workspace.mode === "JOB_HUNT" ? "Job Hunt" : "Product Marketing"}
-              </span>
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                  overview.user.plan_tier === "FREE"
-                    ? "bg-[#f5f4f1] text-[#5c5c66] border border-[#ececec]"
-                    : "bg-[#080a0f] text-[#f5c46b] border border-[#344054]"
-                }`}
+              </Badge>
+              <Badge
+                variant={overview.user.plan_tier === "FREE" ? "neutral" : "obsidian"}
+                className="text-xs"
               >
                 {formatPlanName(overview.user.plan_tier)}
-              </span>
+              </Badge>
             </div>
-            <div className="text-xs text-[#5c5c66] mt-1 tabular-nums">
+            <div className="text-xs text-[var(--ink-secondary)] mt-1 tabular-nums">
               {overview.user.email} • Daily quota: {usedToday}/{limitToday} • Warm-up Day{" "}
               {overview.warmup.warmup_day}
             </div>
           </div>
 
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#dcdad4] bg-white px-3.5 py-2 text-xs font-semibold text-[#0b0b0c] hover:bg-[#f5f4f1] self-start sm:self-auto transition cursor-pointer"
+            className="self-start sm:self-auto px-3.5 py-2"
           >
             <LogOut className="w-3.5 h-3.5" />
             Sign Out
-          </button>
+          </Button>
         </div>
 
         <nav
@@ -234,8 +268,8 @@ export function TrustDashboard() {
               onClick={() => setActiveTab(tab.key)}
               className={`px-4 py-2.5 text-sm font-semibold border-b-2 whitespace-nowrap transition cursor-pointer ${
                 activeTab === tab.key
-                  ? "border-[#3064f2] text-[#0b0b0c]"
-                  : "border-transparent text-[#5c5c66] hover:text-[#0b0b0c]"
+                  ? "border-[var(--cobalt-600)] text-[var(--ink-primary)]"
+                  : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
               {tab.label}
@@ -246,13 +280,16 @@ export function TrustDashboard() {
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7 space-y-6">
         {/* Obsidian Live Workspace Telemetry Strip */}
-        <section className="obsidian-card text-white px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <Card
+          variant="obsidianElevated"
+          className="px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+        >
           <div className="flex items-center gap-3">
-            <span className="h-9 w-9 rounded-xl bg-[#192232] border border-[#344054] inline-flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4 text-[#b8c5ff]" />
+            <span className="h-9 w-9 rounded-xl bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] inline-flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-[var(--cobalt-tint)]" />
             </span>
             <div>
-              <div className="text-xs font-mono uppercase tracking-wider text-[#b8c5ff]">
+              <div className="text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
                 Workspace Status • Guardrails Active
               </div>
               <div className="text-sm font-medium text-white">
@@ -260,53 +297,52 @@ export function TrustDashboard() {
                   ? `Sending via ${overview.gmail.account_email}`
                   : "Connect Gmail to activate warm-up dispatch"}{" "}
                 • Copilot:{" "}
-                <span className="text-[#f5c46b]">{formatChannelName(overview.preferred_channel)}</span>
+                <span className="text-[var(--gold-accent)]">
+                  {formatChannelName(overview.preferred_channel)}
+                </span>
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
-            <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
+            <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Active playbook: </span>
-              <span className="font-semibold text-[#b8c5ff]">{activePlaybookName}</span>
+              <span className="font-semibold text-[var(--cobalt-tint)]">{activePlaybookName}</span>
             </div>
-            <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
+            <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Proofs: </span>
               <span className="font-semibold text-white">{proofCards.length}</span>
             </div>
-            <div className="rounded-xl bg-[#080a0f] border border-[#344054] px-3 py-1.5">
+            <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Remaining today: </span>
-              <span className="font-semibold text-[#f5c46b]">
+              <span className="font-semibold text-[var(--gold-accent)]">
                 {overview.warmup.remaining_today}
               </span>
             </div>
           </div>
-        </section>
+        </Card>
 
         {bannerNotice && (
-          <div className="rounded-2xl bg-[#e6f4ea] border border-[#137333]/20 px-4 py-3 text-sm font-medium text-[#137333] flex items-center justify-between gap-3">
+          <Alert variant={bannerNotice.tone}>
             <span className="inline-flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              {bannerNotice}
+              {bannerNotice.text}
             </span>
             <button
               type="button"
               onClick={() => setBannerNotice(null)}
               aria-label="Dismiss notification"
-              className="p-1 rounded-lg hover:bg-[#137333]/10 transition cursor-pointer"
+              className="p-1 rounded-lg hover:bg-black/5 transition cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
-          </div>
+          </Alert>
         )}
 
         {loadError && (
-          <div
-            role="alert"
-            className="rounded-2xl bg-[#feefc3] border border-[#8a5300]/20 px-4 py-3 text-sm text-[#8a5300]"
-          >
-            {loadError}
-          </div>
+          <Alert variant="warning" role="alert">
+            <span>{loadError}</span>
+          </Alert>
         )}
 
         {activeTab === "onboarding" && (
