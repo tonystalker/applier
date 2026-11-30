@@ -1030,4 +1030,57 @@ describe("TrustDashboard", () => {
     expect(screen.getByText(/Service Capabilities by Offering Level/i)).toBeInTheDocument();
     expect(screen.getByText(/Best for GTM/i)).toBeInTheDocument();
   });
+
+  it("opens interactive sample thread preview from #crm-showcase in both Job Hunt and Product Marketing modes with mobile-safe layout", () => {
+    render(<TrustDashboard />);
+
+    const showcaseSection = document.getElementById("crm-showcase");
+    expect(showcaseSection).not.toBeNull();
+    const showcaseTable = showcaseSection!.querySelector("table");
+    expect(showcaseTable?.className).toContain("block md:table");
+    expect(showcaseTable?.className).toContain("md:min-w-[760px]");
+
+    // Job Hunt: click first sample row's "Click to inspect full thread" button (Acme AI)
+    const inspectButtons = screen.getAllByRole("button", { name: /Click to inspect full thread/i });
+    expect(inspectButtons).toHaveLength(3);
+    fireEvent.click(inspectButtons[0]);
+
+    let dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Acme AI");
+    expect(dialog).toHaveTextContent("Initial Outreach (Day 0)");
+    expect(dialog).toHaveTextContent("Follow-Up #1 (Day +3 • Ready for 1-Tap Approval)");
+    expect(dialog).toHaveTextContent(/crash-recovery consensus trace/i);
+
+    // Copy email works cleanly
+    const copyButtons = screen.getAllByRole("button", { name: /Copy email/i });
+    fireEvent.click(copyButtons[0]);
+    expect(screen.getByText("Copied")).toBeInTheDocument();
+
+    // Switching workspace mode closes any open sample modal cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Product Marketing" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Product Marketing: click Northstar Dev sample row directly
+    const northstarButton = screen
+      .getAllByRole("button", { name: /Click to inspect full thread/i })[0];
+    fireEvent.click(northstarButton);
+    dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Northstar Dev");
+    expect(dialog).toHaveTextContent("Product Beta Invite");
+    expect(dialog).toHaveTextContent("Follow-Up #1 (Day +3 • Ready for 1-Tap Approval)");
+
+    // Escape closes the modal
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Click second row (Beacon Cloud) to verify buyer reply thread view
+    fireEvent.click(screen.getAllByRole("button", { name: /Click to inspect full thread/i })[1]);
+    dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Beacon Cloud");
+    expect(dialog).toHaveTextContent("Buyer Reply Detected • Follow-Ups Halted");
+
+    // Close via X button
+    fireEvent.click(screen.getByRole("button", { name: /Close sample thread preview/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
 });

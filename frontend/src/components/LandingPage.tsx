@@ -1,15 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
   Check,
   Clock,
+  Copy,
+  ExternalLink,
   FileText,
   Lock,
   Mail,
   MessageSquare,
+  Paperclip,
   Radar,
   ShieldCheck,
   Sliders,
@@ -233,6 +236,309 @@ const TIMELINE_SCENES_BY_MODE: Record<WorkspaceMode, Record<TimelineKey, Timelin
   },
 };
 
+interface ShowcaseThreadMessage {
+  id: string;
+  kind: "sent" | "queued" | "reply";
+  stepLabel: string;
+  timingLabel: string;
+  playbook?: string;
+  subject: string;
+  senderOrRecipient: string;
+  hasResumeAttachment?: boolean;
+  body: string;
+  proofPoints?: string[];
+}
+
+interface ShowcaseSampleRow {
+  company: string;
+  domain: string;
+  signal: string;
+  contact: string;
+  email: string;
+  emailSource: string;
+  subject: string;
+  sentAgo: string;
+  status: string;
+  fup: string;
+  fupVariant: "warning" | "success" | "neutral" | "darkGold" | "darkSuccess" | "darkLavender";
+  matchScore: number;
+  matchReason: string;
+  messages: ShowcaseThreadMessage[];
+}
+
+const SHOWCASE_ROWS_BY_MODE: Record<WorkspaceMode, ShowcaseSampleRow[]> = {
+  JOB_HUNT: [
+    {
+      company: "Acme AI",
+      domain: "acme.ai",
+      signal: "YC W25",
+      contact: "Jane Founder • CEO",
+      email: "jane@acme.ai",
+      emailSource: "yc.com/companies/acme-ai",
+      subject: "Open-source storage engine + Acme v0.9",
+      sentAgo: "Sent 3 days ago",
+      status: "Active",
+      fup: "Follow-up due now",
+      fupVariant: "warning",
+      matchScore: 94,
+      matchReason:
+        "YC W25 infrastructure startup noting single-threaded cold-restart recovery in its v0.9 changelog.",
+      messages: [
+        {
+          id: "acme-step-0",
+          kind: "sent",
+          stepLabel: "Initial Outreach (Day 0)",
+          timingLabel: "Sent 3 days ago",
+          playbook: "Founder Technical Pitch",
+          subject: "Open-source storage engine + Acme v0.9",
+          senderOrRecipient: "To: jane@acme.ai",
+          hasResumeAttachment: true,
+          body:
+            "Jane — noticed in your v0.9 changelog that cold-restart recovery still runs single-threaded.\n\n" +
+            "I built an open-source storage engine hitting 100k ops/sec (github.com/alex/fast-store) that cut recovery latency by 63% using segmented hints.\n\n" +
+            "Want me to send over the 15-line recovery benchmark?\n\nBest,\nAlex",
+          proofPoints: ["github.com/alex/fast-store", "63% recovery speedup"],
+        },
+        {
+          id: "acme-step-1",
+          kind: "queued",
+          stepLabel: "Follow-Up #1 (Day +3 • Ready for 1-Tap Approval)",
+          timingLabel: "Due now • Fresh unused Proof Card",
+          playbook: "Founder Technical Pitch",
+          subject: "Re: Open-source storage engine + Acme v0.9",
+          senderOrRecipient: "To: jane@acme.ai (in-thread reply)",
+          body:
+            "Jane — quick follow-up with a different angle: I also documented our crash-recovery consensus trace (alexrivera.dev/scaling-notes) showing zero dropped writes across 500 simulated restarts.\n\n" +
+            "Happy to share the benchmark script if it helps as you scale v0.9.\n\nBest,\nAlex",
+          proofPoints: ["alexrivera.dev/scaling-notes"],
+        },
+      ],
+    },
+    {
+      company: "Vektor Labs",
+      domain: "vektorlabs.dev",
+      signal: "$4.2M Seed",
+      contact: "Sam Chen • CTO",
+      email: "sam@vektorlabs.dev",
+      emailSource: "vektorlabs.dev/about",
+      subject: "Zero-copy compaction benchmark",
+      sentAgo: "Sent 1 day ago",
+      status: "Replied",
+      fup: "Replied — stopped",
+      fupVariant: "success",
+      matchScore: 92,
+      matchReason:
+        "Freshly funded seed engineering team hiring distributed storage builders with Go/Rust compaction experience.",
+      messages: [
+        {
+          id: "vektor-step-0",
+          kind: "sent",
+          stepLabel: "Initial Outreach (Day 0)",
+          timingLabel: "Sent 1 day ago",
+          playbook: "Short Audit",
+          subject: "Zero-copy compaction benchmark",
+          senderOrRecipient: "To: sam@vektorlabs.dev",
+          body:
+            "Sam — congrats on Vektor's $4.2M seed and the write-path architecture post.\n\n" +
+            "I wrote up a zero-copy compaction benchmark (alexrivera.dev/scaling-notes) that dropped p99 write stalls by 44% under sustained ingestion.\n\n" +
+            "Open to a 10-minute systems note swap this week?\n\nBest,\nAlex",
+          proofPoints: ["alexrivera.dev/scaling-notes", "44% p99 stall drop"],
+        },
+        {
+          id: "vektor-reply-1",
+          kind: "reply",
+          stepLabel: "Founder Reply Detected • Follow-Ups Halted",
+          timingLabel: "Replied 18 hours ago • 60s Prep Brief sent",
+          subject: "Re: Zero-copy compaction benchmark",
+          senderOrRecipient: "From: Sam Chen <sam@vektorlabs.dev>",
+          body:
+            "Hey Alex — actually read your compaction README this morning. Free Thursday at 2pm PT for a quick technical chat?",
+        },
+      ],
+    },
+    {
+      company: "PulseGrid",
+      domain: "pulsegrid.dev",
+      signal: "Hiring Systems",
+      contact: "Aria Patel • Co-Founder",
+      email: "aria@pulsegrid.dev",
+      emailSource: "pulsegrid.dev/team",
+      subject: "Cut tail latency 63% in Go WAL",
+      sentAgo: "Sent 2 days ago",
+      status: "Active",
+      fup: "Due tomorrow (Step 1/3)",
+      fupVariant: "neutral",
+      matchScore: 89,
+      matchReason:
+        "PulseGrid engineering careers page highlights Go WAL durability and tail-latency telemetry.",
+      messages: [
+        {
+          id: "pulse-step-0",
+          kind: "sent",
+          stepLabel: "Initial Outreach (Day 0)",
+          timingLabel: "Sent 2 days ago",
+          playbook: "Founder Technical Pitch",
+          subject: "Cut tail latency 63% in Go WAL",
+          senderOrRecipient: "To: aria@pulsegrid.dev",
+          hasResumeAttachment: true,
+          body:
+            "Aria — saw PulseGrid is hiring systems engineers to harden your Go WAL pipeline.\n\n" +
+            "In my open-source storage engine (github.com/alex/fast-store, 412 stars), batched fsync groups cut tail latency by 63% without sacrificing durability.\n\n" +
+            "Would it be useful to send a 2-minute trace breakdown?\n\nBest,\nAlex",
+          proofPoints: ["github.com/alex/fast-store"],
+        },
+        {
+          id: "pulse-step-1",
+          kind: "queued",
+          stepLabel: "Follow-Up #1 (Day +3 • Scheduled Tomorrow)",
+          timingLabel: "Scheduled in 24h • Auto-cancels on reply",
+          playbook: "Founder Technical Pitch",
+          subject: "Re: Cut tail latency 63% in Go WAL",
+          senderOrRecipient: "To: aria@pulsegrid.dev (in-thread reply)",
+          body:
+            "Aria — one quick addition: here's the failure-recovery chaos suite we used to verify zero data loss under abrupt node kills (alexrivera.dev/scaling-notes).\n\n" +
+            "Happy to walk through the Go WAL diffs if helpful.\n\nBest,\nAlex",
+          proofPoints: ["alexrivera.dev/scaling-notes"],
+        },
+      ],
+    },
+  ],
+  PRODUCT_MARKETING: [
+    {
+      company: "Northstar Dev",
+      domain: "northstar.dev",
+      signal: "Product Hunt v2",
+      contact: "Maya Kim • Head of Eng",
+      email: "maya@northstar.dev",
+      emailSource: "northstar.dev/team",
+      subject: "Cut CI flake rate 48% after your launch",
+      sentAgo: "Sent 3 days ago",
+      status: "Active",
+      fup: "Follow-up due now",
+      fupVariant: "darkGold",
+      matchScore: 93,
+      matchReason:
+        "Northstar Dev launched v2 on Product Hunt yesterday with rising PR volume and public CI workflows.",
+      messages: [
+        {
+          id: "northstar-step-0",
+          kind: "sent",
+          stepLabel: "Initial Outreach (Day 0)",
+          timingLabel: "Sent 3 days ago",
+          playbook: "Product Beta Invite",
+          subject: "Cut CI flake rate 48% after your launch",
+          senderOrRecipient: "To: maya@northstar.dev",
+          body:
+            "Maya — congrats on the Northstar v2 launch on Product Hunt yesterday.\n\n" +
+            "We helped Vektor cut flaky CI reruns by 48% right after their v2 release (tracepilot.dev/case/vektor).\n\n" +
+            "Want a 90-second sandbox run against your public repository?\n\nBest,\nAlex",
+          proofPoints: ["tracepilot.dev/case/vektor", "48% fewer flaky reruns"],
+        },
+        {
+          id: "northstar-step-1",
+          kind: "queued",
+          stepLabel: "Follow-Up #1 (Day +3 • Ready for 1-Tap Approval)",
+          timingLabel: "Due now • Fresh unused Proof Card",
+          playbook: "Product Beta Invite",
+          subject: "Re: Cut CI flake rate 48% after your launch",
+          senderOrRecipient: "To: maya@northstar.dev (in-thread reply)",
+          body:
+            "Maya — quick note in case launch week buried this: we just shipped a zero-config GitHub integration (tracepilot.dev/changelog) that runs read-only in 90 seconds without touching your existing runners.\n\n" +
+            "Happy to send your team's sandbox preview link.\n\nBest,\nAlex",
+          proofPoints: ["tracepilot.dev/changelog"],
+        },
+      ],
+    },
+    {
+      company: "Beacon Cloud",
+      domain: "beaconcloud.io",
+      signal: "$6M Seed",
+      contact: "Devon Park • VP Product",
+      email: "devon@beaconcloud.io",
+      emailSource: "beaconcloud.io/about",
+      subject: "90s sandbox for Beacon onboarding",
+      sentAgo: "Sent 1 day ago",
+      status: "Replied",
+      fup: "Replied — stopped",
+      fupVariant: "darkSuccess",
+      matchScore: 91,
+      matchReason:
+        "$6M Seed funding announcement highlighted faster enterprise developer onboarding as Q1 priority.",
+      messages: [
+        {
+          id: "beacon-step-0",
+          kind: "sent",
+          stepLabel: "Initial Outreach (Day 0)",
+          timingLabel: "Sent 1 day ago",
+          playbook: "B2B Partnership",
+          subject: "90s sandbox for Beacon onboarding",
+          senderOrRecipient: "To: devon@beaconcloud.io",
+          body:
+            "Devon — congrats on Beacon Cloud's $6M seed round.\n\n" +
+            "Teams scaling post-seed use our zero-config GitHub integration (tracepilot.dev/changelog) to spot flaky test regressions before customer trials hit friction.\n\n" +
+            "Open to trying a 90-second sandbox link with your infra lead?\n\nBest,\nAlex",
+          proofPoints: ["tracepilot.dev/changelog"],
+        },
+        {
+          id: "beacon-reply-1",
+          kind: "reply",
+          stepLabel: "Buyer Reply Detected • Follow-Ups Halted",
+          timingLabel: "Replied 14 hours ago • 60s Prep Brief sent",
+          subject: "Re: 90s sandbox for Beacon onboarding",
+          senderOrRecipient: "From: Devon Park <devon@beaconcloud.io>",
+          body:
+            "Hey Alex — timing is spot on post-seed. Send over the 90s sandbox link and let's loop in our infra lead for Thursday afternoon.",
+        },
+      ],
+    },
+    {
+      company: "Arcane Metrics",
+      domain: "arcanemetrics.com",
+      signal: "Hiring DevRel",
+      contact: "Elena Ross • Co-Founder",
+      email: "elena@arcanemetrics.com",
+      emailSource: "arcanemetrics.com/company",
+      subject: "Co-marketing benchmark for Arcane",
+      sentAgo: "Sent 2 days ago",
+      status: "Active",
+      fup: "Due tomorrow (Step 1/3)",
+      fupVariant: "darkLavender",
+      matchScore: 88,
+      matchReason:
+        "Arcane Metrics is expanding DevRel and publishing engineering reliability benchmarks.",
+      messages: [
+        {
+          id: "arcane-step-0",
+          kind: "sent",
+          stepLabel: "Initial Outreach (Day 0)",
+          timingLabel: "Sent 2 days ago",
+          playbook: "B2B Partnership",
+          subject: "Co-marketing benchmark for Arcane",
+          senderOrRecipient: "To: elena@arcanemetrics.com",
+          body:
+            "Elena — saw Arcane Metrics is hiring its first DevRel lead to grow engineering benchmark content.\n\n" +
+            "We just published real CI stability numbers with Vektor (tracepilot.dev/case/vektor) showing a 48% drop in rerun waste.\n\n" +
+            "Would you be open to a quick joint reliability benchmark?\n\nBest,\nAlex",
+          proofPoints: ["tracepilot.dev/case/vektor"],
+        },
+        {
+          id: "arcane-step-1",
+          kind: "queued",
+          stepLabel: "Follow-Up #1 (Day +3 • Scheduled Tomorrow)",
+          timingLabel: "Scheduled in 24h • Auto-cancels on reply",
+          playbook: "B2B Partnership",
+          subject: "Re: Co-marketing benchmark for Arcane",
+          senderOrRecipient: "To: elena@arcanemetrics.com (in-thread reply)",
+          body:
+            "Elena — sharing our 1-page partner overview (TracePilot_Overview.pdf) with sample anonymized datasets we can plug straight into an Arcane benchmark post.\n\n" +
+            "Let me know if worth a quick look.\n\nBest,\nAlex",
+          proofPoints: ["TracePilot_Overview.pdf"],
+        },
+      ],
+    },
+  ],
+};
+
 const FAQ_ITEMS = [
   {
     q: "Does Outreach Copilot ever send an email without my approval?",
@@ -268,6 +574,34 @@ export function LandingPage({
 }: LandingPageProps) {
   const [previewMode, setPreviewMode] = useState<WorkspaceMode>("JOB_HUNT");
   const [activeScene, setActiveScene] = useState<TimelineKey>("five_min");
+  const [selectedShowcaseRow, setSelectedShowcaseRow] = useState<ShowcaseSampleRow | null>(null);
+  const [copiedShowcaseEmailId, setCopiedShowcaseEmailId] = useState<string | null>(null);
+  const showcaseCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (showcaseCopyTimerRef.current !== null) {
+        window.clearTimeout(showcaseCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedShowcaseRow) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setSelectedShowcaseRow(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedShowcaseRow]);
+
+  function handlePreviewModeChange(nextMode: WorkspaceMode) {
+    setPreviewMode(nextMode);
+    setSelectedShowcaseRow(null);
+    setCopiedShowcaseEmailId(null);
+  }
 
   function focusSignIn() {
     const el = document.getElementById("auth-email") as HTMLInputElement | null;
@@ -278,6 +612,7 @@ export function LandingPage({
   }
 
   const scenes = TIMELINE_SCENES_BY_MODE[previewMode];
+  const showcaseRows = SHOWCASE_ROWS_BY_MODE[previewMode];
   const isMarketing = previewMode === "PRODUCT_MARKETING";
 
   return (
@@ -425,7 +760,7 @@ export function LandingPage({
               tone={isMarketing ? "obsidian" : "light"}
               ariaLabel="Preview workspace mode"
               value={previewMode}
-              onValueChange={setPreviewMode}
+              onValueChange={handlePreviewModeChange}
               items={[
                 { id: "JOB_HUNT", label: "Job Hunt" },
                 { id: "PRODUCT_MARKETING", label: "Product Marketing" },
@@ -1032,16 +1367,16 @@ export function LandingPage({
 
           <Card
             variant={isMarketing ? "obsidianElevated" : "light"}
-            className="mt-8 p-5 sm:p-6 overflow-hidden"
+            className="mt-8 p-4 sm:p-6 overflow-hidden"
           >
             <div className="overflow-x-auto">
               <table
-                className={`min-w-full divide-y text-xs sm:text-sm ${
-                  isMarketing ? "divide-white/10" : "divide-[var(--border-subtle)]"
+                className={`block md:table w-full md:min-w-[760px] md:divide-y text-xs sm:text-sm ${
+                  isMarketing ? "md:divide-white/10" : "md:divide-[var(--border-subtle)]"
                 }`}
               >
                 <thead
-                  className={`text-left text-[11px] font-semibold uppercase tracking-[0.06em] ${
+                  className={`hidden md:table-header-group text-left text-[11px] font-semibold uppercase tracking-[0.06em] ${
                     isMarketing
                       ? "bg-[var(--obsidian-950)] text-slate-400"
                       : "bg-[var(--surface-stone)] text-[var(--ink-secondary)]"
@@ -1060,99 +1395,38 @@ export function LandingPage({
                   </tr>
                 </thead>
                 <tbody
-                  className={`divide-y ${
-                    isMarketing ? "divide-white/10" : "divide-[var(--border-subtle)]"
+                  className={`block md:table-row-group space-y-3 md:space-y-0 md:divide-y ${
+                    isMarketing ? "md:divide-white/10" : "md:divide-[var(--border-subtle)]"
                   }`}
                 >
-                  {(isMarketing
-                    ? [
-                        {
-                          company: "Northstar Dev",
-                          signal: "Product Hunt v2",
-                          contact: "Maya Kim • Head of Eng",
-                          email: "maya@northstar.dev",
-                          subject: "Cut CI flake rate 48% after your launch",
-                          sentAgo: "Sent 3 days ago",
-                          status: "Active",
-                          fup: "Follow-up due now",
-                          fupVariant: "darkGold" as const,
-                        },
-                        {
-                          company: "Beacon Cloud",
-                          signal: "$6M Seed",
-                          contact: "Devon Park • VP Product",
-                          email: "devon@beaconcloud.io",
-                          subject: "90s sandbox for Beacon onboarding",
-                          sentAgo: "Sent 1 day ago",
-                          status: "Replied",
-                          fup: "Replied — stopped",
-                          fupVariant: "darkSuccess" as const,
-                        },
-                        {
-                          company: "Arcane Metrics",
-                          signal: "Hiring DevRel",
-                          contact: "Elena Ross • Co-Founder",
-                          email: "elena@arcanemetrics.com",
-                          subject: "Co-marketing benchmark for Arcane",
-                          sentAgo: "Sent 2 days ago",
-                          status: "Active",
-                          fup: "Due tomorrow (Step 1/3)",
-                          fupVariant: "darkLavender" as const,
-                        },
-                      ]
-                    : [
-                        {
-                          company: "Acme AI",
-                          signal: "YC W25",
-                          contact: "Jane Founder • CEO",
-                          email: "jane@acme.ai",
-                          subject: "Open-source storage engine + Acme v0.9",
-                          sentAgo: "Sent 3 days ago",
-                          status: "Active",
-                          fup: "Follow-up due now",
-                          fupVariant: "warning" as const,
-                        },
-                        {
-                          company: "Vektor Labs",
-                          signal: "$4.2M Seed",
-                          contact: "Sam Chen • CTO",
-                          email: "sam@vektorlabs.dev",
-                          subject: "Zero-copy compaction benchmark",
-                          sentAgo: "Sent 1 day ago",
-                          status: "Replied",
-                          fup: "Replied — stopped",
-                          fupVariant: "success" as const,
-                        },
-                        {
-                          company: "PulseGrid",
-                          signal: "Hiring Systems",
-                          contact: "Aria Patel • Co-Founder",
-                          email: "aria@pulsegrid.dev",
-                          subject: "Cut tail latency 63% in Go WAL",
-                          sentAgo: "Sent 2 days ago",
-                          status: "Active",
-                          fup: "Due tomorrow (Step 1/3)",
-                          fupVariant: "neutral" as const,
-                        },
-                      ]
-                  ).map((row) => (
-                    <tr key={row.company}>
-                      <td className="px-4 py-3.5">
-                        <div
-                          className={`font-semibold ${
-                            isMarketing ? "text-white" : "text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {row.company}
+                  {showcaseRows.map((row) => (
+                    <tr
+                      key={row.company}
+                      onClick={() => setSelectedShowcaseRow(row)}
+                      className={`block md:table-row rounded-2xl border p-4 md:p-0 md:border-0 md:rounded-none cursor-pointer transition ${
+                        isMarketing
+                          ? "border-white/10 bg-[var(--obsidian-950)]/65 md:bg-transparent hover:bg-white/[0.04]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-stone)]/55 md:bg-transparent hover:bg-[var(--surface-input)]"
+                      }`}
+                    >
+                      <td className="block md:table-cell px-0 pb-2 md:px-4 md:py-3.5 align-top">
+                        <div className="flex flex-wrap items-center justify-between gap-2 md:block">
+                          <div
+                            className={`font-semibold ${
+                              isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {row.company}
+                          </div>
+                          <Badge
+                            variant={isMarketing ? "darkLavender" : "info"}
+                            className="md:mt-1 text-[10px]"
+                          >
+                            {row.signal}
+                          </Badge>
                         </div>
-                        <Badge
-                          variant={isMarketing ? "darkLavender" : "info"}
-                          className="mt-1 text-[10px]"
-                        >
-                          {row.signal}
-                        </Badge>
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top">
                         <div
                           className={`font-medium ${
                             isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
@@ -1161,46 +1435,55 @@ export function LandingPage({
                           {row.contact}
                         </div>
                         <div
-                          className={`text-xs ${
+                          className={`text-xs break-all sm:break-normal ${
                             isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
                           }`}
                         >
                           {row.email}
                         </div>
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top md:max-w-[260px]">
                         <div
-                          className={`font-medium ${
+                          className={`font-medium break-words ${
                             isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
                           }`}
                         >
                           {row.subject}
                         </div>
-                        <span
-                          className={`text-xs font-semibold ${
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedShowcaseRow(row);
+                          }}
+                          className={`mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline cursor-pointer text-left ${
                             isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
                           }`}
                         >
-                          Click to inspect full thread
-                        </span>
+                          <Mail className="w-3 h-3 shrink-0" />
+                          <span>Click to inspect full thread</span>
+                        </button>
                       </td>
-                      <td className="px-4 py-3.5 tabular-nums">
-                        <div
-                          className={`font-medium ${
-                            isMarketing ? "text-white" : "text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {row.sentAgo}
-                        </div>
-                        <div
-                          className={`text-[11px] ${
-                            isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          {row.status}
+                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top tabular-nums md:whitespace-nowrap">
+                        <div className="flex items-center gap-2 md:block">
+                          <span
+                            className={`font-medium ${
+                              isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {row.sentAgo}
+                          </span>
+                          <span
+                            className={`text-[11px] ${
+                              isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                            }`}
+                          >
+                            <span className="md:hidden">• </span>
+                            {row.status}
+                          </span>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="block md:table-cell px-0 pt-2 md:px-4 md:py-3.5 align-top md:whitespace-nowrap">
                         <Badge variant={row.fupVariant}>{row.fup}</Badge>
                       </td>
                     </tr>
@@ -2031,6 +2314,293 @@ export function LandingPage({
           <span>Private workspaces • Minimal permissions • 1-click disconnect</span>
         </div>
       </footer>
+
+      {/* Interactive Sample CRM Thread Inspection Drawer */}
+      {selectedShowcaseRow && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-end bg-black/55 backdrop-blur-xs"
+          onClick={() => setSelectedShowcaseRow(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="showcase-thread-dialog-title"
+            className={`h-full w-full max-w-2xl shadow-2xl border-l flex flex-col overflow-hidden ${
+              isMarketing
+                ? "bg-[var(--obsidian-950)] text-white border-white/15"
+                : "bg-white text-[var(--ink-primary)] border-[var(--border-subtle)]"
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div
+              className={`px-5 sm:px-6 py-5 border-b flex items-start justify-between gap-4 ${
+                isMarketing
+                  ? "bg-[var(--obsidian-900)] border-white/10"
+                  : "bg-[var(--surface-stone)] border-[var(--border-subtle)]"
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3
+                    id="showcase-thread-dialog-title"
+                    className={`text-xl font-semibold font-display truncate ${
+                      isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {selectedShowcaseRow.company}
+                  </h3>
+                  <Badge variant={selectedShowcaseRow.fupVariant}>
+                    {selectedShowcaseRow.fup}
+                  </Badge>
+                  <Badge variant={isMarketing ? "darkLavender" : "info"}>
+                    {selectedShowcaseRow.signal}
+                  </Badge>
+                </div>
+                <div
+                  className={`mt-1.5 flex flex-wrap items-center gap-2 text-xs ${
+                    isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  <span>{selectedShowcaseRow.domain}</span>
+                  <span>•</span>
+                  <span>{selectedShowcaseRow.contact}</span>
+                  <span>•</span>
+                  <span className="font-mono break-all">{selectedShowcaseRow.email}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close sample thread preview"
+                onClick={() => setSelectedShowcaseRow(null)}
+                className={`p-2 rounded-xl border transition cursor-pointer shrink-0 ${
+                  isMarketing
+                    ? "border-white/15 bg-[var(--obsidian-850)] text-slate-300 hover:text-white"
+                    : "border-[var(--border-subtle)] bg-white text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+              <Card
+                variant={isMarketing ? "obsidian" : "stone"}
+                className="p-4 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span
+                    className={`font-semibold uppercase tracking-[0.06em] ${
+                      isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    Match Rationale &amp; Verified Source
+                  </span>
+                  <Badge variant={isMarketing ? "darkSuccess" : "paper"} className="tabular-nums">
+                    {selectedShowcaseRow.matchScore}% fit
+                  </Badge>
+                </div>
+                <p
+                  className={`text-sm leading-relaxed ${
+                    isMarketing ? "text-slate-200" : "text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {selectedShowcaseRow.matchReason}
+                </p>
+                <div
+                  className={`inline-flex items-center gap-1 text-xs font-medium ${
+                    isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
+                  }`}
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Verified source: {selectedShowcaseRow.emailSource}</span>
+                </div>
+              </Card>
+
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4
+                    className={`text-xs font-semibold uppercase tracking-[0.06em] ${
+                      isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    Full Thread Preview ({selectedShowcaseRow.messages.length} messages)
+                  </h4>
+                  <Badge variant={isMarketing ? "darkGold" : "obsidian"}>
+                    Sample CRM Thread
+                  </Badge>
+                </div>
+
+                {selectedShowcaseRow.messages.map((msg) => (
+                  <Card
+                    key={msg.id}
+                    variant={isMarketing ? "obsidianElevated" : "light"}
+                    className={`p-4 sm:p-5 space-y-3 ${
+                      msg.kind === "reply"
+                        ? isMarketing
+                          ? "border-emerald-400/35"
+                          : "border-[var(--success-ink)]/30"
+                        : ""
+                    }`}
+                  >
+                    <div
+                      className={`flex flex-wrap items-start justify-between gap-2 pb-3 border-b ${
+                        isMarketing ? "border-white/10" : "border-[var(--border-subtle)]"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              msg.kind === "reply"
+                                ? isMarketing
+                                  ? "darkSuccess"
+                                  : "success"
+                                : msg.kind === "queued"
+                                  ? isMarketing
+                                    ? "darkGold"
+                                    : "peach"
+                                  : isMarketing
+                                    ? "darkLavender"
+                                    : "obsidian"
+                            }
+                          >
+                            {msg.stepLabel}
+                          </Badge>
+                          {msg.playbook && (
+                            <Badge variant={isMarketing ? "darkLavender" : "neutral"}>
+                              {msg.playbook}
+                            </Badge>
+                          )}
+                          {msg.hasResumeAttachment && (
+                            <Badge variant={isMarketing ? "darkLavender" : "info"}>
+                              <Paperclip className="w-3 h-3" />
+                              Resume PDF attached
+                            </Badge>
+                          )}
+                        </div>
+                        <div
+                          className={`mt-2 text-sm font-semibold ${
+                            isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {msg.subject}
+                        </div>
+                        <div
+                          className={`text-xs mt-0.5 ${
+                            isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          {msg.senderOrRecipient} • {msg.timingLabel}
+                        </div>
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant={isMarketing ? "outlineDark" : "outline"}
+                        size="sm"
+                        onClick={() => {
+                          void navigator.clipboard
+                            ?.writeText(`Subject: ${msg.subject}\n\n${msg.body}`)
+                            .catch(() => undefined);
+                          setCopiedShowcaseEmailId(msg.id);
+                          if (showcaseCopyTimerRef.current !== null) {
+                            window.clearTimeout(showcaseCopyTimerRef.current);
+                          }
+                          showcaseCopyTimerRef.current = window.setTimeout(() => {
+                            setCopiedShowcaseEmailId((prev) => (prev === msg.id ? null : prev));
+                            showcaseCopyTimerRef.current = null;
+                          }, 2000);
+                        }}
+                      >
+                        {copiedShowcaseEmailId === msg.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy email
+                          </>
+                        )}
+                      </Button>
+                    </div>
+
+                    <div
+                      className={`rounded-xl border p-4 text-sm whitespace-pre-wrap leading-relaxed ${
+                        msg.kind === "reply"
+                          ? isMarketing
+                            ? "bg-emerald-500/10 border-emerald-400/20 text-slate-100"
+                            : "bg-[var(--success-bg)]/55 border-[var(--success-ink)]/20 text-[var(--ink-primary)]"
+                          : isMarketing
+                            ? "bg-[var(--obsidian-950)]/80 border-white/10 text-slate-200"
+                            : "bg-[var(--surface-input)] border-[var(--border-subtle)] text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {msg.body}
+                    </div>
+
+                    {msg.proofPoints && msg.proofPoints.length > 0 && (
+                      <div
+                        className={`flex flex-wrap items-center gap-1.5 text-[11px] ${
+                          isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        <FileText
+                          className={`w-3.5 h-3.5 ${
+                            isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
+                          }`}
+                        />
+                        <span>Proof cards referenced:</span>
+                        {msg.proofPoints.map((pp) => (
+                          <Badge
+                            key={pp}
+                            variant={isMarketing ? "darkLavender" : "paper"}
+                            className="font-mono text-[10px]"
+                          >
+                            {pp}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                ))}
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div
+              className={`px-5 sm:px-6 py-4 border-t flex flex-wrap items-center justify-between gap-3 ${
+                isMarketing
+                  ? "bg-[var(--obsidian-900)] border-white/10"
+                  : "bg-[var(--surface-stone)] border-[var(--border-subtle)]"
+              }`}
+            >
+              <span
+                className={`text-xs ${
+                  isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                }`}
+              >
+                Every sent thread &amp; Day +3/+7/+12 follow-up stays inspectable in your live CRM.
+              </span>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setSelectedShowcaseRow(null);
+                  focusSignIn();
+                }}
+              >
+                <span>Start with your own links</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
