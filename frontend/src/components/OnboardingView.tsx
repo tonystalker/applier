@@ -18,7 +18,10 @@ import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { CheckKey } from "./ui/check-key";
+import { ContinuousTabs } from "./ui/continuous-tabs";
 import { Input, Select, Textarea } from "./ui/input";
+import { ProgressChecklist, type ProgressChecklistItem } from "./ui/progress-checklist";
 
 interface OnboardingViewProps {
   token: string | null;
@@ -248,6 +251,23 @@ export function OnboardingView({
         ? 100
         : Math.max(0, Math.round(((5 - overview.onboarding.missing_fields.length) / 5) * 100));
 
+  const checklistItems: ProgressChecklistItem[] = [
+    ...(overview.onboarding.completed_fields ?? []).map((field) => ({
+      id: `done-${field}`,
+      label: formatOnboardingField(field, overview.workspace.mode),
+      done: true,
+    })),
+    ...overview.onboarding.missing_fields.map((field) => ({
+      id: `missing-${field}`,
+      label: formatOnboardingField(field, overview.workspace.mode),
+      done: false,
+    })),
+  ];
+
+  const readinessStatusLabel = overview.onboarding.is_complete
+    ? "Ready for Morning Drops"
+    : `${overview.onboarding.missing_fields.length} item(s) remaining`;
+
   return (
     <div className="space-y-6">
       {statusMessage && <Alert variant="success">{statusMessage}</Alert>}
@@ -269,38 +289,25 @@ export function OnboardingView({
               Marketing.
             </p>
           </div>
-          <div
-            className="inline-flex rounded-xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-1"
-            role="group"
-            aria-label="Workspace mode switcher"
-          >
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleModeSwitch("JOB_HUNT")}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer ${
-                overview.workspace.mode === "JOB_HUNT"
-                  ? "bg-[var(--obsidian-950)] text-white shadow-xs"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <Briefcase className="w-4 h-4" />
-              Job Hunt
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleModeSwitch("PRODUCT_MARKETING")}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition cursor-pointer ${
-                overview.workspace.mode === "PRODUCT_MARKETING"
-                  ? "bg-[var(--obsidian-950)] text-white shadow-xs"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <Rocket className="w-4 h-4" />
-              Product Marketing
-            </button>
-          </div>
+          <ContinuousTabs
+            variant="segmented"
+            ariaLabel="Workspace mode switcher"
+            disabled={busy}
+            value={overview.workspace.mode}
+            onValueChange={(mode) => void handleModeSwitch(mode)}
+            items={[
+              {
+                id: "JOB_HUNT",
+                label: "Job Hunt",
+                icon: <Briefcase className="w-4 h-4" />,
+              },
+              {
+                id: "PRODUCT_MARKETING",
+                label: "Product Marketing",
+                icon: <Rocket className="w-4 h-4" />,
+              },
+            ]}
+          />
         </div>
       </Card>
 
@@ -351,19 +358,17 @@ export function OnboardingView({
             </div>
           ) : (
             <div className="space-y-3">
-              <label className="flex items-center gap-2 text-sm text-[var(--ink-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={includeCalendar}
-                  onChange={(e) => setIncludeCalendar(e.target.checked)}
-                  className="rounded border-[var(--border-strong)]"
-                />
-                Include read-only Google Calendar slots for 60s Reply Prep Briefs
-              </label>
-              <Button type="button" onClick={handleConnectGmail} disabled={busy}>
-                <Mail className="w-4 h-4" />
-                Connect Gmail Safely
-              </Button>
+              <CheckKey
+                checked={includeCalendar}
+                onCheckedChange={setIncludeCalendar}
+                label="Include read-only Google Calendar slots for 60s Reply Prep Briefs"
+              />
+              <div>
+                <Button type="button" onClick={handleConnectGmail} disabled={busy}>
+                  <Mail className="w-4 h-4" />
+                  Connect Gmail Safely
+                </Button>
+              </div>
             </div>
           )}
         </Card>
@@ -373,22 +378,13 @@ export function OnboardingView({
             <h2 className="text-lg font-semibold text-[var(--ink-primary)] font-display">
               Onboarding Readiness
             </h2>
-            <span className="text-xs font-semibold text-[var(--ink-secondary)] tabular-nums">
-              {overview.onboarding.is_complete
-                ? "Ready for Morning Drops"
-                : `${completionPct}% complete • ${overview.onboarding.missing_fields.length} item(s) remaining`}
-            </span>
           </div>
 
-          <div
-            className="h-1.5 w-full rounded-full bg-[var(--surface-stone)] overflow-hidden"
-            aria-hidden="true"
-          >
-            <div
-              className="h-full rounded-full bg-[var(--cobalt-600)] transition-all duration-300"
-              style={{ width: `${completionPct}%` }}
-            />
-          </div>
+          <ProgressChecklist
+            items={checklistItems}
+            completionPct={completionPct}
+            statusLabel={readinessStatusLabel}
+          />
 
           {overview.onboarding.is_complete ? (
             <Alert variant="success" className="text-sm">
@@ -398,18 +394,11 @@ export function OnboardingView({
               </span>
             </Alert>
           ) : (
-            <div className="rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-4 text-sm text-[var(--ink-primary)] whitespace-pre-line space-y-2">
-              <div>{onboardingPrompt}</div>
-              {overview.onboarding.missing_fields.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {overview.onboarding.missing_fields.map((field) => (
-                    <Badge key={field} variant="paper">
-                      {formatOnboardingField(field, overview.workspace.mode)}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-            </div>
+            onboardingPrompt && (
+              <div className="rounded-2xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-4 text-sm text-[var(--ink-primary)] whitespace-pre-line">
+                {onboardingPrompt}
+              </div>
+            )
           )}
 
           <form onSubmit={handleSaveWorkspaceSettings} className="grid grid-cols-1 sm:grid-cols-2 gap-3">

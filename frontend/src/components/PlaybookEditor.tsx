@@ -8,6 +8,7 @@ import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { CheckKey } from "./ui/check-key";
 import { Input } from "./ui/input";
 
 const SYSTEM_PLAYBOOK_SLUGS = new Set([
@@ -354,15 +355,12 @@ export function PlaybookEditor({
             />
           </div>
 
-          <label className="flex items-center gap-2 text-sm text-[var(--ink-primary)]">
-            <input
-              type="checkbox"
-              checked={setActiveOnSave}
-              onChange={(e) => setSetActiveOnSave(e.target.checked)}
-              className="rounded border-[var(--border-strong)]"
-            />
-            Set as active default playbook for Morning Drops
-          </label>
+          <CheckKey
+            checked={setActiveOnSave}
+            onCheckedChange={setSetActiveOnSave}
+            label="Set as active default playbook for Morning Drops"
+            className="text-[var(--ink-primary)]"
+          />
 
           <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" disabled={busy}>

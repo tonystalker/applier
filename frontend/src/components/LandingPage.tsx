@@ -9,7 +9,6 @@ import {
   Lock,
   Mail,
   MessageSquare,
-  Mic,
   ShieldCheck,
   Sliders,
   Smartphone,
@@ -25,10 +24,19 @@ import {
   AccordionTrigger,
 } from "./ui/accordion";
 import { Alert } from "./ui/alert";
+import { AnimatedGroup } from "./ui/animated-group";
+import { AnimatedNumber } from "./ui/animated-number";
 import { Badge } from "./ui/badge";
+import { BorderTrail } from "./ui/border-trail";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { ContinuousTabs } from "./ui/continuous-tabs";
+import { InView } from "./ui/in-view";
+import { Spotlight } from "./ui/spotlight";
+import { StatusIndicator } from "./ui/status-indicator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
+import { ThinkingPill } from "./ui/thinking-pill";
+import { VoiceMemoCard } from "./ui/voice-memo-card";
 
 interface LandingPageProps {
   onAuthenticated: (auth: VerifyAuthResponse) => void;
@@ -352,39 +360,21 @@ export function LandingPage({
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
             <Badge variant="success" className="px-3 py-1.5 text-[11px] sm:text-xs shadow-2xs">
-              <span className="h-2 w-2 rounded-full bg-[var(--success-ink)] animate-pulse shrink-0" />
+              <StatusIndicator state="active" size="sm" />
               <span>Morning Drops live • Zero blind sends</span>
             </Badge>
 
-            {/* Dual-Mode Preview Switcher */}
-            <div
-              className="inline-flex rounded-full bg-[var(--surface-stone)] border border-[var(--border-strong)] p-1 shadow-2xs"
-              role="group"
-              aria-label="Preview workspace mode"
-            >
-              <button
-                type="button"
-                onClick={() => setPreviewMode("JOB_HUNT")}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
-                  previewMode === "JOB_HUNT"
-                    ? "bg-[var(--obsidian-950)] text-white shadow-xs"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                Job Hunt
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewMode("PRODUCT_MARKETING")}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
-                  previewMode === "PRODUCT_MARKETING"
-                    ? "bg-[var(--obsidian-950)] text-white shadow-xs"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                Product Marketing
-              </button>
-            </div>
+            {/* Dual-Mode Preview Switcher (Watermelon ContinuousTabs) */}
+            <ContinuousTabs
+              variant="pill"
+              ariaLabel="Preview workspace mode"
+              value={previewMode}
+              onValueChange={setPreviewMode}
+              items={[
+                { id: "JOB_HUNT", label: "Job Hunt" },
+                { id: "PRODUCT_MARKETING", label: "Product Marketing" },
+              ]}
+            />
           </div>
 
           <h1 className="font-editorial text-[38px] sm:text-6xl lg:text-[68px] leading-[1.03] text-[var(--ink-primary)] max-w-4xl">
@@ -424,11 +414,18 @@ export function LandingPage({
             <AuthGate variant="hero" onAuthenticated={onAuthenticated} />
           </div>
 
-          {/* Metrics Proof Strip */}
-          <div className="mt-12 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+          {/* Metrics Proof Strip (Motion Primitives AnimatedGroup + AnimatedNumber) */}
+          <AnimatedGroup
+            preset="blur-slide"
+            className="mt-12 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+          >
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
               <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
-                {previewMode === "JOB_HUNT" ? "34.8%" : "31.4%"}
+                <AnimatedNumber
+                  value={previewMode === "JOB_HUNT" ? 34.8 : 31.4}
+                  decimals={1}
+                  suffix="%"
+                />
               </div>
               <div className="text-xs font-medium text-[var(--ink-secondary)] mt-1.5 leading-snug">
                 {previewMode === "JOB_HUNT"
@@ -436,7 +433,7 @@ export function LandingPage({
                   : "Signal-triggered reply vs 1.2% blasts"}
               </div>
             </Card>
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
               <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
                 4–12 min
               </div>
@@ -444,7 +441,7 @@ export function LandingPage({
                 Natural send pacing + inbox warm-up
               </div>
             </Card>
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
               <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
                 3 max
               </div>
@@ -452,7 +449,7 @@ export function LandingPage({
                 Senders per founder every 14 days
               </div>
             </Card>
-            <Card hoverLift className="p-4 sm:p-5 rounded-2xl">
+            <Card hoverLift className="p-4 sm:p-5 rounded-2xl h-full">
               <div className="text-xl sm:text-3xl font-bold tracking-tight text-[var(--success-ink)] tabular-nums">
                 0 blind sends
               </div>
@@ -460,7 +457,7 @@ export function LandingPage({
                 Explicit human approval before dispatch
               </div>
             </Card>
-          </div>
+          </AnimatedGroup>
         </div>
       </section>
 
@@ -469,7 +466,7 @@ export function LandingPage({
         id="problem-solution"
         className="bg-[var(--surface-stone)] py-16 sm:py-24 border-b border-[var(--border-subtle)]"
       >
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <InView className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="max-w-2xl">
             <Badge variant="paper" className="px-3 py-1 uppercase tracking-[0.08em]">
               The Problem vs. Direct Proof
@@ -685,7 +682,7 @@ export function LandingPage({
               </div>
             </Card>
           </div>
-        </div>
+        </InView>
       </section>
 
       {/* 4-Step Daily Loop Workflow Cards */}
@@ -722,26 +719,14 @@ export function LandingPage({
                     </div>
                     <div className="text-[10px] text-white/85 mt-0.5">240 KB • PDF Attachment</div>
                   </div>
-                  <div className="ml-auto max-w-[92%] imessage-blue text-white rounded-2xl rounded-br-sm px-3.5 py-2.5 text-xs shadow-xs">
-                    <div className="flex items-center gap-2">
-                      <Mic className="w-3.5 h-3.5 shrink-0" />
-                      <div className="flex items-center gap-0.5 flex-1" aria-hidden="true">
-                        {[4, 8, 12, 7, 14, 9, 5, 11, 13, 6, 9, 4].map((h, i) => (
-                          <span
-                            key={i}
-                            style={{ height: `${h}px` }}
-                            className="w-1 rounded-full bg-white/85"
-                          />
-                        ))}
-                      </div>
-                      <span className="font-mono text-[10px] tabular-nums">0:14</span>
-                    </div>
-                    <div className="text-[11px] text-white/95 mt-1.5">
-                      {previewMode === "JOB_HUNT"
+                  <VoiceMemoCard
+                    durationSeconds={14}
+                    transcription={
+                      previewMode === "JOB_HUNT"
                         ? "“Target seed startups, keep emails under 4 lines.”"
-                        : "“Target Series A eng leaders, lead with the 48% metric.”"}
-                    </div>
-                  </div>
+                        : "“Target Series A eng leaders, lead with the 48% metric.”"
+                    }
+                  />
                 </div>
               </div>
               <p className="text-xs text-[var(--ink-secondary)] mt-5 leading-relaxed">
@@ -908,13 +893,21 @@ export function LandingPage({
               const tabScene = scenes[key];
               return (
                 <TabsContent key={key} value={key} className="mt-10">
-                  <Card variant="obsidianElevated" className="overflow-hidden shadow-2xl">
+                  <Card
+                    variant="obsidianElevated"
+                    className="relative overflow-hidden shadow-2xl"
+                  >
+                    <Spotlight size={280} />
+                    <BorderTrail size={84} />
                     {/* Sleek App Showcase Window Bar */}
-                    <div className="px-6 py-3.5 border-b border-white/10 bg-[var(--obsidian-950)]/60 flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-2" aria-hidden="true">
-                        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-                        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
-                        <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                    <div className="relative z-10 px-6 py-3.5 border-b border-white/10 bg-[var(--obsidian-950)]/60 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2" aria-hidden="true">
+                          <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                          <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                          <span className="h-2.5 w-2.5 rounded-full bg-white/15" />
+                        </div>
+                        <ThinkingPill className="hidden sm:inline-flex" />
                       </div>
                       <div className="text-[11px] font-mono text-slate-400">
                         Outreach Copilot •{" "}
@@ -923,6 +916,7 @@ export function LandingPage({
                           : "Product Marketing Workspace"}
                       </div>
                       <Badge variant="darkSuccess" className="text-[10px]">
+                        <StatusIndicator state="active" size="sm" />
                         Guardrails Active
                       </Badge>
                     </div>
@@ -1054,7 +1048,11 @@ export function LandingPage({
             </Card>
 
             {/* Rewritten Gmail Window */}
-            <Card variant="obsidianElevated" className="p-6 space-y-4 border-[var(--cobalt-500)]/45">
+            <Card
+              variant="obsidianElevated"
+              className="relative overflow-hidden p-6 space-y-4 border-[var(--cobalt-500)]/45"
+            >
+              <Spotlight size={240} />
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                 <div>
                   <div className="text-xs font-mono text-[var(--cobalt-tint)]">
@@ -1409,8 +1407,10 @@ export function LandingPage({
             <Card
               variant="obsidianElevated"
               hoverLift
-              className="p-6 flex flex-col justify-between border-[var(--cobalt-500)]/60 ring-1 ring-[var(--cobalt-500)]/30 shadow-xl"
+              className="relative overflow-hidden p-6 flex flex-col justify-between border-[var(--cobalt-500)]/60 ring-1 ring-[var(--cobalt-500)]/30 shadow-xl"
             >
+              <Spotlight size={220} />
+              <BorderTrail size={72} />
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-semibold text-white">Job Seeker Pro</div>

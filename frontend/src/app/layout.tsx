@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
+import { MotionProvider } from "@/components/ui/motion-provider";
 import "./globals.css";
 
 const inter = Inter({
@@ -35,7 +36,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       className={`${inter.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable}`}
     >
       <body className="min-h-screen bg-[var(--surface-paper)] text-[var(--ink-primary)] antialiased selection:bg-[var(--peach-highlight)] selection:text-[var(--ink-primary)]">
-        {children}
+        <MotionProvider>{children}</MotionProvider>
       </body>
     </html>
   );

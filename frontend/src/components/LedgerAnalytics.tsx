@@ -4,10 +4,13 @@ import { useState } from "react";
 import { ExternalLink, Search } from "lucide-react";
 import { formatPlanName, formatPlaybookTitle } from "@/lib/labels";
 import type { LedgerResponse } from "@/lib/types";
+import { AnimatedGroup } from "./ui/animated-group";
+import { AnimatedNumber } from "./ui/animated-number";
 import { Badge, type BadgeProps } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Input, Select } from "./ui/input";
+import { Spotlight } from "./ui/spotlight";
 
 interface LedgerAnalyticsProps {
   ledger: LedgerResponse;
@@ -49,39 +52,43 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <Card className="p-4">
+      <AnimatedGroup preset="blur-slide" className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <Card className="p-4 h-full">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
             Reply Rate
           </div>
           <div className="text-2xl font-bold text-[var(--success-ink)] mt-1 tabular-nums">
-            {analytics.reply_rate_pct}%
+            <AnimatedNumber
+              value={analytics.reply_rate_pct}
+              decimals={Number.isInteger(analytics.reply_rate_pct) ? 0 : 1}
+              suffix="%"
+            />
           </div>
           <div className="text-xs text-[var(--ink-secondary)] mt-1 tabular-nums">
             {analytics.replied_count} founder replies
           </div>
         </Card>
-        <Card className="p-4">
+        <Card className="p-4 h-full">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
             Active Threads
           </div>
           <div className="text-2xl font-bold text-[var(--ink-primary)] mt-1 tabular-nums">
-            {analytics.active_threads}
+            <AnimatedNumber value={analytics.active_threads} />
           </div>
           <div className="text-xs text-[var(--ink-secondary)] mt-1 tabular-nums">
             {analytics.sent_count} total sent leads
           </div>
         </Card>
-        <Card className="p-4">
+        <Card className="p-4 h-full">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
             Manual Takeovers
           </div>
           <div className="text-2xl font-bold text-[var(--cobalt-600)] mt-1 tabular-nums">
-            {analytics.user_handling_count}
+            <AnimatedNumber value={analytics.user_handling_count} />
           </div>
           <div className="text-xs text-[var(--ink-secondary)] mt-1">Auto follow-ups stopped</div>
         </Card>
-        <Card className="p-4">
+        <Card className="p-4 h-full">
           <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
             OOO / Bounced
           </div>
@@ -92,22 +99,24 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
             Auto-rescheduled &amp; recovered
           </div>
         </Card>
-        <Card variant="obsidian" className="p-4 col-span-2 lg:col-span-1">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cobalt-tint)]">
+        <Card variant="obsidian" className="relative overflow-hidden p-4 col-span-2 lg:col-span-1 h-full">
+          <Spotlight size={180} />
+          <div className="relative z-10 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cobalt-tint)]">
             Warm-Up Quota Today
           </div>
-          <div className="text-2xl font-bold text-[var(--gold-accent)] mt-1 tabular-nums">
+          <div className="relative z-10 text-2xl font-bold text-[var(--gold-accent)] mt-1 tabular-nums">
             {warmup.sent_today + warmup.queued_today} / {warmup.effective_daily_limit}
           </div>
-          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+          <div className="relative z-10 text-xs text-slate-400 mt-1 tabular-nums">
             Day {warmup.warmup_day} • {formatPlanName(warmup.plan_tier)}
           </div>
         </Card>
-      </div>
+      </AnimatedGroup>
 
       {playbookBreakdown.length > 0 && (
-        <Card variant="obsidian" className="p-6 space-y-4">
-          <div>
+        <Card variant="obsidian" className="relative overflow-hidden p-6 space-y-4">
+          <Spotlight size={260} />
+          <div className="relative z-10">
             <h2 className="text-lg font-semibold text-white font-display">
               Playbook A/B Reply Analytics
             </h2>
@@ -115,7 +124,7 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
               Per-playbook reply performance across sent outreach threads.
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {playbookBreakdown.map((pb) => (
               <div
                 key={pb.slug}
@@ -129,7 +138,11 @@ export function LedgerAnalytics({ ledger, onFilterChange }: LedgerAnalyticsProps
                 </div>
                 <div className="text-right shrink-0">
                   <div className="text-lg font-bold text-[var(--gold-accent)] tabular-nums">
-                    {pb.reply_rate_pct}%
+                    <AnimatedNumber
+                      value={pb.reply_rate_pct}
+                      decimals={Number.isInteger(pb.reply_rate_pct) ? 0 : 1}
+                      suffix="%"
+                    />
                   </div>
                   <div className="text-[11px] text-slate-400">reply rate</div>
                 </div>

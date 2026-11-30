@@ -1,0 +1,132 @@
+"use client";
+
+import * as React from "react";
+import { LayoutGroup, motion } from "motion/react";
+import { cn } from "@/lib/utils";
+
+export interface ContinuousTabItem<T extends string = string> {
+  id: T;
+  label: string;
+  icon?: React.ReactNode;
+}
+
+export interface ContinuousTabsProps<T extends string = string> {
+  items: ContinuousTabItem<T>[];
+  value: T;
+  onValueChange: (value: T) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+  variant?: "pill" | "segmented" | "underline";
+  className?: string;
+  buttonClassName?: string;
+}
+
+export function ContinuousTabs<T extends string = string>({
+  items,
+  value,
+  onValueChange,
+  ariaLabel,
+  disabled = false,
+  variant = "segmented",
+  className,
+  buttonClassName,
+}: ContinuousTabsProps<T>) {
+  const instanceId = React.useId();
+
+  if (variant === "underline") {
+    return (
+      <LayoutGroup id={`underline-${instanceId}`}>
+        <nav
+          aria-label={ariaLabel}
+          className={cn("flex gap-1 overflow-x-auto", className)}
+        >
+          {items.map((item) => {
+            const isActive = value === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={disabled}
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => onValueChange(item.id)}
+                className={cn(
+                  "relative px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 rounded-t-lg",
+                  isActive
+                    ? "text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                  buttonClassName
+                )}
+              >
+                <span className="relative z-10 inline-flex items-center gap-2">
+                  {item.icon}
+                  {item.label}
+                </span>
+                {isActive && (
+                  <motion.span
+                    layoutId={`active-underline-${instanceId}`}
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-[var(--cobalt-600)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </LayoutGroup>
+    );
+  }
+
+  const isPill = variant === "pill";
+
+  return (
+    <LayoutGroup id={`tabs-${instanceId}`}>
+      <div
+        role="group"
+        aria-label={ariaLabel}
+        className={cn(
+          "inline-flex items-center p-1 border shadow-2xs",
+          isPill
+            ? "rounded-full bg-[var(--surface-stone)] border-[var(--border-strong)]"
+            : "rounded-xl bg-[var(--surface-stone)] border-[var(--border-subtle)]",
+          className
+        )}
+      >
+        {items.map((item) => {
+          const isActive = value === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={disabled}
+              aria-pressed={isActive}
+              onClick={() => onValueChange(item.id)}
+              className={cn(
+                "relative inline-flex items-center gap-2 font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 disabled:opacity-50",
+                isPill ? "px-3.5 py-1.5 rounded-full text-xs" : "px-3.5 py-2 rounded-lg text-xs sm:text-sm",
+                isActive
+                  ? "text-white"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                buttonClassName
+              )}
+            >
+              {isActive && (
+                <motion.span
+                  layoutId={`active-pill-${instanceId}`}
+                  transition={{ type: "spring", stiffness: 390, damping: 30 }}
+                  className={cn(
+                    "absolute inset-0 bg-[var(--obsidian-950)] shadow-xs",
+                    isPill ? "rounded-full" : "rounded-lg"
+                  )}
+                />
+              )}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                {item.icon}
+                {item.label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </LayoutGroup>
+  );
+}

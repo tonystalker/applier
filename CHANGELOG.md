@@ -749,3 +749,18 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 - **Backend OAuth & Startup Hardening (`backend/`):**
   - Added graceful browser `302` redirects (`?gmail=error`, `?slack=error`) on expired/invalid OAuth state or upstream token exchange failures in `oauth_google.py` and `webhooks/slack.py` (while keeping JSON 400/502 errors for API callers), handled those query flags in `TrustDashboard.tsx`, and added a startup warning log when `RESEND_API_KEY` is missing in staging/production (`main.py`).
 - **Tests:** Extended `tests/integration/test_production_hardening.py` and `frontend/tests/TrustDashboard.test.tsx`.
+
+---
+
+## [Interactive UI Boost] — Motion Primitives, Watermelon UI & Bencho Micro-Interactions (2026-11-30)
+
+### 1. What Was Built
+- **Motion Primitives (`motion-primitives.com`) + `motion` (`motion/react`):**
+  - Installed `motion` in `frontend/package.json` and wrapped `RootLayout` in `MotionProvider` (`MotionConfig reducedMotion="user"`).
+  - Added `animated-number.tsx`, `animated-group.tsx`, `in-view.tsx`, `border-trail.tsx`, and `spotlight.tsx` under `frontend/src/components/ui/`, plus smooth entrance transitions in `tabs.tsx` (`TabsContent`).
+- **Watermelon UI (`ui.watermelon.sh`) & Bencho (`bencho.dev`) Micro-Interactions:**
+  - Added `status-indicator.tsx` (live pinging status dots), `continuous-tabs.tsx` (`LayoutGroup` + spring `layoutId` pill/segmented/underline tabs), and `voice-memo-card.tsx` (playable waveform + countdown + transcription bubble).
+  - Adapted Bencho MIT micro-interactions mapped to the project's semantic CSS tokens: `copy-field.tsx` (two-pages-to-checkmark morphing copy action), `check-key.tsx` (center-out ink-fill checkbox), `thinking-pill.tsx` (blur-roll pipeline stage indicator with shimmer sweep), and `progress-checklist.tsx` (spring progress bar + item checklist).
+- **Landing & Dashboard Integration:**
+  - Wired into `LandingPage.tsx`, `TrustDashboard.tsx`, `OnboardingView.tsx`, `PlaybookEditor.tsx`, `ChannelSelector.tsx`, `BillingPanel.tsx`, and `LedgerAnalytics.tsx` while preserving zero-jargon copy and all existing accessibility labels.
+- **Tests:** Added `frontend/tests/UiPrimitives.test.tsx` covering edge cases (non-finite numbers, empty thinking steps, clipboard rejection fallback, disabled toggles, timer reset, and JSDOM `IntersectionObserver` shim in `vitest.setup.ts`).

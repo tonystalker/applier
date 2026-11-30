@@ -14,7 +14,7 @@ export const AccordionItem = React.forwardRef<
   <AccordionPrimitive.Item
     ref={ref}
     className={cn(
-      "bg-white rounded-2xl border border-[var(--border-subtle)] px-5 shadow-2xs transition hover:border-[var(--border-strong)]",
+      "bg-white rounded-2xl border border-[var(--border-subtle)] px-5 shadow-2xs transition-all duration-200 hover:border-[var(--border-strong)] data-[state=open]:border-[var(--border-strong)] data-[state=open]:shadow-sm",
       className
     )}
     {...props}

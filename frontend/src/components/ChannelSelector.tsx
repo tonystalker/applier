@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, CheckCircle2, Copy, Globe, MessageSquare, Send, Smartphone } from "lucide-react";
+import { CheckCircle2, Globe, MessageSquare, Send, Smartphone } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api";
 import { formatChannelName } from "@/lib/labels";
 import type {
@@ -14,6 +14,9 @@ import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { CopyField } from "./ui/copy-field";
+import { Spotlight } from "./ui/spotlight";
+import { StatusIndicator } from "./ui/status-indicator";
 
 interface ChannelSelectorProps {
   token: string | null;
@@ -34,18 +37,7 @@ export function ChannelSelector({
     useState<TelegramVerifyChallenge | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  async function handleCopyCode(value: string) {
-    try {
-      await navigator.clipboard?.writeText(value);
-      setCopiedCode(value);
-      setTimeout(() => setCopiedCode((prev) => (prev === value ? null : prev)), 2000);
-    } catch {
-      // ignore clipboard errors in restricted environments
-    }
-  }
 
   async function handleSelectPreferred(channel: ChannelType) {
     setErrorMessage(null);
@@ -159,13 +151,22 @@ export function ChannelSelector({
                 </div>
                 {ch.is_preferred ? (
                   <Badge variant="success">
+                    <StatusIndicator state="active" size="sm" />
                     <CheckCircle2 className="w-3.5 h-3.5" /> Active
                   </Badge>
                 ) : ch.connected ? (
-                  <Badge variant="success">Connected</Badge>
+                  <Badge variant="success">
+                    <StatusIndicator state="active" size="sm" />
+                    Connected
+                  </Badge>
                 ) : ch.status === "coming_soon" ? (
                   <Badge variant="neutral">Coming soon</Badge>
-                ) : null}
+                ) : (
+                  <Badge variant="neutral">
+                    <StatusIndicator state="idle" size="sm" />
+                    Ready
+                  </Badge>
+                )}
               </div>
 
               <p className="text-xs text-[var(--ink-secondary)] mt-2">{ch.cost_note}</p>
@@ -232,35 +233,15 @@ export function ChannelSelector({
       </div>
 
       {sendblueChallenge && (
-        <Card variant="obsidianElevated" className="p-6 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+        <Card variant="obsidianElevated" className="relative overflow-hidden p-6 space-y-3">
+          <Spotlight size={220} />
+          <div className="relative z-10 flex items-center justify-between gap-2">
             <div className="text-sm font-semibold text-white">Link iMessage / RCS</div>
             <Badge variant="imessage">iMessage Ready</Badge>
           </div>
-          <p className="text-sm text-slate-300">{sendblueChallenge.instructions}</p>
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            <span className="px-3.5 py-2 rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] font-mono text-lg font-bold tracking-widest text-[var(--gold-accent)]">
-              {sendblueChallenge.code}
-            </span>
-            <Button
-              type="button"
-              variant="outlineDark"
-              size="sm"
-              onClick={() => void handleCopyCode(sendblueChallenge.code)}
-              className="rounded-xl"
-            >
-              {copiedCode === sendblueChallenge.code ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-300" />
-                  Copied
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  Copy code
-                </>
-              )}
-            </Button>
+          <p className="relative z-10 text-sm text-slate-300">{sendblueChallenge.instructions}</p>
+          <div className="relative z-10 flex flex-wrap items-center gap-3 pt-1">
+            <CopyField value={sendblueChallenge.code} label="Copy code" variant="dark" />
             <span className="text-xs font-mono text-slate-300">
               Number: {sendblueChallenge.dedicated_number}
             </span>
@@ -277,22 +258,26 @@ export function ChannelSelector({
       )}
 
       {telegramChallenge && (
-        <Card className="p-5 space-y-2">
+        <Card className="p-5 space-y-3">
           <div className="text-sm font-semibold text-[var(--ink-primary)]">Link Telegram Bot</div>
           <p className="text-sm text-[var(--ink-secondary)]">
-            Send{" "}
-            <code className="font-mono bg-[var(--surface-stone)] border border-[var(--border-subtle)] px-2 py-0.5 rounded text-[var(--ink-primary)]">
-              {telegramChallenge.command}
-            </code>{" "}
-            to your Telegram bot to bind this workspace.
+            Copy and send this command to your Telegram bot to bind this workspace:
           </p>
-          {telegramChallenge.deep_link && (
-            <Button asChild size="sm" className="rounded-xl px-3.5 py-2">
-              <a href={telegramChallenge.deep_link} target="_blank" rel="noreferrer">
-                Open Telegram Deep Link
-              </a>
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <CopyField
+              value={telegramChallenge.command}
+              label="Copy command"
+              variant="stone"
+              className="text-xs"
+            />
+            {telegramChallenge.deep_link && (
+              <Button asChild size="sm" className="rounded-xl px-3.5 py-2">
+                <a href={telegramChallenge.deep_link} target="_blank" rel="noreferrer">
+                  Open Telegram Deep Link
+                </a>
+              </Button>
+            )}
+          </div>
         </Card>
       )}
     </div>

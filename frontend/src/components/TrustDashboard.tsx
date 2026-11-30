@@ -21,9 +21,14 @@ import { LedgerAnalytics } from "./LedgerAnalytics";
 import { OnboardingView } from "./OnboardingView";
 import { PlaybookEditor } from "./PlaybookEditor";
 import { Alert } from "./ui/alert";
+import { AnimatedNumber } from "./ui/animated-number";
 import { Badge } from "./ui/badge";
+import { BorderTrail } from "./ui/border-trail";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { ContinuousTabs } from "./ui/continuous-tabs";
+import { Spotlight } from "./ui/spotlight";
+import { StatusIndicator } from "./ui/status-indicator";
 
 type TabKey = "onboarding" | "playbooks" | "ledger" | "channels" | "billing";
 
@@ -202,12 +207,12 @@ export function TrustDashboard() {
     );
   }
 
-  const tabs: { key: TabKey; label: string }[] = [
-    { key: "onboarding", label: "Onboarding & Setup" },
-    { key: "playbooks", label: "Playbooks" },
-    { key: "ledger", label: "Ledger & Analytics" },
-    { key: "channels", label: "Daily Copilot Channel" },
-    { key: "billing", label: "Plan & Billing" },
+  const tabs: { id: TabKey; label: string }[] = [
+    { id: "onboarding", label: "Onboarding & Setup" },
+    { id: "playbooks", label: "Playbooks" },
+    { id: "ledger", label: "Ledger & Analytics" },
+    { id: "channels", label: "Daily Copilot Channel" },
+    { id: "billing", label: "Plan & Billing" },
   ];
 
   const usedToday = overview.warmup.sent_today + overview.warmup.queued_today;
@@ -256,41 +261,33 @@ export function TrustDashboard() {
           </Button>
         </div>
 
-        <nav
-          className="max-w-6xl mx-auto px-4 sm:px-6 flex gap-1 overflow-x-auto"
-          aria-label="Dashboard sections"
-        >
-          {tabs.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              aria-current={activeTab === tab.key ? "page" : undefined}
-              onClick={() => setActiveTab(tab.key)}
-              className={`px-4 py-2.5 text-sm font-semibold border-b-2 whitespace-nowrap transition cursor-pointer ${
-                activeTab === tab.key
-                  ? "border-[var(--cobalt-600)] text-[var(--ink-primary)]"
-                  : "border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </nav>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+          <ContinuousTabs
+            variant="underline"
+            ariaLabel="Dashboard sections"
+            value={activeTab}
+            onValueChange={setActiveTab}
+            items={tabs}
+          />
+        </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7 space-y-6">
         {/* Obsidian Live Workspace Telemetry Strip */}
         <Card
           variant="obsidianElevated"
-          className="px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+          className="relative overflow-hidden px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
         >
-          <div className="flex items-center gap-3">
+          <Spotlight size={240} />
+          <BorderTrail size={68} />
+          <div className="relative z-10 flex items-center gap-3">
             <span className="h-9 w-9 rounded-xl bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] inline-flex items-center justify-center shrink-0">
               <Sparkles className="w-4 h-4 text-[var(--cobalt-tint)]" />
             </span>
             <div>
-              <div className="text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
-                Workspace Status • Guardrails Active
+              <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
+                <StatusIndicator state="active" size="sm" />
+                <span>Workspace Status • Guardrails Active</span>
               </div>
               <div className="text-sm font-medium text-white">
                 {overview.gmail.connected
@@ -304,19 +301,21 @@ export function TrustDashboard() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+          <div className="relative z-10 flex flex-wrap items-center gap-3 text-xs tabular-nums">
             <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Active playbook: </span>
               <span className="font-semibold text-[var(--cobalt-tint)]">{activePlaybookName}</span>
             </div>
             <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Proofs: </span>
-              <span className="font-semibold text-white">{proofCards.length}</span>
+              <span className="font-semibold text-white">
+                <AnimatedNumber value={proofCards.length} />
+              </span>
             </div>
             <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Remaining today: </span>
               <span className="font-semibold text-[var(--gold-accent)]">
-                {overview.warmup.remaining_today}
+                <AnimatedNumber value={overview.warmup.remaining_today} />
               </span>
             </div>
           </div>

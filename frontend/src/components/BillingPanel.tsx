@@ -6,8 +6,11 @@ import { apiClient, ApiError } from "@/lib/api";
 import type { BillingSummaryResponse, PlanTier } from "@/lib/types";
 import { Alert } from "./ui/alert";
 import { Badge } from "./ui/badge";
+import { BorderTrail } from "./ui/border-trail";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { ContinuousTabs } from "./ui/continuous-tabs";
+import { Spotlight } from "./ui/spotlight";
 
 interface BillingPanelProps {
   token: string | null;
@@ -48,34 +51,16 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
             VAT are handled automatically at checkout.
           </p>
         </div>
-        <div
-          className="inline-flex items-center gap-1 rounded-xl bg-[var(--surface-stone)] border border-[var(--border-subtle)] p-1"
-          role="group"
-          aria-label="Checkout partner"
-        >
-          <button
-            type="button"
-            onClick={() => setProvider("dodo")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              provider === "dodo"
-                ? "bg-[var(--obsidian-950)] text-white shadow-xs"
-                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            Dodo Payments
-          </button>
-          <button
-            type="button"
-            onClick={() => setProvider("paddle")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              provider === "paddle"
-                ? "bg-[var(--obsidian-950)] text-white shadow-xs"
-                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            Paddle
-          </button>
-        </div>
+        <ContinuousTabs
+          variant="segmented"
+          ariaLabel="Checkout partner"
+          value={provider}
+          onValueChange={setProvider}
+          items={[
+            { id: "dodo", label: "Dodo Payments" },
+            { id: "paddle", label: "Paddle" },
+          ]}
+        />
       </Card>
 
       {errorMessage && (
@@ -92,7 +77,7 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
             <Card
               key={plan.tier}
               variant={isFeaturedDark ? "obsidianElevated" : "light"}
-              className={`p-5 flex flex-col justify-between gap-4 ${
+              className={`relative overflow-hidden p-5 flex flex-col justify-between gap-4 ${
                 isCurrent
                   ? isFeaturedDark
                     ? "border-[var(--gold-accent)]/70 ring-1 ring-[var(--gold-accent)]/40"
@@ -100,6 +85,8 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
                   : ""
               }`}
             >
+              {isFeaturedDark && <Spotlight size={200} />}
+              {plan.tier === "JOB_PRO" && <BorderTrail size={64} />}
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <h3

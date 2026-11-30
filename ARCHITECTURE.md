@@ -67,11 +67,11 @@ applier/
 │                                               # webhooks/{slack,telegram,sendblue,billing,exa}.py
 ├── frontend/                                   # Next.js 15 / React 19 / TypeScript Trust Front-Door
 │   ├── src/app/                                # layout.tsx, globals.css (palette tokens), page.tsx
-│   ├── src/components/ui/                      # Radix UI + CVA primitives (Button, Badge, Card, Input, Tabs, Accordion, Alert)
+│   ├── src/components/ui/                      # Radix UI + CVA + Motion Primitives + Watermelon UI + Bencho components
 │   ├── src/components/                         # LandingPage, AuthGate, OnboardingView, PlaybookEditor,
 │   │                                           # LedgerAnalytics, ChannelSelector, BillingPanel, TrustDashboard
 │   ├── src/lib/                                # api.ts, types.ts, labels.ts, utils.ts
-│   └── tests/                                  # TrustDashboard.test.tsx (Vitest + RTL)
+│   └── tests/                                  # TrustDashboard.test.tsx, UiPrimitives.test.tsx (Vitest + RTL)
 └── tests/
     ├── conftest.py
     ├── unit/
