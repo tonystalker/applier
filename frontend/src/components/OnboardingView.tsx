@@ -306,6 +306,7 @@ export function OnboardingView({
           </div>
           <ContinuousTabs
             variant="segmented"
+            tone={overview.workspace.mode === "PRODUCT_MARKETING" ? "obsidian" : "light"}
             ariaLabel="Workspace mode switcher"
             disabled={busy}
             value={overview.workspace.mode}

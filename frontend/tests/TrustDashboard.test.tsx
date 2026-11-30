@@ -757,8 +757,11 @@ describe("TrustDashboard", () => {
     render(<TrustDashboard />);
     await waitFor(() => screen.getByText(/Needs you: 1/i));
 
-    // Jump via telemetry Needs you button directly to CRM ledger
+    // Jump via telemetry Needs you button directly to CRM ledger (triggers dueNow filter)
     fireEvent.click(screen.getByRole("button", { name: /Needs you: 1/i }));
+    await waitFor(() =>
+      expect(apiClient.getLedger).toHaveBeenCalledWith("tok_crm", "ACTIVE", "", true)
+    );
     expect(screen.getByText(/Candidate Outreach CRM & Ledger/i)).toBeInTheDocument();
     expect(screen.getByText("Sent 4 days ago")).toBeInTheDocument();
     expect(screen.getByText("Follow-up due now")).toBeInTheDocument();
@@ -774,15 +777,224 @@ describe("TrustDashboard", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("Resume PDF attached")).toBeInTheDocument();
 
-    // Mark sequence complete from modal
+    // Mark sequence complete from modal -> modal badge immediately updates to Sequence complete
     fireEvent.click(screen.getByRole("button", { name: /Mark Sequence Complete/i }));
     await waitFor(() =>
       expect(apiClient.completeLedgerThread).toHaveBeenCalledWith("tok_crm", "t_due")
     );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Sequence complete");
+    expect(dialog).not.toHaveTextContent("Follow-up due now");
 
     // Close modal via Escape key
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("handles CRM thread fetch error with Retry and prevents out-of-order async race overwrite", async () => {
+    window.localStorage.setItem("outreach_copilot_token", "tok_race");
+    const yesterdayLate = new Date();
+    yesterdayLate.setDate(yesterdayLate.getDate() - 1);
+    yesterdayLate.setHours(23, 30, 0, 0);
+
+    vi.mocked(apiClient.getLedger).mockResolvedValue({
+      rows: [
+        {
+          lead_id: "l_a",
+          thread_id: "t_a",
+          startup_id: "s_a",
+          company_name: "Alpha Co",
+          domain: "alpha.dev",
+          website_url: "https://alpha.dev",
+          contact_name: "Ada Alpha",
+          contact_email: "ada@alpha.dev",
+          email_source: null,
+          lead_status: "SENT",
+          thread_status: "ACTIVE",
+          subject: "Alpha pitch",
+          followup_step: 0,
+          next_followup_at: null,
+          sent_at: yesterdayLate.toISOString(),
+          latest_sent_at: yesterdayLate.toISOString(),
+          sent_emails_count: 1,
+          updated_at: yesterdayLate.toISOString(),
+          match_score: 0.9,
+          match_reason: "Match A",
+        },
+        {
+          lead_id: "l_b",
+          thread_id: "t_b",
+          startup_id: "s_b",
+          company_name: "Beta Co",
+          domain: "beta.dev",
+          website_url: "https://beta.dev",
+          contact_name: "Bob Beta",
+          contact_email: "bob@beta.dev",
+          email_source: null,
+          lead_status: "SENT",
+          thread_status: "ACTIVE",
+          subject: "Beta pitch",
+          followup_step: 0,
+          next_followup_at: null,
+          sent_at: yesterdayLate.toISOString(),
+          latest_sent_at: yesterdayLate.toISOString(),
+          sent_emails_count: 1,
+          updated_at: yesterdayLate.toISOString(),
+          match_score: 0.88,
+          match_reason: "Match B",
+        },
+      ],
+      analytics: {
+        total_leads: 2,
+        draft_ready_count: 0,
+        retrying_contact_count: 0,
+        sent_count: 2,
+        active_threads: 2,
+        followups_due_count: 0,
+        replied_count: 0,
+        user_handling_count: 0,
+        ooo_paused_count: 0,
+        bounced_count: 0,
+        completed_count: 0,
+        reply_rate_pct: 0,
+        playbook_breakdown: [],
+      },
+      warmup: mockOverview.warmup,
+    });
+
+    let resolveSlowAlpha!: (val: Awaited<ReturnType<typeof apiClient.getLedgerThread>>) => void;
+    const slowAlphaPromise = new Promise<Awaited<ReturnType<typeof apiClient.getLedgerThread>>>(
+      (res) => {
+        resolveSlowAlpha = res;
+      }
+    );
+
+    const baseThreadDetail = {
+      signal_source: null,
+      signal_url: null,
+      funding_summary: null,
+      contact_name: null,
+      contact_role: null,
+      email_source: null,
+      email_type_slug: null,
+      next_followup_at: null,
+      ooo_return_date: null,
+    };
+
+    vi.mocked(apiClient.getLedgerThread)
+      .mockRejectedValueOnce(new ApiError(503, "Temporary network hiccup"))
+      .mockResolvedValueOnce({
+        ...baseThreadDetail,
+        thread_id: "t_a",
+        lead_id: "l_a",
+        startup_id: "s_a",
+        company_name: "Alpha Co",
+        domain: "alpha.dev",
+        website_url: "https://alpha.dev",
+        contact_email: "ada@alpha.dev",
+        status: "ACTIVE",
+        subject: "Alpha pitch",
+        followup_step: 0,
+        match_score: 0.9,
+        match_reason: "Match A",
+        proof_points_used: [],
+        sent_emails: [
+          {
+            id: "se_a",
+            sequence_step: 0,
+            recipient_email: "ada@alpha.dev",
+            email_type_slug: null,
+            subject: "Alpha pitch",
+            plain_body: "Alpha email body",
+            proof_points_used: [],
+            has_resume_attachment: false,
+            sent_at: yesterdayLate.toISOString(),
+          },
+        ],
+      })
+      .mockImplementationOnce(() => slowAlphaPromise)
+      .mockResolvedValueOnce({
+        ...baseThreadDetail,
+        thread_id: "t_b",
+        lead_id: "l_b",
+        startup_id: "s_b",
+        company_name: "Beta Co",
+        domain: "beta.dev",
+        website_url: "https://beta.dev",
+        contact_email: "bob@beta.dev",
+        status: "ACTIVE",
+        subject: "Beta pitch",
+        followup_step: 0,
+        match_score: 0.88,
+        match_reason: "Match B",
+        proof_points_used: [],
+        sent_emails: [
+          {
+            id: "se_b",
+            sequence_step: 0,
+            recipient_email: "bob@beta.dev",
+            email_type_slug: null,
+            subject: "Beta pitch",
+            plain_body: "Beta email body",
+            proof_points_used: [],
+            has_resume_attachment: false,
+            sent_at: yesterdayLate.toISOString(),
+          },
+        ],
+      });
+
+    render(<TrustDashboard />);
+    await waitFor(() => screen.getByRole("button", { name: "Ledger & Analytics" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ledger & Analytics" }));
+
+    // Calendar day diff renders "Sent 1 day ago" for yesterday 23:30 even if < 24h elapsed
+    expect(screen.getAllByText("Sent 1 day ago").length).toBeGreaterThanOrEqual(1);
+
+    // 1. First open fails -> Retry succeeds
+    const viewButtons = screen.getAllByRole("button", { name: /View email/i });
+    fireEvent.click(viewButtons[0]);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Temporary network hiccup"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByText("Alpha email body")).toBeInTheDocument());
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // 2. Slow Alpha request followed immediately by fast Beta request -> Beta stays visible
+    fireEvent.click(screen.getAllByRole("button", { name: /View email/i })[0]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getAllByRole("button", { name: /View email/i })[1]);
+    await waitFor(() => expect(screen.getByText("Beta email body")).toBeInTheDocument());
+
+    resolveSlowAlpha({
+      ...baseThreadDetail,
+      thread_id: "t_a",
+      lead_id: "l_a",
+      startup_id: "s_a",
+      company_name: "Alpha Co",
+      domain: "alpha.dev",
+      website_url: "https://alpha.dev",
+      contact_email: "ada@alpha.dev",
+      status: "ACTIVE",
+      subject: "Alpha pitch",
+      followup_step: 0,
+      match_score: 0.9,
+      match_reason: "Match A",
+      proof_points_used: [],
+      sent_emails: [
+        {
+          id: "se_a_stale",
+          sequence_step: 0,
+          recipient_email: "ada@alpha.dev",
+          email_type_slug: null,
+          subject: "Alpha pitch",
+          plain_body: "Stale alpha body that must not overwrite",
+          proof_points_used: [],
+          has_resume_attachment: false,
+          sent_at: yesterdayLate.toISOString(),
+        },
+      ],
+    });
+    await waitFor(() => expect(screen.getByText("Beta email body")).toBeInTheDocument());
+    expect(screen.queryByText("Stale alpha body that must not overwrite")).not.toBeInTheDocument();
   });
 
   it("renders PumpGTM obsidian experience in Product Marketing mode across landing, setup, CRM, and offerings", async () => {

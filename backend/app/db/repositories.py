@@ -2043,6 +2043,7 @@ class ApplicationLedgerRepository:
         workspace_id: uuid.UUID,
         status_filter: str | None = None,
         search: str | None = None,
+        due_now_only: bool = False,
         limit: int = 100,
     ) -> tuple[list[LedgerRowView], DashboardAnalyticsSummary]:
         """Return live tenant-scoped Application Ledger rows and reply analytics."""
@@ -2168,6 +2169,21 @@ class ApplicationLedgerRepository:
             first_sent = ordered_sent[0] if ordered_sent else None
             latest_sent = ordered_sent[-1] if ordered_sent else None
 
+            if due_now_only:
+                if (
+                    thread is None
+                    or thread.status != EmailThreadStatus.ACTIVE.value
+                    or thread.next_followup_at is None
+                ):
+                    continue
+                due_at = (
+                    thread.next_followup_at.replace(tzinfo=UTC)
+                    if thread.next_followup_at.tzinfo is None
+                    else thread.next_followup_at.astimezone(UTC)
+                )
+                if due_at > now_utc:
+                    continue
+
             if normalized_status:
                 thread_match = thread is not None and thread.status == normalized_status
                 lead_match = lead.status == normalized_status
@@ -2184,6 +2200,7 @@ class ApplicationLedgerRepository:
                         contact.full_name if contact else "",
                         contact.role_title if contact else "",
                         contact.contact_email if contact else "",
+                        thread.contact_email if thread else "",
                         thread.subject if thread else "",
                     )
                     if part
@@ -2191,7 +2208,7 @@ class ApplicationLedgerRepository:
                 if normalized_search not in haystack:
                     continue
 
-            if len(views) < bounded_limit:
+            if due_now_only or len(views) < bounded_limit:
                 views.append(
                     LedgerRowView(
                         lead_id=str(lead.id),
@@ -2226,6 +2243,16 @@ class ApplicationLedgerRepository:
                         match_reason=lead.match_reason,
                     )
                 )
+
+        if due_now_only and views:
+            views.sort(
+                key=lambda row: (
+                    row.next_followup_at.replace(tzinfo=UTC)
+                    if row.next_followup_at and row.next_followup_at.tzinfo is None
+                    else (row.next_followup_at.astimezone(UTC) if row.next_followup_at else now_utc)
+                )
+            )
+            views = views[:bounded_limit]
 
         engaged_denominator = len(thread_list)
         reply_rate_pct = (

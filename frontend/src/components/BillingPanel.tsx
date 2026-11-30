@@ -143,6 +143,7 @@ export function BillingPanel({
         <div className="relative z-10">
           <ContinuousTabs
             variant="segmented"
+            tone={isMarketing ? "obsidian" : "light"}
             ariaLabel="Checkout partner"
             value={provider}
             onValueChange={setProvider}
@@ -270,20 +271,41 @@ export function BillingPanel({
 
       {/* Mode-Aware Service Capability Comparison Matrix */}
       {billing.plans.length > 0 && (
-        <Card className="p-6 space-y-4">
+        <Card
+          variant={isMarketing ? "obsidian" : "light"}
+          className="p-6 space-y-4"
+        >
           <div>
-            <h3 className="text-base font-semibold text-[var(--ink-primary)] font-display">
+            <h3
+              className={`text-base font-semibold font-display ${
+                isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+              }`}
+            >
               Service Capabilities by Offering Level
             </h3>
-            <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
+            <p
+              className={`text-xs mt-0.5 ${
+                isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"
+              }`}
+            >
               {isMarketing
                 ? "Compare buying-signal outreach quotas, A/B reply attribution, and multi-campaign workspaces."
                 : "Compare direct founder send quotas, automated follow-ups, custom playbooks, and Reply Prep Briefs."}
             </p>
           </div>
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-[var(--border-subtle)] text-xs">
-              <thead className="bg-[var(--surface-stone)] text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+            <table
+              className={`min-w-full divide-y text-xs ${
+                isMarketing ? "divide-white/10" : "divide-[var(--border-subtle)]"
+              }`}
+            >
+              <thead
+                className={`text-left text-[11px] font-semibold uppercase tracking-[0.06em] ${
+                  isMarketing
+                    ? "bg-[var(--obsidian-950)] text-slate-400"
+                    : "bg-[var(--surface-stone)] text-[var(--ink-secondary)]"
+                }`}
+              >
                 <tr>
                   <th className="px-4 py-2.5 rounded-l-xl">Service Capability</th>
                   {billing.plans.map((p, idx) => (
@@ -298,28 +320,44 @@ export function BillingPanel({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-subtle)]">
+              <tbody
+                className={`divide-y ${
+                  isMarketing ? "divide-white/10" : "divide-[var(--border-subtle)]"
+                }`}
+              >
                 <tr>
-                  <td className="px-4 py-2.5 font-medium text-[var(--ink-primary)]">
+                  <td
+                    className={`px-4 py-2.5 font-medium ${
+                      isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                    }`}
+                  >
                     Daily Gmail Send Limit
                   </td>
                   {billing.plans.map((p) => (
                     <td
                       key={p.tier}
-                      className="px-4 py-2.5 text-center font-semibold text-[var(--ink-primary)] tabular-nums"
+                      className={`px-4 py-2.5 text-center font-semibold tabular-nums ${
+                        isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                      }`}
                     >
                       {p.daily_send_limit}/day
                     </td>
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2.5 font-medium text-[var(--ink-primary)]">
+                  <td
+                    className={`px-4 py-2.5 font-medium ${
+                      isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                    }`}
+                  >
                     Campaign Workspaces
                   </td>
                   {billing.plans.map((p) => (
                     <td
                       key={p.tier}
-                      className="px-4 py-2.5 text-center font-semibold text-[var(--ink-primary)] tabular-nums"
+                      className={`px-4 py-2.5 text-center font-semibold tabular-nums ${
+                        isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                      }`}
                     >
                       {p.max_workspaces}
                     </td>
@@ -328,19 +366,41 @@ export function BillingPanel({
                 {CAPABILITY_ROWS.map((cap) => (
                   <tr key={cap.key}>
                     <td className="px-4 py-2.5">
-                      <div className="font-medium text-[var(--ink-primary)]">{cap.label}</div>
-                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                      <div
+                        className={`font-medium ${
+                          isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {cap.label}
+                      </div>
+                      <div
+                        className={`text-[11px] ${
+                          isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                        }`}
+                      >
                         {isMarketing ? cap.gtmHint : cap.jobHint}
                       </div>
                     </td>
                     {billing.plans.map((p) => (
                       <td key={p.tier} className="px-4 py-2.5 text-center">
                         {p[cap.key] ? (
-                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[var(--success-bg)] text-[var(--success-ink)]">
+                          <span
+                            className={`inline-flex items-center justify-center w-5 h-5 rounded-full ${
+                              isMarketing
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : "bg-[var(--success-bg)] text-[var(--success-ink)]"
+                            }`}
+                          >
                             <Check className="w-3.5 h-3.5" />
                           </span>
                         ) : (
-                          <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-[var(--surface-stone)] text-[var(--ink-muted)]">
+                          <span
+                            className={`inline-flex items-center justify-center w-5 h-5 rounded-full ${
+                              isMarketing
+                                ? "bg-white/5 text-slate-500"
+                                : "bg-[var(--surface-stone)] text-[var(--ink-muted)]"
+                            }`}
+                          >
                             <X className="w-3.5 h-3.5" />
                           </span>
                         )}

@@ -824,6 +824,46 @@ async def test_otp_lockout_oauth_idor_playbook_reset_and_custom_cap_preservation
                 sent_at=datetime.now(UTC) - timedelta(days=4),
                 next_followup_at=past_due,
             )
+            s3 = await startup_repo.upsert_startup(
+                domain="future.dev",
+                company_name="Future Labs",
+                website_url="https://future.dev",
+                signal_source="PH Launch",
+                funding_summary="$2M Pre-Seed",
+            )
+            c3 = await startup_repo.upsert_contact(
+                startup_id=s3.id,
+                full_name="Mia CEO",
+                role_title="CEO",
+                contact_email="mia@future.dev",
+                email_source="https://future.dev/about",
+                verification_status=VerificationStatus.VERIFIED,
+            )
+            l3 = await ledger_repo.create_lead(
+                user_id=uuid.UUID(uid),
+                workspace_id=uuid.UUID(ws_id),
+                startup_id=s3.id,
+                contact_id=c3.id,
+                match_score=0.91,
+                match_reason="Launch overlap",
+                status=LeadStatus.DRAFT_READY,
+            )
+            await ledger_repo.record_sent_email(
+                user_id=uuid.UUID(uid),
+                workspace_id=uuid.UUID(ws_id),
+                lead_id=l3.id,
+                startup_id=s3.id,
+                contact_email="mia@future.dev",
+                gmail_thread_id="g_thr_future",
+                gmail_message_id="g_msg_future_0",
+                rfc_message_id_header="<f0@gmail.com>",
+                subject="Future launch note",
+                plain_body="Hi Mia...",
+                proof_points_used=["proof_go"],
+                has_resume_attachment=False,
+                sent_at=datetime.now(UTC) - timedelta(days=1),
+                next_followup_at=datetime.now(UTC) + timedelta(days=2),
+            )
 
         bad_uuid = await api.get("/api/v1/dashboard/ledger/threads/not-a-uuid", headers=headers)
         assert bad_uuid.status_code == 400
@@ -832,9 +872,29 @@ async def test_otp_lockout_oauth_idor_playbook_reset_and_custom_cap_preservation
         assert led_due.status_code == 200
         due_json = led_due.json()
         assert due_json["analytics"]["followups_due_count"] == 1
-        assert due_json["rows"][0]["signal_source"] == "YC W25"
-        assert due_json["rows"][0]["contact_role"] == "CTO"
-        assert due_json["rows"][0]["funding_summary"] == "$4.2M Seed"
+        assert len(due_json["rows"]) == 2
+        vektor_row = next(r for r in due_json["rows"] if r["domain"] == "vektor.dev")
+        assert vektor_row["signal_source"] == "YC W25"
+        assert vektor_row["contact_role"] == "CTO"
+        assert vektor_row["funding_summary"] == "$4.2M Seed"
+
+        due_only_resp = await api.get(
+            "/api/v1/dashboard/ledger?due_now=true",
+            headers=headers,
+        )
+        assert due_only_resp.status_code == 200
+        due_only_json = due_only_resp.json()
+        assert due_only_json["analytics"]["total_leads"] == 2
+        assert len(due_only_json["rows"]) == 1
+        assert due_only_json["rows"][0]["domain"] == "vektor.dev"
+
+        email_search = await api.get(
+            "/api/v1/dashboard/ledger?search=sam@vektor.dev",
+            headers=headers,
+        )
+        assert email_search.status_code == 200
+        assert len(email_search.json()["rows"]) == 1
+        assert email_search.json()["rows"][0]["domain"] == "vektor.dev"
 
         detail_resp = await api.get(
             f"/api/v1/dashboard/ledger/threads/{t2.id}",

@@ -422,6 +422,7 @@ export function LandingPage({
             {/* Dual-Mode Preview Switcher (Watermelon ContinuousTabs) */}
             <ContinuousTabs
               variant="pill"
+              tone={isMarketing ? "obsidian" : "light"}
               ariaLabel="Preview workspace mode"
               value={previewMode}
               onValueChange={setPreviewMode}
@@ -984,38 +985,68 @@ export function LandingPage({
       {/* Live CRM & Thread Visibility Showcase (Backdoor Candidate CRM vs PumpGTM Pipeline CRM) */}
       <section
         id="crm-showcase"
-        className="bg-[var(--surface-stone)] py-16 sm:py-24 border-b border-[var(--border-subtle)]"
+        className={`py-16 sm:py-24 border-b transition-colors ${
+          isMarketing
+            ? "bg-[var(--obsidian-950)] text-white border-white/10"
+            : "bg-[var(--surface-stone)] text-[var(--ink-primary)] border-[var(--border-subtle)]"
+        }`}
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6">
           <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
             <div className="max-w-2xl">
-              <Badge variant="paper" className="px-3 py-1 uppercase tracking-[0.08em]">
+              <Badge
+                variant={isMarketing ? "darkLavender" : "paper"}
+                className="px-3 py-1 uppercase tracking-[0.08em]"
+              >
                 {isMarketing ? "GTM Pipeline & Signal CRM" : "Candidate Application CRM"}
               </Badge>
-              <h2 className="font-editorial text-3xl sm:text-5xl text-[var(--ink-primary)] mt-3 leading-[1.06]">
+              <h2
+                className={`font-editorial text-3xl sm:text-5xl mt-3 leading-[1.06] ${
+                  isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                }`}
+              >
                 {isMarketing
                   ? "Every signal, decision-maker, and follow-up window in one CRM."
                   : "Every founder you pitched, exact email sent, and follow-up due window."}
               </h2>
-              <p className="mt-3 text-sm sm:text-base text-[var(--ink-secondary)] leading-relaxed">
+              <p
+                className={`mt-3 text-sm sm:text-base leading-relaxed ${
+                  isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"
+                }`}
+              >
                 {isMarketing
                   ? "Approve drafts in Slack or iMessage, then inspect every company, buying trigger, full sent email thread, and Day +3/+7/+12 follow-up timing inside your live ledger."
                   : "Approve 10 founder emails from chat in under a minute, then open your workspace CRM anytime to see who you emailed, how many days ago, the exact message sent, and when follow-ups are due."}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Badge variant="success">
+              <Badge variant={isMarketing ? "darkSuccess" : "success"}>
                 <Clock className="w-3 h-3" />
                 Sent X days ago + Due now
               </Badge>
-              <Badge variant="obsidian">Full Sent-Email Thread Viewer</Badge>
+              <Badge variant={isMarketing ? "darkGold" : "obsidian"}>
+                {isMarketing ? "Needs you: 1 due • Thread Viewer" : "Full Sent-Email Thread Viewer"}
+              </Badge>
             </div>
           </div>
 
-          <Card className="mt-8 p-5 sm:p-6 overflow-hidden">
+          <Card
+            variant={isMarketing ? "obsidianElevated" : "light"}
+            className="mt-8 p-5 sm:p-6 overflow-hidden"
+          >
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-[var(--border-subtle)] text-xs sm:text-sm">
-                <thead className="bg-[var(--surface-stone)] text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+              <table
+                className={`min-w-full divide-y text-xs sm:text-sm ${
+                  isMarketing ? "divide-white/10" : "divide-[var(--border-subtle)]"
+                }`}
+              >
+                <thead
+                  className={`text-left text-[11px] font-semibold uppercase tracking-[0.06em] ${
+                    isMarketing
+                      ? "bg-[var(--obsidian-950)] text-slate-400"
+                      : "bg-[var(--surface-stone)] text-[var(--ink-secondary)]"
+                  }`}
+                >
                   <tr>
                     <th className="px-4 py-3 rounded-l-xl">
                       {isMarketing ? "Account & Signal" : "Startup"}
@@ -1028,7 +1059,11 @@ export function LandingPage({
                     <th className="px-4 py-3 rounded-r-xl">Follow-Up Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
+                <tbody
+                  className={`divide-y ${
+                    isMarketing ? "divide-white/10" : "divide-[var(--border-subtle)]"
+                  }`}
+                >
                   {(isMarketing
                     ? [
                         {
@@ -1040,7 +1075,7 @@ export function LandingPage({
                           sentAgo: "Sent 3 days ago",
                           status: "Active",
                           fup: "Follow-up due now",
-                          fupVariant: "warning" as const,
+                          fupVariant: "darkGold" as const,
                         },
                         {
                           company: "Beacon Cloud",
@@ -1051,7 +1086,7 @@ export function LandingPage({
                           sentAgo: "Sent 1 day ago",
                           status: "Replied",
                           fup: "Replied — stopped",
-                          fupVariant: "success" as const,
+                          fupVariant: "darkSuccess" as const,
                         },
                         {
                           company: "Arcane Metrics",
@@ -1062,7 +1097,7 @@ export function LandingPage({
                           sentAgo: "Sent 2 days ago",
                           status: "Active",
                           fup: "Due tomorrow (Step 1/3)",
-                          fupVariant: "neutral" as const,
+                          fupVariant: "darkLavender" as const,
                         },
                       ]
                     : [
@@ -1103,24 +1138,67 @@ export function LandingPage({
                   ).map((row) => (
                     <tr key={row.company}>
                       <td className="px-4 py-3.5">
-                        <div className="font-semibold text-[var(--ink-primary)]">{row.company}</div>
-                        <Badge variant="info" className="mt-1 text-[10px]">
+                        <div
+                          className={`font-semibold ${
+                            isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {row.company}
+                        </div>
+                        <Badge
+                          variant={isMarketing ? "darkLavender" : "info"}
+                          className="mt-1 text-[10px]"
+                        >
                           {row.signal}
                         </Badge>
                       </td>
                       <td className="px-4 py-3.5">
-                        <div className="font-medium text-[var(--ink-primary)]">{row.contact}</div>
-                        <div className="text-xs text-[var(--ink-secondary)]">{row.email}</div>
+                        <div
+                          className={`font-medium ${
+                            isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {row.contact}
+                        </div>
+                        <div
+                          className={`text-xs ${
+                            isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          {row.email}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
-                        <div className="font-medium text-[var(--ink-primary)]">{row.subject}</div>
-                        <span className="text-xs font-semibold text-[var(--cobalt-600)]">
+                        <div
+                          className={`font-medium ${
+                            isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {row.subject}
+                        </div>
+                        <span
+                          className={`text-xs font-semibold ${
+                            isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
+                          }`}
+                        >
                           Click to inspect full thread
                         </span>
                       </td>
                       <td className="px-4 py-3.5 tabular-nums">
-                        <div className="font-medium text-[var(--ink-primary)]">{row.sentAgo}</div>
-                        <div className="text-[11px] text-[var(--ink-secondary)]">{row.status}</div>
+                        <div
+                          className={`font-medium ${
+                            isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {row.sentAgo}
+                        </div>
+                        <div
+                          className={`text-[11px] ${
+                            isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                          }`}
+                        >
+                          {row.status}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
                         <Badge variant={row.fupVariant}>{row.fup}</Badge>
@@ -1814,37 +1892,77 @@ export function LandingPage({
           </div>
 
           {/* Offering Capabilities Summary */}
-          <Card variant="stone" className="mt-8 p-5 sm:p-6">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-[var(--border-subtle)]">
-              <div className="text-sm font-semibold text-[var(--ink-primary)]">
+          <Card variant={isMarketing ? "obsidian" : "stone"} className="mt-8 p-5 sm:p-6">
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b ${
+                isMarketing ? "border-white/10" : "border-[var(--border-subtle)]"
+              }`}
+            >
+              <div
+                className={`text-sm font-semibold ${
+                  isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                }`}
+              >
                 Included Service Level Breakdown
               </div>
-              <div className="text-xs text-[var(--ink-secondary)]">
-                Every paid tier includes 14-day warm-up protection, bounce recovery, and 1-tap approval.
+              <div
+                className={`text-xs ${
+                  isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"
+                }`}
+              >
+                {isMarketing
+                  ? "Every paid tier includes 14-day warm-up protection, bounce recovery, and Needs You triage."
+                  : "Every paid tier includes 14-day warm-up protection, bounce recovery, and 1-tap approval."}
               </div>
             </div>
             <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
               <div>
-                <div className="font-semibold text-[var(--ink-primary)]">Free ($0)</div>
-                <p className="text-[var(--ink-secondary)] mt-1">
-                  Inspect matched startups, verified contact sources, and 1 daily copy-paste draft.
+                <div
+                  className={`font-semibold ${
+                    isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                  }`}
+                >
+                  Free ($0)
+                </div>
+                <p className={`mt-1 ${isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"}`}>
+                  {isMarketing
+                    ? "Inspect daily buying signals, verified decision-maker URLs, and 1 copy-paste draft."
+                    : "Inspect matched startups, verified contact sources, and 1 daily copy-paste draft."}
                 </p>
               </div>
               <div>
-                <div className="font-semibold text-[var(--ink-primary)]">Weekly Sprint ($7/wk)</div>
-                <p className="text-[var(--ink-secondary)] mt-1">
+                <div
+                  className={`font-semibold ${
+                    isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                  }`}
+                >
+                  Weekly Sprint ($7/wk)
+                </div>
+                <p className={`mt-1 ${isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"}`}>
                   10 Gmail sends/day, Day +3/+7/+12 follow-ups, voice edits, and 60s Reply Prep Briefs.
                 </p>
               </div>
               <div>
-                <div className="font-semibold text-[var(--ink-primary)]">Job Seeker Pro ($19/mo)</div>
-                <p className="text-[var(--ink-secondary)] mt-1">
+                <div
+                  className={`font-semibold ${
+                    isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                  }`}
+                >
+                  Job Seeker Pro ($19/mo)
+                </div>
+                <p className={`mt-1 ${isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"}`}>
                   15 sends/day, 2 workspaces, custom playbooks, and per-lead PDF resume attachments.
                 </p>
               </div>
               <div>
-                <div className="font-semibold text-[var(--ink-primary)]">Growth / Outbound ($39/mo)</div>
-                <p className="text-[var(--ink-secondary)] mt-1">
+                <div
+                  className={`font-semibold ${
+                    isMarketing ? "text-[var(--gold-accent)]" : "text-[var(--ink-primary)]"
+                  }`}
+                >
+                  Growth / Outbound ($39/mo)
+                </div>
+                <p className={`mt-1 ${isMarketing ? "text-slate-300" : "text-[var(--ink-secondary)]"}`}>
                   30 sends/day, 5 campaign workspaces, buying-signal feeds, and Playbook A/B analytics.
                 </p>
               </div>

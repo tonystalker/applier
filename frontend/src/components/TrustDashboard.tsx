@@ -56,6 +56,11 @@ export function TrustDashboard() {
     tone: "success" | "warning";
     text: string;
   } | null>(null);
+  const [ledgerTriagePreset, setLedgerTriagePreset] = useState<{
+    key: number;
+    statusFilter: string;
+    dueNow: boolean;
+  } | null>(null);
 
   const loadAll = useCallback(async (authToken: string) => {
     setLoadError(null);
@@ -165,14 +170,15 @@ export function TrustDashboard() {
     setChannelsState(null);
     setBilling(null);
     setLoadError(null);
+    setLedgerTriagePreset(null);
     setActiveTab("onboarding");
   }
 
-  async function handleLedgerFilter(statusFilter: string, search: string) {
+  async function handleLedgerFilter(statusFilter: string, search: string, dueNow = false) {
     if (!token) return;
     setLoadError(null);
     try {
-      const led = await apiClient.getLedger(token, statusFilter, search);
+      const led = await apiClient.getLedger(token, statusFilter, search, dueNow);
       setLedger(led);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -185,6 +191,22 @@ export function TrustDashboard() {
           err instanceof ApiError ? err.message : "Could not filter ledger. Please retry."
         );
       }
+    }
+  }
+
+  function handleJumpToNeedsYou() {
+    const dueCount = ledger?.analytics.followups_due_count ?? 0;
+    const draftCount = ledger?.analytics.draft_ready_count ?? 0;
+    const preset =
+      dueCount > 0
+        ? { key: Date.now(), statusFilter: "ACTIVE", dueNow: true }
+        : draftCount > 0
+          ? { key: Date.now(), statusFilter: "DRAFT_READY", dueNow: false }
+          : { key: Date.now(), statusFilter: "", dueNow: false };
+    setLedgerTriagePreset(preset);
+    setActiveTab("ledger");
+    if (preset.statusFilter || preset.dueNow) {
+      void handleLedgerFilter(preset.statusFilter, "", preset.dueNow);
     }
   }
 
@@ -349,7 +371,7 @@ export function TrustDashboard() {
             {needsAttentionCount > 0 && (
               <button
                 type="button"
-                onClick={() => setActiveTab("ledger")}
+                onClick={handleJumpToNeedsYou}
                 className="rounded-xl bg-[var(--gold-accent)]/15 border border-[var(--gold-accent)]/35 px-3 py-1.5 font-semibold text-[var(--gold-accent)] hover:bg-[var(--gold-accent)]/25 transition cursor-pointer"
               >
                 Needs you: {needsAttentionCount}
@@ -415,6 +437,7 @@ export function TrustDashboard() {
             workspaceMode={overview.workspace.mode}
             onFilterChange={handleLedgerFilter}
             onRefresh={() => loadAll(token)}
+            triagePreset={ledgerTriagePreset}
           />
         )}
         {activeTab === "channels" && channelsState && (

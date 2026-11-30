@@ -203,10 +203,11 @@ export const apiClient = {
     );
   },
 
-  getLedger(token: string | null, statusFilter?: string, search?: string) {
+  getLedger(token: string | null, statusFilter?: string, search?: string, dueNow?: boolean) {
     const params = new URLSearchParams();
     if (statusFilter) params.set("status_filter", statusFilter);
     if (search) params.set("search", search);
+    if (dueNow) params.set("due_now", "true");
     const qs = params.toString();
     return requestJson<LedgerResponse>(`/api/v1/dashboard/ledger${qs ? `?${qs}` : ""}`, {
       token,

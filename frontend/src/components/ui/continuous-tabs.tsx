@@ -87,6 +87,7 @@ export function ContinuousTabs<T extends string = string>({
   }
 
   const isPill = variant === "pill";
+  const isObsidian = tone === "obsidian";
 
   return (
     <LayoutGroup id={`tabs-${instanceId}`}>
@@ -95,9 +96,13 @@ export function ContinuousTabs<T extends string = string>({
         aria-label={ariaLabel}
         className={cn(
           "inline-flex items-center p-1 border shadow-2xs",
-          isPill
-            ? "rounded-full bg-[var(--surface-stone)] border-[var(--border-strong)]"
-            : "rounded-xl bg-[var(--surface-stone)] border-[var(--border-subtle)]",
+          isObsidian
+            ? isPill
+              ? "rounded-full bg-[var(--obsidian-900)] border-[var(--obsidian-border)]"
+              : "rounded-xl bg-[var(--obsidian-950)] border-[var(--obsidian-border)]"
+            : isPill
+              ? "rounded-full bg-[var(--surface-stone)] border-[var(--border-strong)]"
+              : "rounded-xl bg-[var(--surface-stone)] border-[var(--border-subtle)]",
           className
         )}
       >
@@ -113,9 +118,13 @@ export function ContinuousTabs<T extends string = string>({
               className={cn(
                 "relative inline-flex items-center gap-2 font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 disabled:opacity-50 disabled:cursor-not-allowed",
                 isPill ? "px-3.5 py-1.5 rounded-full text-xs" : "px-3.5 py-2 rounded-lg text-xs sm:text-sm",
-                isActive
-                  ? "text-white"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                isObsidian
+                  ? isActive
+                    ? "text-white"
+                    : "text-slate-300 hover:text-white"
+                  : isActive
+                    ? "text-white"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
                 buttonClassName
               )}
             >
@@ -124,7 +133,10 @@ export function ContinuousTabs<T extends string = string>({
                   layoutId={`active-pill-${instanceId}`}
                   transition={{ type: "spring", stiffness: 390, damping: 30 }}
                   className={cn(
-                    "absolute inset-0 bg-[var(--obsidian-950)] shadow-xs",
+                    "absolute inset-0 shadow-xs",
+                    isObsidian
+                      ? "bg-gradient-to-b from-[var(--cobalt-500)] to-[var(--cobalt-600)] border border-[var(--cobalt-500)]/50"
+                      : "bg-[var(--obsidian-950)]",
                     isPill ? "rounded-full" : "rounded-lg"
                   )}
                 />

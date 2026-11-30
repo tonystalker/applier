@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -33,10 +33,15 @@ import { Spotlight } from "./ui/spotlight";
 
 interface LedgerAnalyticsProps {
   ledger: LedgerResponse;
-  onFilterChange: (statusFilter: string, search: string) => Promise<void>;
+  onFilterChange: (statusFilter: string, search: string, dueNow?: boolean) => Promise<void>;
   token?: string | null;
   workspaceMode?: WorkspaceMode;
   onRefresh?: () => Promise<void>;
+  triagePreset?: {
+    key: number;
+    statusFilter: string;
+    dueNow: boolean;
+  } | null;
 }
 
 const STATUS_BADGE_VARIANT: Record<string, BadgeProps["variant"]> = {
@@ -71,9 +76,12 @@ function formatRelativeDays(iso: string | null | undefined, nowMs: number): {
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return null;
 
-  const diffMs = nowMs - parsed;
-  const diffDays = Math.max(0, Math.floor(diffMs / MS_PER_DAY));
-  const exactDate = new Date(parsed).toLocaleDateString(undefined, {
+  const sentDate = new Date(parsed);
+  const nowDate = new Date(nowMs);
+  const sentDayUtc = Date.UTC(sentDate.getFullYear(), sentDate.getMonth(), sentDate.getDate());
+  const nowDayUtc = Date.UTC(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const diffDays = Math.max(0, Math.round((nowDayUtc - sentDayUtc) / MS_PER_DAY));
+  const exactDate = sentDate.toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -214,10 +222,11 @@ export function LedgerAnalytics({
   token = null,
   workspaceMode = "JOB_HUNT",
   onRefresh,
+  triagePreset = null,
 }: LedgerAnalyticsProps) {
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(triagePreset?.statusFilter ?? "");
   const [search, setSearch] = useState("");
-  const [onlyDueNow, setOnlyDueNow] = useState(false);
+  const [onlyDueNow, setOnlyDueNow] = useState(triagePreset?.dueNow ?? false);
 
   const [selectedLead, setSelectedLead] = useState<LedgerRow | null>(null);
   const [threadDetail, setThreadDetail] = useState<ThreadDetailResponse | null>(null);
@@ -226,12 +235,34 @@ export function LedgerAnalytics({
   const [completingThread, setCompletingThread] = useState(false);
   const [copiedEmailId, setCopiedEmailId] = useState<string | null>(null);
 
+  const threadRequestSeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
   const { analytics, warmup, rows } = ledger;
   const playbookBreakdown = analytics.playbook_breakdown ?? [];
   const isMarketing = workspaceMode === "PRODUCT_MARKETING";
 
-  // Anchor relative day/countdown labels deterministically on render.
-  const [nowMs] = useState<number>(() => Date.now());
+  // Refresh relative day/countdown labels every minute without impure Date.now() during render.
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      threadRequestSeqRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!triagePreset) return;
+    setStatusFilter(triagePreset.statusFilter);
+    setOnlyDueNow(triagePreset.dueNow);
+  }, [triagePreset]);
 
   const computedDueCount = rows.filter((row) => getFollowupTiming(row, nowMs).dueNow).length;
   const followupsDueCount = Math.max(analytics.followups_due_count ?? 0, computedDueCount);
@@ -240,13 +271,19 @@ export function LedgerAnalytics({
     ? rows.filter((row) => getFollowupTiming(row, nowMs).dueNow)
     : rows;
 
+  function closeModal() {
+    threadRequestSeqRef.current += 1;
+    setSelectedLead(null);
+    setThreadDetail(null);
+    setThreadLoading(false);
+    setThreadError(null);
+  }
+
   useEffect(() => {
     if (!selectedLead) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        setSelectedLead(null);
-        setThreadDetail(null);
-        setThreadError(null);
+        closeModal();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -255,37 +292,42 @@ export function LedgerAnalytics({
 
   async function handleFilterSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setOnlyDueNow(false);
-    await onFilterChange(statusFilter, search);
+    await onFilterChange(statusFilter, search, onlyDueNow);
   }
 
   async function handleQuickFilter(nextStatus: string, dueNowMode = false) {
     setOnlyDueNow(dueNowMode);
     setStatusFilter(nextStatus);
-    await onFilterChange(nextStatus, search);
+    await onFilterChange(nextStatus, search, dueNowMode);
   }
 
   async function handleOpenRow(row: LedgerRow) {
+    const requestSeq = ++threadRequestSeqRef.current;
     setSelectedLead(row);
     setThreadDetail(null);
     setThreadError(null);
 
     if (!row.thread_id) {
+      setThreadLoading(false);
       return;
     }
 
     setThreadLoading(true);
     try {
       const detail = await apiClient.getLedgerThread(token, row.thread_id);
+      if (requestSeq !== threadRequestSeqRef.current) return;
       setThreadDetail(detail);
     } catch (err) {
+      if (requestSeq !== threadRequestSeqRef.current) return;
       setThreadError(
         err instanceof ApiError
           ? err.message
           : "Could not load sent email history for this thread."
       );
     } finally {
-      setThreadLoading(false);
+      if (requestSeq === threadRequestSeqRef.current) {
+        setThreadLoading(false);
+      }
     }
   }
 
@@ -295,15 +337,28 @@ export function LedgerAnalytics({
     setThreadError(null);
     try {
       await apiClient.completeLedgerThread(token, threadDetail.thread_id);
-      setThreadDetail({
-        ...threadDetail,
-        status: "COMPLETED",
-        next_followup_at: null,
-      });
+      setThreadDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "COMPLETED",
+              next_followup_at: null,
+            }
+          : null
+      );
+      setSelectedLead((prev) =>
+        prev
+          ? {
+              ...prev,
+              thread_status: "COMPLETED",
+              next_followup_at: null,
+            }
+          : null
+      );
       if (onRefresh) {
         await onRefresh();
       } else {
-        await onFilterChange(statusFilter, search);
+        await onFilterChange(statusFilter, search, onlyDueNow);
       }
     } catch (err) {
       setThreadError(
@@ -358,10 +413,10 @@ export function LedgerAnalytics({
               value={followupsDueCount > 0 ? followupsDueCount : analytics.user_handling_count}
             />
           </div>
-          <div className="text-xs text-[var(--ink-secondary)] mt-1">
+          <div className="text-xs text-[var(--ink-secondary)] mt-1 tabular-nums">
             {followupsDueCount > 0
-              ? `${analytics.draft_ready_count} drafts awaiting approval`
-              : "Auto follow-ups stopped"}
+              ? `${analytics.user_handling_count} manual • ${analytics.draft_ready_count} pending approval`
+              : `${analytics.draft_ready_count} drafts awaiting approval`}
           </div>
         </Card>
 
@@ -477,7 +532,7 @@ export function LedgerAnalytics({
               onChange={(e) => {
                 setOnlyDueNow(false);
                 setStatusFilter(e.target.value);
-                void onFilterChange(e.target.value, search);
+                void onFilterChange(e.target.value, search, false);
               }}
             >
               <option value="">All Statuses</option>
@@ -501,7 +556,7 @@ export function LedgerAnalytics({
                   setOnlyDueNow(false);
                   setStatusFilter("");
                   setSearch("");
-                  void onFilterChange("", "");
+                  void onFilterChange("", "", false);
                 }}
               >
                 Clear
@@ -618,12 +673,23 @@ export function LedgerAnalytics({
                         </div>
                         <div className="text-xs text-[var(--ink-secondary)]">{row.domain}</div>
                         {(row.signal_source || row.funding_summary) && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {row.signal_source && (
-                              <Badge variant="info" className="text-[10px]">
-                                {row.signal_source}
-                              </Badge>
-                            )}
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {row.signal_source &&
+                              (row.signal_url && /^https?:\/\//i.test(row.signal_url) ? (
+                                <a
+                                  href={row.signal_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--info-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--info-ink)] hover:underline"
+                                >
+                                  {row.signal_source}
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              ) : (
+                                <Badge variant="info" className="text-[10px]">
+                                  {row.signal_source}
+                                </Badge>
+                              ))}
                             {row.funding_summary && (
                               <Badge variant="neutral" className="text-[10px] max-w-[180px] truncate">
                                 {row.funding_summary}
@@ -746,16 +812,12 @@ export function LedgerAnalytics({
       {selectedLead && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-end bg-black/50 backdrop-blur-xs"
-          onClick={() => {
-            setSelectedLead(null);
-            setThreadDetail(null);
-            setThreadError(null);
-          }}
+          onClick={closeModal}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={`${selectedLead.company_name} outreach details`}
+            aria-labelledby="crm-thread-dialog-title"
             className="h-full w-full max-w-2xl bg-white shadow-2xl border-l border-[var(--border-subtle)] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -763,7 +825,10 @@ export function LedgerAnalytics({
             <div className="px-6 py-5 border-b border-[var(--border-subtle)] bg-[var(--surface-stone)] flex items-start justify-between gap-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-xl font-semibold text-[var(--ink-primary)] font-display truncate">
+                  <h3
+                    id="crm-thread-dialog-title"
+                    className="text-xl font-semibold text-[var(--ink-primary)] font-display truncate"
+                  >
                     {selectedLead.company_name}
                   </h3>
                   <Badge
@@ -801,11 +866,7 @@ export function LedgerAnalytics({
               <button
                 type="button"
                 aria-label="Close thread details"
-                onClick={() => {
-                  setSelectedLead(null);
-                  setThreadDetail(null);
-                  setThreadError(null);
-                }}
+                onClick={closeModal}
                 className="p-2 rounded-xl border border-[var(--border-subtle)] bg-white text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -865,7 +926,17 @@ export function LedgerAnalytics({
 
               {threadError && (
                 <Alert variant="danger" role="alert">
-                  {threadError}
+                  <span>{threadError}</span>
+                  {selectedLead.thread_id && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleOpenRow(selectedLead)}
+                    >
+                      Retry
+                    </Button>
+                  )}
                 </Alert>
               )}
 
@@ -886,29 +957,43 @@ export function LedgerAnalytics({
                 </Card>
               ) : threadDetail ? (
                 <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="text-sm font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
-                      Sent Email History ({threadDetail.sent_emails.length})
-                    </h4>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={getFollowupTiming(selectedLead, nowMs).variant}>
-                        {getFollowupTiming(selectedLead, nowMs).label}
-                      </Badge>
-                      {(threadDetail.status === "ACTIVE" ||
-                        threadDetail.status === "OOO_PAUSED") && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={completingThread}
-                          onClick={() => void handleMarkComplete()}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {completingThread ? "Stopping..." : "Mark Sequence Complete"}
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+                  {(() => {
+                    const modalFollowupTiming = getFollowupTiming(
+                      {
+                        ...selectedLead,
+                        thread_status: threadDetail.status,
+                        followup_step: threadDetail.followup_step,
+                        next_followup_at: threadDetail.next_followup_at ?? null,
+                        ooo_return_date: threadDetail.ooo_return_date ?? null,
+                      },
+                      nowMs
+                    );
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+                          Sent Email History ({threadDetail.sent_emails.length})
+                        </h4>
+                        <div className="flex items-center gap-2">
+                          <Badge variant={modalFollowupTiming.variant}>
+                            {modalFollowupTiming.label}
+                          </Badge>
+                          {(threadDetail.status === "ACTIVE" ||
+                            threadDetail.status === "OOO_PAUSED") && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={completingThread}
+                              onClick={() => void handleMarkComplete()}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {completingThread ? "Stopping..." : "Mark Sequence Complete"}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {threadDetail.sent_emails.length === 0 ? (
                     <Card className="p-5 text-sm text-[var(--ink-secondary)]">
@@ -953,8 +1038,12 @@ export function LedgerAnalytics({
                                   ?.writeText(`Subject: ${emailItem.subject}\n\n${emailItem.plain_body}`)
                                   .catch(() => undefined);
                                 setCopiedEmailId(emailItem.id);
-                                window.setTimeout(() => {
+                                if (copyTimerRef.current !== null) {
+                                  window.clearTimeout(copyTimerRef.current);
+                                }
+                                copyTimerRef.current = window.setTimeout(() => {
                                   setCopiedEmailId((prev) => (prev === emailItem.id ? null : prev));
+                                  copyTimerRef.current = null;
                                 }, 2000);
                               }}
                             >

@@ -720,6 +720,7 @@ async def get_application_ledger(
     request: Request,
     status_filter: str | None = Query(default=None),
     search: str | None = Query(default=None),
+    due_now: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
     ctx: RequestContext = Depends(get_authenticated_context),
     session_provider: AsyncSessionProvider = Depends(_get_session_provider),
@@ -745,6 +746,7 @@ async def get_application_ledger(
             workspace_id=ws_uuid,
             status_filter=status_filter,
             search=search,
+            due_now_only=due_now,
             limit=limit,
         )
         plan_tier = PlanTier(user.plan_tier)
