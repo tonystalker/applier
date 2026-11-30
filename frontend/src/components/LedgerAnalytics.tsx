@@ -617,7 +617,7 @@ export function LedgerAnalytics({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-[var(--border-subtle)] text-sm">
+          <table className="w-full min-w-[720px] divide-y divide-[var(--border-subtle)] text-sm">
             <thead className="bg-[var(--surface-stone)] text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
               <tr>
                 <th className="px-4 py-3 rounded-l-xl">
@@ -1034,9 +1034,11 @@ export function LedgerAnalytics({
                               variant="outline"
                               size="sm"
                               onClick={() => {
-                                void navigator.clipboard
-                                  ?.writeText(`Subject: ${emailItem.subject}\n\n${emailItem.plain_body}`)
-                                  .catch(() => undefined);
+                                if (navigator.clipboard?.writeText) {
+                                  void navigator.clipboard
+                                    .writeText(`Subject: ${emailItem.subject}\n\n${emailItem.plain_body}`)
+                                    .catch(() => undefined);
+                                }
                                 setCopiedEmailId(emailItem.id);
                                 if (copyTimerRef.current !== null) {
                                   window.clearTimeout(copyTimerRef.current);

@@ -1040,9 +1040,19 @@ describe("TrustDashboard", () => {
     expect(showcaseTable?.className).toContain("block md:table");
     expect(showcaseTable?.className).toContain("md:min-w-[760px]");
 
+    // Desktop cell dividers are applied explicitly on non-last rows so md:border-0 on <tr> does not wipe them
+    const rows = showcaseSection!.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].querySelector("td")?.className).toContain("md:border-b");
+    expect(rows[2].querySelector("td")?.className).not.toContain("md:border-b");
+
+    // Verified source URLs appear in the Founder & Source column
+    expect(showcaseSection).toHaveTextContent("Source: yc.com/companies/acme-ai");
+
     // Job Hunt: click first sample row's "Click to inspect full thread" button (Acme AI)
     const inspectButtons = screen.getAllByRole("button", { name: /Click to inspect full thread/i });
     expect(inspectButtons).toHaveLength(3);
+    inspectButtons[0].focus();
     fireEvent.click(inspectButtons[0]);
 
     let dialog = screen.getByRole("dialog");
@@ -1051,14 +1061,37 @@ describe("TrustDashboard", () => {
     expect(dialog).toHaveTextContent("Follow-Up #1 (Day +3 • Ready for 1-Tap Approval)");
     expect(dialog).toHaveTextContent(/crash-recovery consensus trace/i);
 
-    // Copy email works cleanly
-    const copyButtons = screen.getAllByRole("button", { name: /Copy email/i });
-    fireEvent.click(copyButtons[0]);
-    expect(screen.getByText("Copied")).toBeInTheDocument();
+    // Long stepLabel badge allows wrapping on 375px mobile (overrides whitespace-nowrap)
+    const fupBadge = screen.getByText("Follow-Up #1 (Day +3 • Ready for 1-Tap Approval)");
+    expect(fupBadge.className).toContain("whitespace-normal");
+    expect(fupBadge.className).not.toContain("whitespace-nowrap");
 
-    // Switching workspace mode closes any open sample modal cleanly
+    // Close button receives focus when drawer opens
+    const closeBtn = screen.getByRole("button", { name: /Close sample thread preview/i });
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Copy email works safely even if navigator.clipboard.writeText is absent
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", { value: {}, configurable: true });
+    try {
+      const copyButtons = screen.getAllByRole("button", { name: /Copy email/i });
+      fireEvent.click(copyButtons[0]);
+      expect(screen.getByText("Copied")).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: originalClipboard, configurable: true });
+    }
+
+    // Escape closes the modal and restores focus to the triggering inspect button
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(inspectButtons[0]);
+
+    // Reopen and verify switching workspace mode closes any open sample modal cleanly
+    fireEvent.click(inspectButtons[0]);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Product Marketing" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(showcaseSection).toHaveTextContent("Source: northstar.dev/team");
 
     // Product Marketing: click Northstar Dev sample row directly
     const northstarButton = screen
@@ -1073,8 +1106,9 @@ describe("TrustDashboard", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-    // Click second row (Beacon Cloud) to verify buyer reply thread view
-    fireEvent.click(screen.getAllByRole("button", { name: /Click to inspect full thread/i })[1]);
+    // Click second row (Beacon Cloud) via <tr> click to verify row click + buyer reply thread view
+    const pmRows = showcaseSection!.querySelectorAll("tbody tr");
+    fireEvent.click(pmRows[1]);
     dialog = screen.getByRole("dialog");
     expect(dialog).toHaveTextContent("Beacon Cloud");
     expect(dialog).toHaveTextContent("Buyer Reply Detected • Follow-Ups Halted");

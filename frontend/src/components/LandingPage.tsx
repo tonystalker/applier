@@ -577,6 +577,8 @@ export function LandingPage({
   const [selectedShowcaseRow, setSelectedShowcaseRow] = useState<ShowcaseSampleRow | null>(null);
   const [copiedShowcaseEmailId, setCopiedShowcaseEmailId] = useState<string | null>(null);
   const showcaseCopyTimerRef = useRef<number | null>(null);
+  const showcaseTriggerRef = useRef<HTMLElement | null>(null);
+  const showcaseCloseBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -586,11 +588,29 @@ export function LandingPage({
     };
   }, []);
 
+  function openShowcaseRow(row: ShowcaseSampleRow, triggerEl?: HTMLElement | null) {
+    showcaseTriggerRef.current =
+      triggerEl ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setCopiedShowcaseEmailId(null);
+    setSelectedShowcaseRow(row);
+  }
+
+  function closeShowcaseModal() {
+    setSelectedShowcaseRow(null);
+    setCopiedShowcaseEmailId(null);
+    const trigger = showcaseTriggerRef.current;
+    showcaseTriggerRef.current = null;
+    if (trigger && trigger.isConnected) {
+      trigger.focus();
+    }
+  }
+
   useEffect(() => {
     if (!selectedShowcaseRow) return;
+    showcaseCloseBtnRef.current?.focus();
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        setSelectedShowcaseRow(null);
+        closeShowcaseModal();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -601,13 +621,18 @@ export function LandingPage({
     setPreviewMode(nextMode);
     setSelectedShowcaseRow(null);
     setCopiedShowcaseEmailId(null);
+    showcaseTriggerRef.current = null;
   }
 
   function focusSignIn() {
-    const el = document.getElementById("auth-email") as HTMLInputElement | null;
+    const el = (document.getElementById("auth-email") ??
+      document.getElementById("auth-code") ??
+      document.getElementById("sign-in")) as HTMLElement | null;
     if (el) {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
-      setTimeout(() => el.focus(), 250);
+      if (typeof el.focus === "function") {
+        setTimeout(() => el.focus(), 250);
+      }
     }
   }
 
@@ -1370,11 +1395,7 @@ export function LandingPage({
             className="mt-8 p-4 sm:p-6 overflow-hidden"
           >
             <div className="overflow-x-auto">
-              <table
-                className={`block md:table w-full md:min-w-[760px] md:divide-y text-xs sm:text-sm ${
-                  isMarketing ? "md:divide-white/10" : "md:divide-[var(--border-subtle)]"
-                }`}
-              >
+              <table className="block md:table w-full md:min-w-[760px] text-xs sm:text-sm">
                 <thead
                   className={`hidden md:table-header-group text-left text-[11px] font-semibold uppercase tracking-[0.06em] ${
                     isMarketing
@@ -1394,100 +1415,125 @@ export function LandingPage({
                     <th className="px-4 py-3 rounded-r-xl">Follow-Up Status</th>
                   </tr>
                 </thead>
-                <tbody
-                  className={`block md:table-row-group space-y-3 md:space-y-0 md:divide-y ${
-                    isMarketing ? "md:divide-white/10" : "md:divide-[var(--border-subtle)]"
-                  }`}
-                >
-                  {showcaseRows.map((row) => (
-                    <tr
-                      key={row.company}
-                      onClick={() => setSelectedShowcaseRow(row)}
-                      className={`block md:table-row rounded-2xl border p-4 md:p-0 md:border-0 md:rounded-none cursor-pointer transition ${
-                        isMarketing
-                          ? "border-white/10 bg-[var(--obsidian-950)]/65 md:bg-transparent hover:bg-white/[0.04]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface-stone)]/55 md:bg-transparent hover:bg-[var(--surface-input)]"
-                      }`}
-                    >
-                      <td className="block md:table-cell px-0 pb-2 md:px-4 md:py-3.5 align-top">
-                        <div className="flex flex-wrap items-center justify-between gap-2 md:block">
-                          <div
-                            className={`font-semibold ${
-                              isMarketing ? "text-white" : "text-[var(--ink-primary)]"
-                            }`}
-                          >
-                            {row.company}
+                <tbody className="block md:table-row-group space-y-3 md:space-y-0">
+                  {showcaseRows.map((row, idx) => {
+                    const desktopCellBorder =
+                      idx < showcaseRows.length - 1
+                        ? isMarketing
+                          ? "md:border-b md:border-white/10"
+                          : "md:border-b md:border-[var(--border-subtle)]"
+                        : "";
+
+                    return (
+                      <tr
+                        key={row.company}
+                        onClick={(e) => {
+                          const rowBtn = e.currentTarget.querySelector("button");
+                          openShowcaseRow(row, rowBtn);
+                        }}
+                        className={`block md:table-row rounded-2xl border p-4 md:p-0 md:border-0 md:rounded-none cursor-pointer transition ${
+                          isMarketing
+                            ? "border-white/10 bg-[var(--obsidian-950)]/65 md:bg-transparent hover:bg-white/[0.04]"
+                            : "border-[var(--border-subtle)] bg-[var(--surface-stone)]/55 md:bg-transparent hover:bg-[var(--surface-input)]"
+                        }`}
+                      >
+                        <td
+                          className={`block md:table-cell px-0 pb-2 md:px-4 md:py-3.5 align-top ${desktopCellBorder}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 md:block">
+                            <div
+                              className={`font-semibold ${
+                                isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                              }`}
+                            >
+                              {row.company}
+                            </div>
+                            <Badge
+                              variant={isMarketing ? "darkLavender" : "info"}
+                              className="md:mt-1 text-[10px]"
+                            >
+                              {row.signal}
+                            </Badge>
                           </div>
-                          <Badge
-                            variant={isMarketing ? "darkLavender" : "info"}
-                            className="md:mt-1 text-[10px]"
-                          >
-                            {row.signal}
-                          </Badge>
-                        </div>
-                      </td>
-                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top">
-                        <div
-                          className={`font-medium ${
-                            isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
-                          }`}
+                        </td>
+                        <td
+                          className={`block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top ${desktopCellBorder}`}
                         >
-                          {row.contact}
-                        </div>
-                        <div
-                          className={`text-xs break-all sm:break-normal ${
-                            isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          {row.email}
-                        </div>
-                      </td>
-                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top md:max-w-[260px]">
-                        <div
-                          className={`font-medium break-words ${
-                            isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {row.subject}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedShowcaseRow(row);
-                          }}
-                          className={`mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline cursor-pointer text-left ${
-                            isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
-                          }`}
-                        >
-                          <Mail className="w-3 h-3 shrink-0" />
-                          <span>Click to inspect full thread</span>
-                        </button>
-                      </td>
-                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top tabular-nums md:whitespace-nowrap">
-                        <div className="flex items-center gap-2 md:block">
-                          <span
+                          <div
                             className={`font-medium ${
-                              isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                              isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
                             }`}
                           >
-                            {row.sentAgo}
-                          </span>
-                          <span
-                            className={`text-[11px] ${
+                            {row.contact}
+                          </div>
+                          <div
+                            className={`text-xs break-all sm:break-normal ${
                               isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
                             }`}
                           >
-                            <span className="md:hidden">• </span>
-                            {row.status}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="block md:table-cell px-0 pt-2 md:px-4 md:py-3.5 align-top md:whitespace-nowrap">
-                        <Badge variant={row.fupVariant}>{row.fup}</Badge>
-                      </td>
-                    </tr>
-                  ))}
+                            {row.email}
+                          </div>
+                          <div
+                            className={`text-[11px] mt-0.5 break-all sm:break-normal ${
+                              isMarketing ? "text-slate-400" : "text-[var(--ink-muted)]"
+                            }`}
+                          >
+                            Source: {row.emailSource}
+                          </div>
+                        </td>
+                        <td
+                          className={`block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top md:max-w-[260px] ${desktopCellBorder}`}
+                        >
+                          <div
+                            className={`font-medium break-words ${
+                              isMarketing ? "text-slate-100" : "text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {row.subject}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openShowcaseRow(row, e.currentTarget);
+                            }}
+                            className={`mt-1 inline-flex items-center gap-1 text-xs font-semibold hover:underline cursor-pointer text-left ${
+                              isMarketing ? "text-[var(--cobalt-tint)]" : "text-[var(--cobalt-600)]"
+                            }`}
+                          >
+                            <Mail className="w-3 h-3 shrink-0" />
+                            <span>Click to inspect full thread</span>
+                          </button>
+                        </td>
+                        <td
+                          className={`block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top tabular-nums md:whitespace-nowrap ${desktopCellBorder}`}
+                        >
+                          <div className="flex items-center gap-2 md:block">
+                            <span
+                              className={`font-medium ${
+                                isMarketing ? "text-white" : "text-[var(--ink-primary)]"
+                              }`}
+                            >
+                              {row.sentAgo}
+                            </span>
+                            <span
+                              className={`text-[11px] ${
+                                isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
+                              }`}
+                            >
+                              <span className="md:hidden">• </span>
+                              {row.status}
+                            </span>
+                          </div>
+                        </td>
+                        <td
+                          className={`block md:table-cell px-0 pt-2 md:px-4 md:py-3.5 align-top md:whitespace-nowrap ${desktopCellBorder}`}
+                        >
+                          <Badge variant={row.fupVariant}>{row.fup}</Badge>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2319,7 +2365,7 @@ export function LandingPage({
       {selectedShowcaseRow && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-end bg-black/55 backdrop-blur-xs"
-          onClick={() => setSelectedShowcaseRow(null)}
+          onClick={closeShowcaseModal}
         >
           <div
             role="dialog"
@@ -2370,9 +2416,10 @@ export function LandingPage({
                 </div>
               </div>
               <button
+                ref={showcaseCloseBtnRef}
                 type="button"
                 aria-label="Close sample thread preview"
-                onClick={() => setSelectedShowcaseRow(null)}
+                onClick={closeShowcaseModal}
                 className={`p-2 rounded-xl border transition cursor-pointer shrink-0 ${
                   isMarketing
                     ? "border-white/15 bg-[var(--obsidian-850)] text-slate-300 hover:text-white"
@@ -2449,7 +2496,7 @@ export function LandingPage({
                         isMarketing ? "border-white/10" : "border-[var(--border-subtle)]"
                       }`}
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1 max-w-full">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge
                             variant={
@@ -2465,6 +2512,7 @@ export function LandingPage({
                                     ? "darkLavender"
                                     : "obsidian"
                             }
+                            className="whitespace-normal text-left max-w-full"
                           >
                             {msg.stepLabel}
                           </Badge>
@@ -2481,14 +2529,14 @@ export function LandingPage({
                           )}
                         </div>
                         <div
-                          className={`mt-2 text-sm font-semibold ${
+                          className={`mt-2 text-sm font-semibold break-words ${
                             isMarketing ? "text-white" : "text-[var(--ink-primary)]"
                           }`}
                         >
                           {msg.subject}
                         </div>
                         <div
-                          className={`text-xs mt-0.5 ${
+                          className={`text-xs mt-0.5 break-words ${
                             isMarketing ? "text-slate-400" : "text-[var(--ink-secondary)]"
                           }`}
                         >
@@ -2501,9 +2549,11 @@ export function LandingPage({
                         variant={isMarketing ? "outlineDark" : "outline"}
                         size="sm"
                         onClick={() => {
-                          void navigator.clipboard
-                            ?.writeText(`Subject: ${msg.subject}\n\n${msg.body}`)
-                            .catch(() => undefined);
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard
+                              .writeText(`Subject: ${msg.subject}\n\n${msg.body}`)
+                              .catch(() => undefined);
+                          }
                           setCopiedShowcaseEmailId(msg.id);
                           if (showcaseCopyTimerRef.current !== null) {
                             window.clearTimeout(showcaseCopyTimerRef.current);
@@ -2590,7 +2640,7 @@ export function LandingPage({
                 variant="primary"
                 size="sm"
                 onClick={() => {
-                  setSelectedShowcaseRow(null);
+                  closeShowcaseModal();
                   focusSignIn();
                 }}
               >
