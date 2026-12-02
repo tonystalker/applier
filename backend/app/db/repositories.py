@@ -24,14 +24,17 @@ from app.db.models import (
     FounderSaturationLog,
     Lead,
     OAuthCredential,
+    ReferralLedger,
     ReferralRedemption,
     SentEmail,
     SharedContact,
     SharedStartup,
+    TenantQuotaOverride,
     User,
     UserRule,
     Workspace,
 )
+from app.domain.admin import detect_referral_fraud_flags
 from app.domain.agent import ApplicationRecordSummary
 from app.domain.billing import (
     BillingProvider,
@@ -47,6 +50,7 @@ from app.domain.enums import (
     LeadStatus,
     OAuthProvider,
     PlanTier,
+    ReferralLedgerStatus,
     RuleCategory,
     SeniorityLevel,
     VerificationStatus,
@@ -305,6 +309,20 @@ class WorkspaceRepository:
             workspace.warmup_started_at = started_at or datetime.now(UTC)
             await self._session.flush()
         return workspace.warmup_started_at
+
+    async def get_quota_override(self, user_id: uuid.UUID) -> TenantQuotaOverride | None:
+        """Fetch operator quota override / suspension record for a tenant if present."""
+        return await self._session.get(TenantQuotaOverride, user_id)
+
+    async def update_last_ip(self, user_id: uuid.UUID, ip_address: str | None) -> None:
+        """Record latest verified client IP address for fraud heuristics."""
+        if not ip_address or ip_address.strip().lower() in {"", "unknown"}:
+            return
+        user = await self.get_user_by_id(user_id)
+        if user is None:
+            return
+        user.last_ip_address = ip_address.strip()[:64]
+        await self._session.flush()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2331,6 +2349,7 @@ class BillingRepository:
         event_id: str,
         *,
         event_type: str = "webhook",
+        payload_json: dict[str, Any] | None = None,
         now: datetime | None = None,
     ) -> bool:
         """Atomically claim (provider, event_id); return False when already processed."""
@@ -2341,12 +2360,15 @@ class BillingRepository:
         if await self._session.scalar(existing_stmt) is not None:
             return False
 
+        ts = now or datetime.now(UTC)
         row = BillingWebhookEventLog(
             provider=provider.value,
             event_id=event_id,
             event_type=event_type[:120],
+            payload_json=payload_json,
             status="claimed",
-            processed_at=now or datetime.now(UTC),
+            received_at=ts,
+            processed_at=ts,
         )
         try:
             async with self._session.begin_nested():
@@ -2377,6 +2399,8 @@ class BillingRepository:
         event_type: str,
         user_id: uuid.UUID | None,
         status: str,
+        payload_json: dict[str, Any] | None = None,
+        error_message: str | None = None,
         now: datetime | None = None,
     ) -> None:
         """Update audit metadata on a claimed webhook event row."""
@@ -2390,6 +2414,9 @@ class BillingRepository:
         row.event_type = event_type[:120]
         row.user_id = user_id
         row.status = status[:32]
+        if payload_json is not None:
+            row.payload_json = payload_json
+        row.error_message = error_message[:2000] if error_message else None
         row.processed_at = now or datetime.now(UTC)
         await self._session.flush()
 
@@ -2589,6 +2616,7 @@ class GrowthRepository:
         referral_code: str,
         referrer_bonus_days: int,
         referee_bonus_days: int,
+        ip_address: str | None = None,
     ) -> tuple[str, int, int, int]:
         """Credit referrer and referee bonus days atomically (blocks self/duplicate claims)."""
         cleaned = referral_code.strip().upper()
@@ -2618,6 +2646,45 @@ class GrowthRepository:
         if referrer.referred_by_user_id == referee.id:
             raise ValueError("Circular referral redemption is not allowed.")
 
+        clean_ip = (
+            ip_address.strip()[:64]
+            if ip_address and ip_address.strip().lower() not in {"", "unknown"}
+            else referee.last_ip_address
+        )
+        ip_cluster_count = 0
+        if clean_ip:
+            ip_cluster_count = (
+                int(
+                    (
+                        await self._session.scalar(
+                            select(func.count(ReferralLedger.id)).where(
+                                ReferralLedger.ip_address == clean_ip
+                            )
+                        )
+                    )
+                    or 0
+                )
+                + 1
+            )
+
+        fraud_flags = detect_referral_fraud_flags(
+            referrer_tenant_id=str(referrer.id),
+            referred_tenant_id=str(referee.id),
+            referrer_email=referrer.email,
+            referred_email=referee.email,
+            referrer_ip=referrer.last_ip_address,
+            referred_ip=clean_ip,
+            ip_cluster_count=ip_cluster_count,
+            referrer_referred_by_tenant_id=(
+                str(referrer.referred_by_user_id) if referrer.referred_by_user_id else None
+            ),
+        )
+        ledger_status = (
+            ReferralLedgerStatus.FLAGGED.value
+            if fraud_flags
+            else ReferralLedgerStatus.CREDITED.value
+        )
+
         try:
             async with self._session.begin_nested():
                 redemption = ReferralRedemption(
@@ -2629,6 +2696,16 @@ class GrowthRepository:
                     status="credited",
                 )
                 self._session.add(redemption)
+                ledger_entry = ReferralLedger(
+                    referrer_tenant_id=referrer.id,
+                    referred_tenant_id=referee.id,
+                    referral_code=cleaned,
+                    status=ledger_status,
+                    commission_cents=0,
+                    fraud_flags_json=fraud_flags,
+                    ip_address=clean_ip,
+                )
+                self._session.add(ledger_entry)
                 await self._session.flush()
         except IntegrityError:
             await self._session.refresh(referee)

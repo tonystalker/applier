@@ -187,6 +187,8 @@ async def _compute_workspace_warmup(
     warmup_enabled: bool,
     warmup_started_at: Any,
     timezone_name: str,
+    daily_cap_override: int | None = None,
+    is_suspended: bool = False,
 ) -> WarmupStatus:
     send_queue: JitteredSendQueueService | None = getattr(
         request.app.state, "send_queue_service", None
@@ -205,6 +207,8 @@ async def _compute_workspace_warmup(
         warmup_enabled=warmup_enabled,
         warmup_started_at=warmup_started_at,
         timezone_name=timezone_name,
+        daily_cap_override=daily_cap_override,
+        is_suspended=is_suspended,
     )
 
 
@@ -224,13 +228,13 @@ async def get_dashboard_overview(
     identity_store = _get_identity_store(request)
 
     async with session_provider.acquire() as db_session:
-        workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
-            user_uuid, ws_uuid
-        )
-        if not user.is_active:
+        ws_repo = WorkspaceRepository(db_session)
+        workspace, user = await ws_repo.get_workspace_with_user(user_uuid, ws_uuid)
+        quota_override = await ws_repo.get_quota_override(user_uuid)
+        if not user.is_active or (quota_override is not None and quota_override.is_suspended):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is deactivated.",
+                detail="Account is deactivated or suspended.",
             )
         gmail_cred = await OAuthCredentialRepository(db_session, cipher).get_active_credential(
             user_id=user_uuid,
@@ -249,6 +253,10 @@ async def get_dashboard_overview(
         ws_name = workspace.name
         user_email = user.email
         user_full_name = user.full_name
+        daily_cap_override = (
+            quota_override.daily_send_cap_override if quota_override is not None else None
+        )
+        is_suspended = bool(quota_override is not None and quota_override.is_suspended)
 
     profile = await _load_or_init_profile(
         memory_store,
@@ -288,6 +296,8 @@ async def get_dashboard_overview(
         warmup_enabled=ws_warmup_enabled,
         warmup_started_at=ws_warmup_started_at,
         timezone_name=ws_tz,
+        daily_cap_override=daily_cap_override,
+        is_suspended=is_suspended,
     )
 
     preferred = (
@@ -841,13 +851,13 @@ async def get_application_ledger(
     ws_uuid = uuid.UUID(ctx.workspace_id)
 
     async with session_provider.acquire() as db_session:
-        workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
-            user_uuid, ws_uuid
-        )
-        if not user.is_active:
+        ws_repo = WorkspaceRepository(db_session)
+        workspace, user = await ws_repo.get_workspace_with_user(user_uuid, ws_uuid)
+        quota_override = await ws_repo.get_quota_override(user_uuid)
+        if not user.is_active or (quota_override is not None and quota_override.is_suspended):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is deactivated.",
+                detail="Account is deactivated or suspended.",
             )
         rows, analytics = await ApplicationLedgerRepository(
             db_session
@@ -864,6 +874,10 @@ async def get_application_ledger(
         ws_warmup_enabled = workspace.warmup_enabled
         ws_warmup_started_at = workspace.warmup_started_at
         ws_tz = workspace.timezone
+        daily_cap_override = (
+            quota_override.daily_send_cap_override if quota_override is not None else None
+        )
+        is_suspended = bool(quota_override is not None and quota_override.is_suspended)
 
     warmup = await _compute_workspace_warmup(
         request,
@@ -874,6 +888,8 @@ async def get_application_ledger(
         warmup_enabled=ws_warmup_enabled,
         warmup_started_at=ws_warmup_started_at,
         timezone_name=ws_tz,
+        daily_cap_override=daily_cap_override,
+        is_suspended=is_suspended,
     )
     return {
         "rows": [row.model_dump(mode="json") for row in rows],

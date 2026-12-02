@@ -103,6 +103,17 @@ async def run_casa_preflight() -> int:
                 f"Unauthenticated /admin-api/admin-users returned {admin_users.status_code}"
             )
 
+        for admin_path in (
+            "/admin-api/tenants",
+            "/admin-api/billing/webhooks",
+            "/admin-api/referrals",
+        ):
+            admin_resp = await client.get(admin_path)
+            if admin_resp.status_code != 401:
+                failures.append(
+                    f"Unauthenticated {admin_path} returned {admin_resp.status_code}"
+                )
+
     if failures:
         for item in failures:
             print(f"[FAIL] {item}", file=sys.stderr)

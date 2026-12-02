@@ -32,6 +32,7 @@ from app.domain.enums import (
     FeatureFlagScope,
     LeadStatus,
     PlanTier,
+    ReferralLedgerStatus,
     VerificationStatus,
     WorkspaceMode,
 )
@@ -58,6 +59,7 @@ class User(TimestampMixin, Base):
     bonus_days_balance: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    last_ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     workspaces: Mapped[list[Workspace]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
@@ -434,6 +436,7 @@ class BillingWebhookEventLog(TimestampMixin, Base):
             "event_id",
             name="uq_billing_webhook_events_provider_event",
         ),
+        Index("ix_billing_webhook_events_status_received", "status", "received_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -443,7 +446,15 @@ class BillingWebhookEventLog(TimestampMixin, Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    payload_json: Mapped[dict[str, Any] | None] = mapped_column(JSONBCompat, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="claimed", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
+        nullable=True,
+    )
     processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
@@ -552,6 +563,80 @@ class FeatureFlag(Base):
         onupdate=lambda: datetime.now(UTC),
         server_default=func.now(),
         nullable=False,
+    )
+
+
+class TenantQuotaOverride(Base):
+    """Operator overrides for tenant daily send cap, trial expiry, mode & suspension."""
+
+    __tablename__ = "tenant_quota_overrides"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    daily_send_cap_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trial_expires_at_override: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    workspace_mode_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    is_suspended: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    suspension_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class ReferralLedger(Base):
+    """Admin-auditable referral commission and fraud-detection ledger."""
+
+    __tablename__ = "referral_ledger"
+    __table_args__ = (
+        Index("ix_referral_ledger_referrer_created", "referrer_tenant_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    referrer_tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    referred_tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    referral_code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        default=ReferralLedgerStatus.CREDITED.value,
+        server_default=ReferralLedgerStatus.CREDITED.value,
+        nullable=False,
+        index=True,
+    )
+    commission_cents: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    fraud_flags_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONBCompat, default=list, nullable=False
+    )
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
     )
 
 

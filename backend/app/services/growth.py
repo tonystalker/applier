@@ -293,6 +293,7 @@ class GrowthService:
         *,
         referee_user_id: uuid.UUID,
         referral_code: str,
+        ip_address: str | None = None,
     ) -> ReferralRedeemResult:
         """Redeem a referral code for the authenticated user."""
         async with self._sessions.acquire() as session:
@@ -304,6 +305,7 @@ class GrowthService:
                     referral_code=referral_code,
                     referrer_bonus_days=self._referrer_bonus_days,
                     referee_bonus_days=self._referee_bonus_days,
+                    ip_address=ip_address,
                 )
             except ValueError as exc:
                 raise GrowthServiceError(str(exc)) from exc

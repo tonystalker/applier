@@ -113,3 +113,32 @@ class FeatureFlagScope(StrEnum):
 
     GLOBAL = "GLOBAL"
     TENANT = "TENANT"
+
+
+class BillingWebhookStatus(StrEnum):
+    """Lifecycle states for MoR billing webhook events."""
+
+    CLAIMED = "CLAIMED"
+    PROCESSED = "PROCESSED"
+    FAILED = "FAILED"
+    RETRYING = "RETRYING"
+    IGNORED_UNMATCHED_USER = "IGNORED_UNMATCHED_USER"
+    IGNORED_USER_MISSING = "IGNORED_USER_MISSING"
+
+
+class ReferralLedgerStatus(StrEnum):
+    """Moderation and payout lifecycle states for referral ledger entries."""
+
+    PENDING = "PENDING"
+    CREDITED = "CREDITED"
+    APPROVED = "APPROVED"
+    FLAGGED = "FLAGGED"
+    VOIDED = "VOIDED"
+    PAID = "PAID"
+
+
+class ImpersonationMode(StrEnum):
+    """Scoped customer impersonation access levels."""
+
+    READ_ONLY = "READ_ONLY"
+    ELEVATED = "ELEVATED"

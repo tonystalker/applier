@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings, resolve_request_settings
+from app.core.hardening import resolve_client_identifier
 from app.core.security import RequestContext
 from app.db.repositories import TenantAccessError
 from app.domain.growth import render_reply_receipt_svg
@@ -121,11 +122,14 @@ async def redeem_referral_code(
 ) -> dict[str, Any]:
     """Redeem a referral deep-link code to credit bonus days to referrer and referee."""
     assert ctx.user_id is not None
+    settings: Settings = resolve_request_settings(request.app.state)
+    client_ip = resolve_client_identifier(request, settings=settings)
     svc = _get_growth_service(request)
     try:
         res = await svc.redeem_referral(
             referee_user_id=uuid.UUID(ctx.user_id),
             referral_code=body.referral_code,
+            ip_address=client_ip,
         )
     except TenantAccessError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

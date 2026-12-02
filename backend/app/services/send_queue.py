@@ -143,6 +143,7 @@ class WarmupRateLimiter:
             workspace, user = await WorkspaceRepository(session).get_workspace_with_user(
                 user_id, workspace_id
             )
+            quota_override = await WorkspaceRepository(session).get_quota_override(user_id)
             start_utc, end_utc, local_date = _local_day_bounds_utc(workspace.timezone, current)
             sent_today = await ApplicationLedgerRepository(session).count_sent_emails_between(
                 user_id=user_id,
@@ -155,6 +156,12 @@ class WarmupRateLimiter:
             warmup_enabled = workspace.warmup_enabled
             warmup_started_at = workspace.warmup_started_at
             tz_name = workspace.timezone
+            daily_cap_override = (
+                quota_override.daily_send_cap_override if quota_override is not None else None
+            )
+            is_suspended = (not user.is_active) or bool(
+                quota_override is not None and quota_override.is_suspended
+            )
 
         queued_today = await self._count_active_reserved(str(workspace_id), local_date)
         return compute_warmup_status(
@@ -166,6 +173,8 @@ class WarmupRateLimiter:
             sent_today=sent_today,
             queued_today=queued_today,
             now=current,
+            daily_cap_override=daily_cap_override,
+            is_suspended=is_suspended,
         )
 
 
@@ -594,6 +603,21 @@ class JitteredSendQueueService:
         sent_at = now or self._clock()
 
         async with self._sessions.acquire() as session:
+            ws_repo = WorkspaceRepository(session)
+            tenant_user = await ws_repo.get_user_by_id(user_uuid)
+            quota_override = await ws_repo.get_quota_override(user_uuid)
+            if (
+                tenant_user is None
+                or not tenant_user.is_active
+                or (quota_override is not None and quota_override.is_suspended)
+            ):
+                await self._finalize_job_state(
+                    job,
+                    status=SendJobStatus.CANCELLED,
+                    last_error="tenant_suspended",
+                )
+                return None
+
             ledger = ApplicationLedgerRepository(session)
             if job.kind == SendJobKind.INITIAL:
                 lead = await ledger.get_lead(

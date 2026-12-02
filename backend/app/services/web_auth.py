@@ -11,7 +11,7 @@ import secrets
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import HTTPException, Request, status
@@ -21,9 +21,11 @@ from redis.asyncio import Redis
 from app.core.config import Settings, resolve_request_settings
 from app.core.logging import bind_request_context, get_logger
 from app.core.security import RequestContext
+from app.domain.enums import ImpersonationMode
 
 logger = get_logger(__name__)
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+IMPERSONATION_MAX_TTL_SECONDS = 900
 
 
 class SessionTokenClaims(BaseModel):
@@ -37,6 +39,9 @@ class SessionTokenClaims(BaseModel):
     email: str = Field(min_length=3)
     iat: int
     exp: int
+    impersonated_by: str | None = None
+    impersonator_email: str | None = None
+    impersonation_mode: Literal["READ_ONLY", "ELEVATED"] | None = None
 
 
 class WebAuthError(RuntimeError):
@@ -178,6 +183,39 @@ class WebSessionService:
         sig_b64 = _b64url_encode(sig)
         return f"{payload_b64}.{sig_b64}", claims
 
+    def issue_impersonation_token(
+        self,
+        *,
+        user_id: uuid.UUID | str,
+        workspace_id: uuid.UUID | str,
+        email: str,
+        impersonated_by: uuid.UUID | str,
+        impersonator_email: str | None = None,
+        mode: ImpersonationMode = ImpersonationMode.READ_ONLY,
+        ttl_seconds: int = IMPERSONATION_MAX_TTL_SECONDS,
+    ) -> tuple[str, SessionTokenClaims]:
+        """Issue a 15-minute max scoped customer impersonation token (READ_ONLY by default)."""
+        bounded_ttl = max(60, min(int(ttl_seconds), IMPERSONATION_MAX_TTL_SECONDS))
+        now = int(self._clock())
+        resolved_mode: Literal["READ_ONLY", "ELEVATED"] = (
+            "ELEVATED" if mode == ImpersonationMode.ELEVATED else "READ_ONLY"
+        )
+        claims = SessionTokenClaims(
+            jti=uuid.uuid4().hex,
+            user_id=str(user_id),
+            workspace_id=str(workspace_id),
+            email=email.strip().lower(),
+            iat=now,
+            exp=now + bounded_ttl,
+            impersonated_by=str(impersonated_by),
+            impersonator_email=impersonator_email.strip().lower() if impersonator_email else None,
+            impersonation_mode=resolved_mode,
+        )
+        payload_b64 = _b64url_encode(claims.model_dump_json().encode("utf-8"))
+        sig = hmac.new(self._secret, payload_b64.encode("ascii"), hashlib.sha256).digest()
+        sig_b64 = _b64url_encode(sig)
+        return f"{payload_b64}.{sig_b64}", claims
+
     async def verify_session_token(self, token: str) -> SessionTokenClaims:
         """Verify token signature, expiration, and Redis revocation list."""
         cleaned = (token or "").strip()
@@ -244,6 +282,28 @@ def extract_bearer_or_cookie_token(request: Request, settings: Settings) -> str 
     return None
 
 
+def is_impersonation_mutation_blocked(
+    *,
+    method: str,
+    path: str,
+    claims: SessionTokenClaims,
+) -> bool:
+    """Block destructive/mutating customer requests during READ_ONLY impersonation."""
+    if not claims.impersonated_by:
+        return False
+    if claims.impersonation_mode == ImpersonationMode.ELEVATED.value:
+        return False
+    if path == "/api/v1/auth/logout":
+        return False
+    upper_method = method.strip().upper()
+    if upper_method in {"POST", "PUT", "PATCH", "DELETE"}:
+        return True
+    return path.startswith("/api/v1/oauth/") or path in {
+        "/api/v1/dashboard/gmail/authorize",
+        "/api/v1/dashboard/channels/slack/install",
+    }
+
+
 async def get_authenticated_context(
     request: Request,
 ) -> RequestContext:
@@ -266,12 +326,27 @@ async def get_authenticated_context(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
+    if is_impersonation_mutation_blocked(
+        method=request.method,
+        path=request.url.path,
+        claims=claims,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Action blocked: active impersonation session is READ_ONLY. "
+                "Elevate impersonation mode to perform mutations."
+            ),
+        )
+
     request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
     bind_request_context(user_id=claims.user_id, workspace_id=claims.workspace_id)
     return RequestContext(
         request_id=request_id,
         user_id=claims.user_id,
         workspace_id=claims.workspace_id,
+        impersonated_by=claims.impersonated_by,
+        impersonation_mode=claims.impersonation_mode,
     )
 
 

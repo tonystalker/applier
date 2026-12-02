@@ -62,6 +62,7 @@ from app.domain.discovery import infer_candidate_experience_from_text
 from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
 from app.services.admin_auth import AdminAuthService
+from app.services.admin_billing import AdminBillingService
 from app.services.billing import BillingService, SqlRedisBillingStore
 from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
@@ -79,7 +80,12 @@ from app.services.reply_prep import ReplyBriefActionHandler, ReplyPrepService
 from app.services.resume_tailor import TailoredResumeService
 from app.services.send_queue import JitteredSendQueueService
 from app.services.stt import GroqWhisperSTTService
-from app.services.web_auth import WebSessionService
+from app.services.web_auth import (
+    WebAuthError,
+    WebSessionService,
+    extract_bearer_or_cookie_token,
+    is_impersonation_mutation_blocked,
+)
 
 logger = get_logger(__name__)
 
@@ -254,8 +260,9 @@ def wire_admin_services(
     db_engine: AsyncEngine,
     redis_client: Redis,
     settings: Settings,
+    http_client: httpx.AsyncClient | None = None,
 ) -> None:
-    """Attach isolated Part A1 AdminAuthService and DB session provider to app.state."""
+    """Attach isolated Part A1/A2 Admin services and DB session provider to app.state."""
     if getattr(app.state, "session_provider", None) is None:
         session_factory = async_sessionmaker(
             db_engine,
@@ -267,6 +274,13 @@ def wire_admin_services(
         app.state.admin_auth_service = AdminAuthService.from_settings(
             settings,
             redis_client=redis_client,
+        )
+    if getattr(app.state, "admin_billing_service", None) is None:
+        app.state.admin_billing_service = AdminBillingService(
+            session_provider=app.state.session_provider,
+            settings=settings,
+            billing_store=getattr(app.state, "billing_store", None),
+            http_client=http_client or getattr(app.state, "http_client", None),
         )
 
 
@@ -559,6 +573,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         db_engine=engine,
         redis_client=redis_client,
         settings=settings,
+        http_client=shared_http,
     )
 
     lg_persistence: LangGraphPersistenceManager | None = None
@@ -674,6 +689,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 oversized.headers["X-Request-ID"] = request_id
                 apply_security_headers(oversized, request=request, settings=resolved_settings)
                 return oversized
+
+            if request.url.path.startswith("/api/v1/") and not request.url.path.startswith(
+                "/api/v1/webhooks/"
+            ):
+                web_sessions: WebSessionService | None = getattr(
+                    request.app.state, "web_session_service", None
+                )
+                if web_sessions is not None:
+                    cust_token = extract_bearer_or_cookie_token(request, resolved_settings)
+                    if cust_token:
+                        try:
+                            claims = await web_sessions.verify_session_token(cust_token)
+                        except WebAuthError:
+                            claims = None
+                        if claims is not None and is_impersonation_mutation_blocked(
+                            method=request.method,
+                            path=request.url.path,
+                            claims=claims,
+                        ):
+                            blocked_imp = JSONResponse(
+                                status_code=403,
+                                content={
+                                    "detail": (
+                                        "Action blocked: active impersonation session is "
+                                        "READ_ONLY. Elevate impersonation mode to perform "
+                                        "mutations."
+                                    ),
+                                    "code": "IMPERSONATION_READ_ONLY",
+                                },
+                                headers={"X-Request-ID": request_id},
+                            )
+                            apply_security_headers(
+                                blocked_imp,
+                                request=request,
+                                settings=resolved_settings,
+                            )
+                            return blocked_imp
 
             rate_headers: dict[str, str] = {}
             if resolved_settings.rate_limit_enabled:

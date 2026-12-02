@@ -17,7 +17,14 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.domain.enums import AdminRole, FeatureFlagScope
+from app.domain.enums import (
+    AdminRole,
+    FeatureFlagScope,
+    ImpersonationMode,
+    PlanTier,
+    ReferralLedgerStatus,
+    WorkspaceMode,
+)
 
 _SECRET_KEY_FRAGMENTS = (
     "secret",
@@ -232,3 +239,320 @@ class FeatureFlagView(BaseModel):
     config_json: dict[str, Any] | None = None
     updated_by: str | None = None
     updated_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Part A2: Referral Fraud Detection & Tenant / Billing / Impersonation Views
+# ---------------------------------------------------------------------------
+
+DISPOSABLE_EMAIL_DOMAINS: frozenset[str] = frozenset(
+    {
+        "10minutemail.com",
+        "10minutemail.net",
+        "burnermail.io",
+        "dispostable.com",
+        "dropmail.me",
+        "emailondeck.com",
+        "fakeinbox.com",
+        "getairmail.com",
+        "getnada.com",
+        "guerrillamail.com",
+        "guerrillamail.org",
+        "harakirimail.com",
+        "inboxkitten.com",
+        "mailcatch.com",
+        "maildrop.cc",
+        "mailinator.com",
+        "mailnesia.com",
+        "mintemail.com",
+        "mohmal.com",
+        "mytemp.email",
+        "sharklasers.com",
+        "spam4.me",
+        "temp-mail.io",
+        "temp-mail.org",
+        "tempail.com",
+        "tempmail.com",
+        "tempmailo.com",
+        "throwawaymail.com",
+        "trashmail.com",
+        "trashmail.net",
+        "yopmail.com",
+        "yopmail.fr",
+    }
+)
+
+
+def canonicalize_email_identity(email: str | None) -> str:
+    """Normalize email local-part (+aliases and Gmail dots) to catch self-referral aliases."""
+    if not email or "@" not in email:
+        return ""
+    local_raw, domain_raw = email.strip().lower().rsplit("@", 1)
+    domain = "gmail.com" if domain_raw == "googlemail.com" else domain_raw
+    local = local_raw.split("+", 1)[0]
+    if domain == "gmail.com":
+        local = local.replace(".", "")
+    return f"{local}@{domain}"
+
+
+def is_disposable_email_domain(email: str | None) -> bool:
+    """Return True if the email address uses a known disposable inbox domain."""
+    if not email or "@" not in email:
+        return False
+    domain = email.strip().lower().rsplit("@", 1)[1]
+    if domain in DISPOSABLE_EMAIL_DOMAINS:
+        return True
+    parts = domain.split(".")
+    if len(parts) > 2:
+        parent = ".".join(parts[-2:])
+        if parent in DISPOSABLE_EMAIL_DOMAINS:
+            return True
+    return False
+
+
+def detect_referral_fraud_flags(
+    *,
+    referrer_tenant_id: str,
+    referred_tenant_id: str,
+    referrer_email: str | None = None,
+    referred_email: str | None = None,
+    referrer_ip: str | None = None,
+    referred_ip: str | None = None,
+    ip_cluster_count: int = 0,
+    referrer_referred_by_tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Evaluate deterministic referral fraud heuristics and return structured flag records."""
+    flags: list[dict[str, Any]] = []
+
+    if referrer_tenant_id == referred_tenant_id:
+        flags.append(
+            {
+                "code": "SELF_REFERRAL_USER_ID",
+                "severity": "HIGH",
+                "detail": "Referrer and referred tenant IDs are identical.",
+            }
+        )
+
+    if (
+        referrer_referred_by_tenant_id is not None
+        and referrer_referred_by_tenant_id == referred_tenant_id
+    ):
+        flags.append(
+            {
+                "code": "CIRCULAR_REFERRAL",
+                "severity": "HIGH",
+                "detail": "Circular referral loop detected between referrer and referred tenant.",
+            }
+        )
+
+    canon_referrer = canonicalize_email_identity(referrer_email)
+    canon_referred = canonicalize_email_identity(referred_email)
+    if canon_referrer and canon_referred and canon_referrer == canon_referred:
+        flags.append(
+            {
+                "code": "SELF_REFERRAL_EMAIL_ALIAS",
+                "severity": "HIGH",
+                "detail": "Referrer and referred emails normalize to the same canonical mailbox.",
+            }
+        )
+
+    clean_ref_ip = (referrer_ip or "").strip()
+    clean_new_ip = (referred_ip or "").strip()
+    if (
+        clean_ref_ip
+        and clean_new_ip
+        and clean_ref_ip != "unknown"
+        and clean_new_ip != "unknown"
+        and clean_ref_ip == clean_new_ip
+    ):
+        flags.append(
+            {
+                "code": "SAME_IP_REFERRER_REFEREE",
+                "severity": "HIGH",
+                "detail": f"Referrer and referred tenant share IP {clean_new_ip}.",
+            }
+        )
+
+    if clean_new_ip and clean_new_ip != "unknown" and ip_cluster_count >= 2:
+        flags.append(
+            {
+                "code": "DUPLICATE_IP_CLUSTER",
+                "severity": "MEDIUM",
+                "detail": (
+                    f"{ip_cluster_count} referral redemptions originated from IP {clean_new_ip}."
+                ),
+            }
+        )
+
+    if is_disposable_email_domain(referred_email):
+        flags.append(
+            {
+                "code": "DISPOSABLE_EMAIL_DOMAIN",
+                "severity": "HIGH",
+                "detail": f"Referred email uses disposable domain ({referred_email}).",
+            }
+        )
+    elif is_disposable_email_domain(referrer_email):
+        flags.append(
+            {
+                "code": "DISPOSABLE_REFERRER_DOMAIN",
+                "severity": "MEDIUM",
+                "detail": f"Referrer email uses disposable domain ({referrer_email}).",
+            }
+        )
+
+    return flags
+
+
+class TenantQuotaOverrideView(BaseModel):
+    """Persisted operator overrides and suspension state for a tenant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    daily_send_cap_override: int | None = None
+    trial_expires_at_override: datetime | None = None
+    workspace_mode_override: WorkspaceMode | None = None
+    is_suspended: bool = False
+    suspension_reason: str | None = None
+    updated_at: datetime
+
+
+class TenantWorkspaceView(BaseModel):
+    """Sanitized summary of a customer workspace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    name: str
+    mode: WorkspaceMode
+    timezone: str
+    daily_cap: int
+    warmup_enabled: bool
+    warmup_started_at: datetime | None = None
+    is_default: bool
+
+
+class TenantUsageStatsView(BaseModel):
+    """Aggregated outreach and ledger counters for a tenant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    leads_total: int = 0
+    leads_sent: int = 0
+    emails_sent_total: int = 0
+    emails_sent_last_30d: int = 0
+    active_threads: int = 0
+    replied_threads: int = 0
+    bounced_threads: int = 0
+
+
+class TenantSearchHitView(BaseModel):
+    """Row returned by GET /admin-api/tenants unified search."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    email: str | None = None
+    full_name: str | None = None
+    plan_tier: PlanTier
+    is_active: bool
+    is_suspended: bool = False
+    active_workspace_mode: WorkspaceMode | None = None
+    connected_channels: dict[str, str] = Field(default_factory=dict)
+    memory_rules_count: int = 0
+    emails_sent_total: int = 0
+    created_at: datetime
+
+
+class TenantDetailView(BaseModel):
+    """Full operator view of a customer tenant, channels, rules, usage, and billing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    email: str | None = None
+    full_name: str | None = None
+    plan_tier: PlanTier
+    is_active: bool
+    referral_code: str | None = None
+    bonus_days_balance: int = 0
+    last_ip_address: str | None = None
+    created_at: datetime
+    active_workspace_mode: WorkspaceMode | None = None
+    workspaces: list[TenantWorkspaceView] = Field(default_factory=list)
+    quota_override: TenantQuotaOverrideView | None = None
+    connected_channels: dict[str, str] = Field(default_factory=dict)
+    preferred_channel: str | None = None
+    gmail_connected: bool = False
+    gmail_account_email: str | None = None
+    memory_rules_count: int = 0
+    memory_rule_categories: list[str] = Field(default_factory=list)
+    profile_summary: dict[str, Any] = Field(default_factory=dict)
+    usage_stats: TenantUsageStatsView
+    billing_subscription: dict[str, Any] | None = None
+
+
+class BillingWebhookEventView(BaseModel):
+    """Sanitized MoR billing webhook event returned by /admin-api/billing/webhooks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    provider: str
+    event_id: str
+    event_type: str
+    tenant_id: str | None = None
+    payload_json: dict[str, Any] | None = None
+    status: str
+    error_message: str | None = None
+    received_at: datetime | None = None
+    processed_at: datetime
+
+
+class BillingResyncResultView(BaseModel):
+    """Outcome of reconciling a tenant subscription against the MoR API."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str
+    provider: str
+    subscription_id: str | None = None
+    plan_tier: PlanTier
+    subscription_status: str
+    source: str
+    synced_at: datetime
+
+
+class ReferralLedgerView(BaseModel):
+    """Admin view of a referral ledger entry with fraud signals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    referrer_tenant_id: str
+    referrer_email: str | None = None
+    referred_tenant_id: str
+    referred_email: str | None = None
+    referral_code: str
+    status: ReferralLedgerStatus
+    commission_cents: int
+    fraud_flags_json: list[dict[str, Any]] = Field(default_factory=list)
+    ip_address: str | None = None
+    created_at: datetime
+
+
+class ImpersonationTokenView(BaseModel):
+    """Response returned when an operator starts a scoped customer impersonation session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: int
+    ttl_seconds: int
+    impersonation_mode: ImpersonationMode
+    impersonated_by: str
+    tenant_id: str
+    workspace_id: str
+    user_email: str | None = None

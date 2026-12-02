@@ -42,6 +42,12 @@ EXPECTED_ADMIN_A1_TABLES = {
     "feature_flags",
 }
 
+# Tables added in Admin Part A2 migration 20261202_0005
+EXPECTED_ADMIN_A2_TABLES = {
+    "tenant_quota_overrides",
+    "referral_ledger",
+}
+
 
 def test_all_part2_tables_registered_on_metadata() -> None:
     """SQLAlchemy Base.metadata includes every required multi-tenant table."""
@@ -74,8 +80,8 @@ def test_alembic_initial_migration_is_discoverable() -> None:
 
     scripts = ScriptDirectory.from_config(cfg)
     heads = scripts.get_heads()
-    # Migration 20261202_0004 adds Admin Part A1 RBAC, audit_logs, and feature_flags.
-    assert heads == ["20261202_0004"]
+    # Migration 20261202_0005 adds Admin Part A2 tenant overrides, referral_ledger & billing queue.
+    assert heads == ["20261202_0005"]
 
     migration_file = (
         repo_root
@@ -146,3 +152,28 @@ def test_alembic_admin_a1_migration_is_discoverable() -> None:
         assert f'"{table_name}"' in source
     assert "trg_audit_logs_immutable" in source
     assert 'down_revision: str | Sequence[str] | None = "20261130_0003"' in source
+
+
+def test_alembic_admin_a2_migration_is_discoverable() -> None:
+    """Migration 20261202_0005 adds tenant_quota_overrides, referral_ledger & billing queue."""
+    repo_root = Path(__file__).resolve().parents[2]
+    assert EXPECTED_ADMIN_A2_TABLES.issubset(set(Base.metadata.tables.keys()))
+    assert "last_ip_address" in Base.metadata.tables["users"].columns
+    webhook_cols = Base.metadata.tables["billing_webhook_events"].columns
+    for col in ("payload_json", "error_message", "received_at"):
+        assert col in webhook_cols
+
+    migration_file = (
+        repo_root
+        / "backend"
+        / "alembic"
+        / "versions"
+        / "20261202_0005_admin_tenant_ops_billing_referrals.py"
+    )
+    assert migration_file.exists(), "Admin Part A2 migration file must exist"
+    source = migration_file.read_text(encoding="utf-8")
+    for table_name in EXPECTED_ADMIN_A2_TABLES:
+        assert f'"{table_name}"' in source
+    for col in ("payload_json", "error_message", "received_at", "last_ip_address"):
+        assert col in source
+    assert 'down_revision: str | Sequence[str] | None = "20261202_0004"' in source

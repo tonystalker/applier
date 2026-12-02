@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -20,6 +21,8 @@ class RequestContext(BaseModel):
     request_id: str
     user_id: str | None = None
     workspace_id: str | None = None
+    impersonated_by: str | None = None
+    impersonation_mode: Literal["READ_ONLY", "ELEVATED"] | None = None
 
 
 def verify_hmac_sha256(

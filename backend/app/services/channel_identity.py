@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from abc import ABC, abstractmethod
 from typing import Any
@@ -155,6 +156,11 @@ class ChannelIdentityStore(ABC):
         """Return a mapping of connected ChannelType -> external chat/handle summary."""
         return {}
 
+    async def find_tenants_by_external_id(self, query: str) -> set[str]:
+        """Return tenant IDs matching a Telegram ID, Slack ID, or phone number."""
+        del query
+        return set()
+
 
 def _binding_key(
     channel: ChannelType,
@@ -187,6 +193,19 @@ def _team_user_key(
     return f"channel:team_user:{channel.value}:{external_team_id}:{external_user_id}"
 
 
+def _external_id_matches(candidate: str | None, *, raw_query: str, digits_query: str) -> bool:
+    if not candidate:
+        return False
+    low_candidate = candidate.strip().lower()
+    if low_candidate == raw_query or raw_query in low_candidate:
+        return True
+    if len(digits_query) >= 7:
+        cand_digits = re.sub(r"\D+", "", low_candidate)
+        if cand_digits and (cand_digits == digits_query or cand_digits.endswith(digits_query)):
+            return True
+    return False
+
+
 class RedisChannelIdentityStore(ChannelIdentityStore):
     """Redis-backed channel identity and Fernet-encrypted Slack installation store."""
 
@@ -214,6 +233,17 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             binding.channel.value,
             binding.external_chat_id,
         )
+        for ext_val in (
+            binding.external_chat_id,
+            binding.external_user_id,
+            binding.external_team_id,
+        ):
+            if ext_val and ext_val.strip() and ext_val.strip() != "*":
+                cleaned_ext = ext_val.strip().lower()
+                await self._redis.sadd(f"channel:ext_idx:{cleaned_ext}", binding.tenant_id)
+                digits = re.sub(r"\D+", "", cleaned_ext)
+                if len(digits) >= 7:
+                    await self._redis.sadd(f"channel:ext_idx:{digits}", binding.tenant_id)
         await self.set_preferred_chat(
             PreferredChat(
                 tenant_id=binding.tenant_id,
@@ -252,6 +282,9 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             channel.value,
             external_team_id,
         )
+        for ext_val in (external_team_id, external_user_id):
+            if ext_val and ext_val.strip():
+                await self._redis.sadd(f"channel:ext_idx:{ext_val.strip().lower()}", tenant_id)
 
     async def resolve_tenant(
         self,
@@ -428,6 +461,53 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             except ValueError:
                 continue
         return connected
+
+    async def find_tenants_by_external_id(self, query: str) -> set[str]:
+        """Resolve tenant_ids matching a Telegram ID, Slack ID, or phone number."""
+        raw_query = query.strip().lower()
+        if not raw_query:
+            return set()
+        digits_query = re.sub(r"\D+", "", raw_query)
+        matched: set[str] = set()
+
+        for lookup_key in {raw_query, digits_query}:
+            if not lookup_key:
+                continue
+            members = await self._redis.smembers(f"channel:ext_idx:{lookup_key}")
+            for item in members:
+                matched.add(item.decode("utf-8") if isinstance(item, bytes) else str(item))
+
+        # Also scan channel:connected:* and channel:bind:* for pre-indexed or partial matches.
+        async for raw_key in self._redis.scan_iter(match="channel:connected:*", count=200):
+            key_str = raw_key.decode("utf-8") if isinstance(raw_key, bytes) else str(raw_key)
+            tenant_id = key_str.removeprefix("channel:connected:")
+            raw_map = await self._redis.hgetall(key_str)
+            for val in raw_map.values():
+                val_str = val.decode("utf-8") if isinstance(val, bytes) else str(val)
+                if _external_id_matches(val_str, raw_query=raw_query, digits_query=digits_query):
+                    matched.add(tenant_id)
+                    break
+
+        for pattern in ("channel:bind:*", "channel:team_user:*"):
+            async for raw_key in self._redis.scan_iter(match=pattern, count=200):
+                raw_val = await self._redis.get(raw_key)
+                if not raw_val:
+                    continue
+                try:
+                    binding = TenantBinding.model_validate_json(raw_val)
+                except Exception:
+                    continue
+                if any(
+                    _external_id_matches(cand, raw_query=raw_query, digits_query=digits_query)
+                    for cand in (
+                        binding.external_chat_id,
+                        binding.external_user_id,
+                        binding.external_team_id,
+                    )
+                ):
+                    matched.add(binding.tenant_id)
+
+        return matched
 
 
 class InMemoryChannelIdentityStore(ChannelIdentityStore):
@@ -618,3 +698,27 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
 
     async def list_connected_channels(self, tenant_id: str) -> dict[ChannelType, str]:
         return dict(self._connected_channels.get(tenant_id, {}))
+
+    async def find_tenants_by_external_id(self, query: str) -> set[str]:
+        raw_query = query.strip().lower()
+        if not raw_query:
+            return set()
+        digits_query = re.sub(r"\D+", "", raw_query)
+        matched: set[str] = set()
+        for binding in self._bindings.values():
+            if any(
+                _external_id_matches(cand, raw_query=raw_query, digits_query=digits_query)
+                for cand in (
+                    binding.external_chat_id,
+                    binding.external_user_id,
+                    binding.external_team_id,
+                )
+            ):
+                matched.add(binding.tenant_id)
+        for tenant_id, channels in self._connected_channels.items():
+            if any(
+                _external_id_matches(val, raw_query=raw_query, digits_query=digits_query)
+                for val in channels.values()
+            ):
+                matched.add(tenant_id)
+        return matched

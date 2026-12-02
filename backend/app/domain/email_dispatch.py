@@ -259,6 +259,8 @@ def compute_warmup_status(
     sent_today: int = 0,
     queued_today: int = 0,
     now: datetime | None = None,
+    daily_cap_override: int | None = None,
+    is_suspended: bool = False,
 ) -> WarmupStatus:
     """Compute effective daily send limit enforcing Day 1-3 (3), Day 4-7 (7), Week 2+ (plan)."""
     current = _ensure_utc(now or datetime.now(UTC))
@@ -281,7 +283,12 @@ def compute_warmup_status(
     else:
         warmup_cap = plan_cap
 
-    effective_limit = min(plan_cap, safe_ws_cap, warmup_cap)
+    if is_suspended:
+        effective_limit = 0
+    elif daily_cap_override is not None:
+        effective_limit = max(0, min(int(daily_cap_override), 50))
+    else:
+        effective_limit = min(plan_cap, safe_ws_cap, warmup_cap)
     used = max(0, sent_today) + max(0, queued_today)
     remaining = max(0, effective_limit - used)
 

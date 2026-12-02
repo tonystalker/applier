@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.profile_manager import AsyncSessionProvider
 from app.core.config import Settings, resolve_request_settings
+from app.core.hardening import resolve_client_identifier
 from app.core.logging import bind_request_context, get_logger
 from app.core.security import RequestContext
 from app.db.repositories import EmailTypeRepository, GrowthRepository, WorkspaceRepository
@@ -107,6 +108,7 @@ async def request_magic_link(
 @router.post("/verify")
 async def verify_magic_code(
     body: VerifyCodeRequest,
+    request: Request,
     response: Response,
     sessions: WebSessionService = Depends(get_web_session_service),
     session_provider: AsyncSessionProvider = Depends(_get_session_provider),
@@ -121,6 +123,7 @@ async def verify_magic_code(
         )
 
     verified_email, full_name = consumed
+    client_ip = resolve_client_identifier(request, settings=settings)
     async with session_provider.acquire() as db_session:
         ws_repo = WorkspaceRepository(db_session)
         user, workspace, created = await ws_repo.get_or_create_user_by_email(
@@ -132,6 +135,7 @@ async def verify_magic_code(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Account is deactivated.",
             )
+        await ws_repo.update_last_ip(user.id, client_ip)
         await EmailTypeRepository(db_session).ensure_system_playbooks()
         growth_repo = GrowthRepository(db_session)
         await growth_repo.ensure_user_referral_code(user.id)
@@ -142,6 +146,7 @@ async def verify_magic_code(
                     referral_code=body.referral_code.strip(),
                     referrer_bonus_days=settings.referral_bonus_days_referrer,
                     referee_bonus_days=settings.referral_bonus_days_referee,
+                    ip_address=client_ip,
                 )
         user_id_str = str(user.id)
         ws_id_str = str(workspace.id)
@@ -246,4 +251,9 @@ async def get_me(
                 ),
             },
             "entitlement": entitlement.model_dump(mode="json"),
+            "impersonation": {
+                "active": bool(ctx.impersonated_by),
+                "impersonated_by": ctx.impersonated_by,
+                "mode": ctx.impersonation_mode,
+            },
         }

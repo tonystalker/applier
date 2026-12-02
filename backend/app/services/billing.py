@@ -20,6 +20,7 @@ from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.security import verify_hmac_sha256
 from app.db.repositories import BillingRepository, WorkspaceRepository
+from app.domain.admin import redact_secrets
 from app.domain.billing import (
     BillingProvider,
     BillingSubscriptionRecord,
@@ -332,9 +333,21 @@ class BillingStore(ABC):
         event_type: str,
         user_id: uuid.UUID | None,
         status: str,
+        payload_json: dict[str, Any] | None = None,
+        error_message: str | None = None,
+        received_at: datetime | None = None,
     ) -> None:
         """Update durable audit metadata on a claimed webhook event."""
-        del provider, event_id, event_type, user_id, status
+        del (
+            provider,
+            event_id,
+            event_type,
+            user_id,
+            status,
+            payload_json,
+            error_message,
+            received_at,
+        )
         return None
 
     @abstractmethod
@@ -490,8 +503,12 @@ class SqlRedisBillingStore(BillingStore):
         event_type: str,
         user_id: uuid.UUID | None,
         status: str,
+        payload_json: dict[str, Any] | None = None,
+        error_message: str | None = None,
+        received_at: datetime | None = None,
     ) -> None:
         """Persist webhook outcome metadata on the SQL audit row."""
+        del received_at
         async with self._sessions.acquire() as session:
             await BillingRepository(session).mark_webhook_event(
                 provider,
@@ -499,6 +516,8 @@ class SqlRedisBillingStore(BillingStore):
                 event_type=event_type,
                 user_id=user_id,
                 status=status,
+                payload_json=payload_json,
+                error_message=error_message,
             )
 
     # ------------------------------------------------------------------
@@ -662,6 +681,9 @@ class BillingService:
             except ValueError:
                 user_uuid = None
 
+        sanitized_payload: dict[str, Any] | None = (
+            redact_secrets(event.raw_payload) if event.raw_payload else None
+        )
         try:
             existing_user_tier: PlanTier | None = None
             async with self._sessions.acquire() as session:
@@ -689,6 +711,10 @@ class BillingService:
                     event_type=event.event_type,
                     user_id=None,
                     status="ignored_unmatched_user",
+                    payload_json=sanitized_payload,
+                    error_message=(
+                        "No matching tenant found for webhook user/customer/subscription."
+                    ),
                 )
                 return BillingWebhookResult(
                     status="ignored_unmatched_user",
@@ -703,6 +729,8 @@ class BillingService:
                     event_type=event.event_type,
                     user_id=None,
                     status="ignored_user_missing",
+                    payload_json=sanitized_payload,
+                    error_message="Referenced tenant user_id does not exist.",
                 )
                 return BillingWebhookResult(
                     status="ignored_user_missing",
@@ -771,6 +799,7 @@ class BillingService:
                 event_type=event.event_type,
                 user_id=user_uuid,
                 status="processed",
+                payload_json=sanitized_payload,
             )
         except Exception:
             await self._store.release_webhook_event(event.provider, event.event_id)
