@@ -390,10 +390,23 @@ class StartupMatchingService:
             ws_repo = WorkspaceRepository(session)
             rule_repo = UserRuleRepository(session)
             workspace = await ws_repo.get_workspace(user_id, workspace_id)
+            user_row = await ws_repo.get_user_by_id(user_id)
+            quota_override = await ws_repo.get_quota_override(user_id)
             sql_rules = await rule_repo.get_rules(user_id=user_id, workspace_id=workspace_id)
             mode = WorkspaceMode(workspace.mode)
             tz_name = workspace.timezone
             daily_cap = workspace.daily_cap
+            is_suspended = (
+                user_row is None
+                or not user_row.is_active
+                or bool(quota_override is not None and quota_override.is_suspended)
+            )
+            if (
+                not is_suspended
+                and quota_override is not None
+                and quota_override.daily_send_cap_override is not None
+            ):
+                daily_cap = max(0, min(int(quota_override.daily_send_cap_override), 50))
 
         local_dt = current_time.astimezone(resolve_zoneinfo(tz_name))
         local_date = local_dt.date().isoformat()
@@ -403,6 +416,8 @@ class StartupMatchingService:
             workspace_id=ws_str,
             local_date=local_date,
         )
+        if is_suspended:
+            return summary
 
         # Phase A: Check remaining daily cap & process 7-day RETRYING_CONTACT queue.
         async with self._session_provider.acquire() as session:

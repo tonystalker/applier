@@ -245,7 +245,7 @@ async def get_dashboard_overview(
             workspace_id=ws_uuid,
         )
         ws_mode = WorkspaceMode(workspace.mode)
-        plan_tier = PlanTier(user.plan_tier)
+        plan_tier, _ = await ws_repo.resolve_effective_plan_tier(user_uuid)
         ws_daily_cap = workspace.daily_cap
         ws_tz = workspace.timezone
         ws_warmup_enabled = workspace.warmup_enabled
@@ -869,7 +869,7 @@ async def get_application_ledger(
             due_now_only=due_now,
             limit=limit,
         )
-        plan_tier = PlanTier(user.plan_tier)
+        plan_tier, _ = await ws_repo.resolve_effective_plan_tier(user_uuid)
         ws_daily_cap = workspace.daily_cap
         ws_warmup_enabled = workspace.warmup_enabled
         ws_warmup_started_at = workspace.warmup_started_at
@@ -1417,8 +1417,7 @@ async def get_billing_summary(
         entitlement, sub = await billing_svc.get_user_entitlement(user_uuid)
     else:
         async with session_provider.acquire() as db_session:
-            user = await WorkspaceRepository(db_session).get_user_by_id(user_uuid)
-            tier = PlanTier(user.plan_tier) if user is not None else PlanTier.FREE
+            tier, _ = await WorkspaceRepository(db_session).resolve_effective_plan_tier(user_uuid)
         entitlement = PLAN_ENTITLEMENTS[tier]
         sub = None
 

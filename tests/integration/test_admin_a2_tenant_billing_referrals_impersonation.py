@@ -13,13 +13,21 @@ import httpx
 import pytest
 from langgraph.store.memory import InMemoryStore
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import Settings
 from app.core.crypto import TokenCipher, generate_fernet_key
 from app.db.admin_repositories import AdminRepository
 from app.db.base import Base
-from app.db.models import BillingSubscription, SentEmail, User
+from app.db.models import (
+    BillingSubscription,
+    ReferralRedemption,
+    SentEmail,
+    TenantQuotaOverride,
+    User,
+    Workspace,
+)
 from app.db.repositories import (
     ApplicationLedgerRepository,
     OAuthCredentialRepository,
@@ -831,5 +839,289 @@ async def test_suspended_tenant_cancels_queued_send_and_error_paths(
                 )
             ).status_code == 400
     finally:
+        await fake_redis.aclose()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_part_a2_edge_cases_trial_expiry_cap_restore_superseded_downgrade_and_void_reversal(
+    test_settings: Settings,
+) -> None:
+    """Verify trial cap sync + expiry, override restoration, MoR path safety & void reversal."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    raw_store = InMemoryStore()
+    configured = _part_a2_settings(test_settings)
+
+    def _mor_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/subscriptions/sub_paddle_old":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "sub_paddle_old",
+                        "customer_id": "ctm_old",
+                        "status": "canceled",
+                        "items": [{"price": {"id": "pri_paddle_growth"}}],
+                    }
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(_mor_handler))
+    app = create_app(configured)
+    app.state.redis_client = fake_redis
+    app.state.http_client = mock_http
+    wire_messaging_services(
+        app,
+        redis_client=fake_redis,
+        settings=configured,
+        http_client=mock_http,
+    )
+    wire_web_and_billing_services(
+        app,
+        db_engine=engine,
+        redis_client=fake_redis,
+        settings=configured,
+        raw_store=raw_store,
+        http_client=mock_http,
+    )
+    wire_admin_services(
+        app,
+        db_engine=engine,
+        redis_client=fake_redis,
+        settings=configured,
+        http_client=mock_http,
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="https://api.test") as client:
+            super_token, _ = await _login_admin(client, "boss@outreach.internal")
+
+            # 1. Downgraded FREE tenant (ws.daily_cap=0) gets trial extension -> unlocks sends
+            t1_token, t1_auth = await _login_customer(client, email="trialuser@acme.io")
+            t1_id = str(t1_auth["user"]["id"])  # type: ignore[index]
+            t1_ws_id = str(t1_auth["workspace"]["id"])  # type: ignore[index]
+            t1_uuid = uuid.UUID(t1_id)
+
+            async with app.state.session_provider.acquire() as db_session:
+                await WorkspaceRepository(db_session).update_user_plan_tier(
+                    t1_uuid, PlanTier.FREE, sync_workspace_cap=True
+                )
+                ws_row = await db_session.get(Workspace, uuid.UUID(t1_ws_id))
+                assert ws_row is not None and ws_row.daily_cap == 0
+
+            # Past trial_expires_at is rejected with 400
+            past_trial = await client.post(
+                f"/admin-api/tenants/{t1_id}/extend-trial",
+                json={
+                    "trial_expires_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
+                    "reason": "Invalid past date",
+                },
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert past_trial.status_code == 400
+
+            ext = await client.post(
+                f"/admin-api/tenants/{t1_id}/extend-trial",
+                json={"extend_days": 14, "reason": "Unlock trial for downgraded user"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert ext.status_code == 200
+            assert ext.json()["plan_tier"] == "JOB_PRO"
+
+            me_trial = await client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            assert me_trial.status_code == 200
+            assert me_trial.json()["user"]["plan_tier"] == "JOB_PRO"
+            assert me_trial.json()["user"]["trial_expires_at"] is not None
+
+            ov_trial = await client.get(
+                "/api/v1/dashboard/overview",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            assert ov_trial.status_code == 200
+            assert ov_trial.json()["workspace"]["daily_cap"] == 15
+            assert ov_trial.json()["warmup"]["effective_daily_limit"] > 0
+
+            # 2. Lowering cap via override-cap and clearing it restores original plan cap
+            async with app.state.session_provider.acquire() as db_session:
+                ws_row = await db_session.get(Workspace, uuid.UUID(t1_ws_id))
+                assert ws_row is not None
+                ws_row.warmup_enabled = False
+
+            low_cap = await client.post(
+                f"/admin-api/tenants/{t1_id}/override-cap",
+                json={"daily_send_cap": 3, "reason": "Temporary safety throttle"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert low_cap.status_code == 200
+            ov_low = await client.get(
+                "/api/v1/dashboard/overview",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            assert ov_low.json()["warmup"]["effective_daily_limit"] == 3
+
+            clear_cap = await client.post(
+                f"/admin-api/tenants/{t1_id}/override-cap",
+                json={"daily_send_cap": None, "reason": "Lift temporary throttle"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert clear_cap.status_code == 200
+            ov_restored = await client.get(
+                "/api/v1/dashboard/overview",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            assert ov_restored.json()["warmup"]["effective_daily_limit"] == 15
+
+            # 3. Once trial_expires_at_override passes without paid sub, tier reverts to FREE
+            async with app.state.session_provider.acquire() as db_session:
+                ov_row = await db_session.get(TenantQuotaOverride, t1_uuid)
+                assert ov_row is not None
+                ov_row.trial_expires_at_override = datetime.now(UTC) - timedelta(minutes=5)
+
+            me_expired = await client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            assert me_expired.status_code == 200
+            assert me_expired.json()["user"]["plan_tier"] == "FREE"
+            ov_expired = await client.get(
+                "/api/v1/dashboard/overview",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            assert ov_expired.json()["warmup"]["effective_daily_limit"] == 0
+
+            # 4. Billing resync rejects path traversal and preserves active cross-provider plan
+            bad_sub = await client.post(
+                f"/admin-api/billing/resync/{t1_id}",
+                json={
+                    "provider": "paddle",
+                    "subscription_id": "sub_123/../../customers",
+                    "reason": "Path injection attempt",
+                },
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert bad_sub.status_code == 400
+
+            async with app.state.session_provider.acquire() as db_session:
+                await WorkspaceRepository(db_session).update_user_plan_tier(
+                    t1_uuid, PlanTier.GROWTH, sync_workspace_cap=True
+                )
+                db_session.add(
+                    BillingSubscription(
+                        user_id=t1_uuid,
+                        provider="dodo",
+                        customer_id="cust_dodo_active",
+                        subscription_id="sub_dodo_active",
+                        plan_tier=PlanTier.GROWTH.value,
+                        status="active",
+                    )
+                )
+                db_session.add(
+                    BillingSubscription(
+                        user_id=t1_uuid,
+                        provider="paddle",
+                        customer_id="ctm_old",
+                        subscription_id="sub_paddle_old",
+                        plan_tier=PlanTier.JOB_PRO.value,
+                        status="active",
+                    )
+                )
+
+            resync_old = await client.post(
+                f"/admin-api/billing/resync/{t1_id}",
+                json={
+                    "provider": "paddle",
+                    "subscription_id": "sub_paddle_old",
+                    "reason": "Sync old Paddle sub while Dodo is active",
+                },
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert resync_old.status_code == 200
+            assert resync_old.json()["resync"]["plan_tier"] == "GROWTH"
+
+            # 5. Slack OAuth install indexes team_id for search & SQL LIKE wildcards are escaped
+            await app.state.identity_store.save_slack_installation(
+                team_id="T99INSTALL",
+                team_name="Install Co",
+                bot_user_id="B99",
+                bot_token="xoxb-secret-slack-bot-token",
+                tenant_id=t1_id,
+                workspace_id=t1_ws_id,
+            )
+            slack_search = await client.get(
+                "/admin-api/tenants",
+                params={"q": "T99INSTALL"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert slack_search.status_code == 200
+            assert len(slack_search.json()["tenants"]) == 1
+            assert "xoxb-secret" not in slack_search.text
+
+            wildcard_search = await client.get(
+                "/admin-api/tenants",
+                params={"q": "%"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert wildcard_search.status_code == 200
+            assert wildcard_search.json()["count"] == 0
+
+            # 6. Referral VOID -> APPROVE restores bonus_days_balance and ReferralRedemption
+            ref_info = await client.get(
+                "/api/v1/growth/referrals",
+                headers={"Authorization": f"Bearer {t1_token}"},
+            )
+            ref_code = ref_info.json()["referral_code"]
+            _, friend_auth = await _login_customer(
+                client,
+                email="legit.friend@company.dev",
+                referral_code=ref_code,
+                ip="203.0.113.44",
+            )
+            friend_uuid = uuid.UUID(str(friend_auth["user"]["id"]))  # type: ignore[index]
+
+            ref_list = await client.get(
+                "/admin-api/referrals",
+                params={"referrer_tenant_id": t1_id},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert ref_list.status_code == 200
+            ledger_id = ref_list.json()["referrals"][0]["id"]
+
+            void_res = await client.post(
+                f"/admin-api/referrals/{ledger_id}/decision",
+                json={"decision": "VOID", "reason": "Temporary review hold"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert void_res.status_code == 200
+
+            approve_res = await client.post(
+                f"/admin-api/referrals/{ledger_id}/decision",
+                json={"decision": "APPROVE", "reason": "Verified legitimate referral"},
+                headers={"Authorization": f"Bearer {super_token}"},
+            )
+            assert approve_res.status_code == 200
+            assert approve_res.json()["referral"]["status"] == "APPROVED"
+
+            async with app.state.session_provider.acquire() as db_session:
+                ref_u = await db_session.get(User, t1_uuid)
+                fr_u = await db_session.get(User, friend_uuid)
+                red_row = await db_session.scalar(
+                    select(ReferralRedemption).where(
+                        ReferralRedemption.referee_user_id == friend_uuid
+                    )
+                )
+                assert ref_u is not None and ref_u.bonus_days_balance == 14
+                assert fr_u is not None and fr_u.bonus_days_balance == 14
+                assert red_row is not None and red_row.status == "credited"
+    finally:
+        await mock_http.aclose()
         await fake_redis.aclose()
         await engine.dispose()

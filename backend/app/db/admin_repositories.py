@@ -26,6 +26,7 @@ from app.db.models import (
     UserRule,
     Workspace,
 )
+from app.db.repositories import WorkspaceRepository
 from app.domain.admin import (
     AdminUserView,
     AuditLogView,
@@ -293,8 +294,8 @@ class AdminTenantRepository:
 
         if cleaned:
             conditions: list[Any] = [
-                func.lower(User.email).contains(cleaned.lower()),
-                func.lower(User.full_name).contains(cleaned.lower()),
+                func.lower(User.email).contains(cleaned.lower(), autoescape=True),
+                func.lower(User.full_name).contains(cleaned.lower(), autoescape=True),
                 func.lower(User.referral_code) == cleaned.lower(),
             ]
             try:
@@ -473,10 +474,21 @@ class AdminTenantRepository:
         }
         row.trial_expires_at_override = trial_expires_at
         row.updated_at = datetime.now(UTC)
-        if trial_plan_tier is not None:
-            user.plan_tier = trial_plan_tier.value
-        elif PlanTier(user.plan_tier) == PlanTier.FREE:
-            user.plan_tier = PlanTier.JOB_PRO.value
+        target_tier = (
+            trial_plan_tier
+            if trial_plan_tier is not None
+            else (
+                PlanTier.JOB_PRO
+                if PlanTier(user.plan_tier) == PlanTier.FREE
+                else PlanTier(user.plan_tier)
+            )
+        )
+        if target_tier.value != user.plan_tier:
+            await WorkspaceRepository(self._session).update_user_plan_tier(
+                tenant_id,
+                target_tier,
+                sync_workspace_cap=True,
+            )
         await self._session.flush()
         after_state = {
             "plan_tier": user.plan_tier,
@@ -497,10 +509,6 @@ class AdminTenantRepository:
         before_state = {"quota_override": before_override}
         row.daily_send_cap_override = daily_send_cap
         row.updated_at = datetime.now(UTC)
-        if daily_send_cap is not None:
-            workspaces = await self.list_workspaces(tenant_id)
-            for ws in workspaces:
-                ws.daily_cap = daily_send_cap
         await self._session.flush()
         after_state = {"quota_override": self.to_quota_override_view(row).model_dump(mode="json")}
         return row, before_state, after_state
@@ -762,8 +770,9 @@ class AdminReferralRepository:
         if entry is None:
             raise ValueError("Referral ledger entry not found.")
 
+        before_status = entry.status
         before_state = {
-            "status": entry.status,
+            "status": before_status,
             "commission_cents": entry.commission_cents,
             "fraud_flags_json": entry.fraud_flags_json,
         }
@@ -789,6 +798,27 @@ class AdminReferralRepository:
                 if referred is not None:
                     referred.bonus_days_balance = max(
                         0, int(referred.bonus_days_balance or 0) - red.referee_bonus_days
+                    )
+        elif before_status == ReferralLedgerStatus.VOIDED.value and status in {
+            ReferralLedgerStatus.APPROVED,
+            ReferralLedgerStatus.CREDITED,
+        }:
+            red = await self._session.scalar(
+                select(ReferralRedemption).where(
+                    ReferralRedemption.referee_user_id == entry.referred_tenant_id
+                )
+            )
+            if red is not None and red.status == "voided":
+                red.status = "credited"
+                referrer = await self._session.get(User, entry.referrer_tenant_id)
+                referred = await self._session.get(User, entry.referred_tenant_id)
+                if referrer is not None:
+                    referrer.bonus_days_balance = (
+                        int(referrer.bonus_days_balance or 0) + red.referrer_bonus_days
+                    )
+                if referred is not None:
+                    referred.bonus_days_balance = (
+                        int(referred.bonus_days_balance or 0) + red.referee_bonus_days
                     )
 
         await self._session.flush()

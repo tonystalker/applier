@@ -293,6 +293,11 @@ async def extend_tenant_trial(
                 if body.trial_expires_at.tzinfo is None
                 else body.trial_expires_at.astimezone(UTC)
             )
+            if target_dt <= now:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="trial_expires_at must be in the future.",
+                )
         else:
             assert body.extend_days is not None
             base_dt = now

@@ -361,6 +361,13 @@ class RedisChannelIdentityStore(ChannelIdentityStore):
             scopes=scopes or [],
         )
         await self._redis.set(f"slack:install:{team_id}", install.model_dump_json())
+        if team_id and team_id.strip():
+            await self._redis.sadd(f"channel:ext_idx:{team_id.strip().lower()}", tenant_id)
+            await self._redis.hsetnx(
+                f"channel:connected:{tenant_id}",
+                ChannelType.SLACK.value,
+                team_id,
+            )
         return install
 
     async def get_slack_bot_token(self, team_id: str) -> str | None:
@@ -635,6 +642,10 @@ class InMemoryChannelIdentityStore(ChannelIdentityStore):
             scopes=scopes or [],
         )
         self._slack_installs[team_id] = install
+        if team_id and team_id.strip():
+            self._connected_channels.setdefault(tenant_id, {}).setdefault(
+                ChannelType.SLACK, team_id
+            )
         return install
 
     async def get_slack_bot_token(self, team_id: str) -> str | None:

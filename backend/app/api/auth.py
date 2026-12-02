@@ -222,15 +222,15 @@ async def get_me(
     user_uuid = uuid.UUID(ctx.user_id)
     ws_uuid = uuid.UUID(ctx.workspace_id)
     async with session_provider.acquire() as db_session:
-        workspace, user = await WorkspaceRepository(db_session).get_workspace_with_user(
-            user_uuid, ws_uuid
-        )
-        if not user.is_active:
+        ws_repo = WorkspaceRepository(db_session)
+        workspace, user = await ws_repo.get_workspace_with_user(user_uuid, ws_uuid)
+        quota_override = await ws_repo.get_quota_override(user_uuid)
+        if not user.is_active or (quota_override is not None and quota_override.is_suspended):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is deactivated.",
+                detail="Account is deactivated or suspended.",
             )
-        tier = PlanTier(user.plan_tier)
+        tier, trial_expires_at = await ws_repo.resolve_effective_plan_tier(user_uuid)
         entitlement = get_plan_entitlement(tier)
         return {
             "user": {
@@ -238,6 +238,9 @@ async def get_me(
                 "email": user.email,
                 "full_name": user.full_name,
                 "plan_tier": tier.value,
+                "trial_expires_at": (
+                    trial_expires_at.isoformat() if trial_expires_at is not None else None
+                ),
             },
             "workspace": {
                 "id": str(workspace.id),

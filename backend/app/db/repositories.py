@@ -314,6 +314,43 @@ class WorkspaceRepository:
         """Fetch operator quota override / suspension record for a tenant if present."""
         return await self._session.get(TenantQuotaOverride, user_id)
 
+    async def resolve_effective_plan_tier(
+        self,
+        user_id: uuid.UUID,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[PlanTier, datetime | None]:
+        """Resolve effective PlanTier enforcing operator trial_expires_at_override expiry."""
+        user = await self.get_user_by_id(user_id)
+        if user is None:
+            return PlanTier.FREE, None
+        base_tier = PlanTier(user.plan_tier)
+        quota_override = await self.get_quota_override(user_id)
+        if quota_override is None or quota_override.trial_expires_at_override is None:
+            return base_tier, None
+        raw_exp = quota_override.trial_expires_at_override
+        trial_exp = (
+            raw_exp.replace(tzinfo=UTC) if raw_exp.tzinfo is None else raw_exp.astimezone(UTC)
+        )
+        current = now or datetime.now(UTC)
+        if trial_exp > current:
+            return base_tier, trial_exp
+
+        # Operator trial expired: keep paid tier only if an active/trialing MoR subscription exists.
+        active_sub = await self._session.scalar(
+            select(BillingSubscription.id)
+            .where(
+                BillingSubscription.user_id == user_id,
+                BillingSubscription.status.in_(
+                    [SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value]
+                ),
+            )
+            .limit(1)
+        )
+        if active_sub is not None:
+            return base_tier, trial_exp
+        return PlanTier.FREE, trial_exp
+
     async def update_last_ip(self, user_id: uuid.UUID, ip_address: str | None) -> None:
         """Record latest verified client IP address for fraud heuristics."""
         if not ip_address or ip_address.strip().lower() in {"", "unknown"}:

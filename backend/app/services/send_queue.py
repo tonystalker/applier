@@ -140,10 +140,9 @@ class WarmupRateLimiter:
         """Compute current warm-up day, effective daily limit, and remaining quota."""
         current = now or self._clock()
         async with self._sessions.acquire() as session:
-            workspace, user = await WorkspaceRepository(session).get_workspace_with_user(
-                user_id, workspace_id
-            )
-            quota_override = await WorkspaceRepository(session).get_quota_override(user_id)
+            ws_repo = WorkspaceRepository(session)
+            workspace, user = await ws_repo.get_workspace_with_user(user_id, workspace_id)
+            quota_override = await ws_repo.get_quota_override(user_id)
             start_utc, end_utc, local_date = _local_day_bounds_utc(workspace.timezone, current)
             sent_today = await ApplicationLedgerRepository(session).count_sent_emails_between(
                 user_id=user_id,
@@ -151,7 +150,7 @@ class WarmupRateLimiter:
                 start_at=start_utc,
                 end_at=end_utc,
             )
-            plan_tier = PlanTier(user.plan_tier)
+            plan_tier, _ = await ws_repo.resolve_effective_plan_tier(user_id, now=current)
             ws_daily_cap = workspace.daily_cap
             warmup_enabled = workspace.warmup_enabled
             warmup_started_at = workspace.warmup_started_at

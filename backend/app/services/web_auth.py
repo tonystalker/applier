@@ -340,7 +340,12 @@ async def get_authenticated_context(
         )
 
     request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
-    bind_request_context(user_id=claims.user_id, workspace_id=claims.workspace_id)
+    bind_request_context(
+        user_id=claims.user_id,
+        workspace_id=claims.workspace_id,
+        impersonated_by=claims.impersonated_by,
+        impersonation_mode=claims.impersonation_mode,
+    )
     return RequestContext(
         request_id=request_id,
         user_id=claims.user_id,

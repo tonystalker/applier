@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -22,6 +24,7 @@ from app.domain.admin import (
 from app.domain.billing import (
     BillingProvider,
     BillingSubscriptionRecord,
+    SubscriptionStatus,
     resolve_plan_tier_from_hint,
     should_downgrade_to_free,
 )
@@ -35,6 +38,8 @@ from app.services.billing import (
     parse_dodo_webhook_event,
     parse_paddle_webhook_event,
 )
+
+_SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,160}$")
 
 
 class AdminBillingError(RuntimeError):
@@ -124,6 +129,12 @@ class AdminBillingService:
         tenant_id: uuid.UUID,
     ) -> BillingSubscriptionRecord:
         product_map = self._product_map(provider)
+        if not _SUBSCRIPTION_ID_RE.match(subscription_id) or ".." in subscription_id:
+            raise AdminBillingError(
+                "Invalid subscription_id format.",
+                status_code=400,
+            )
+        encoded_sub_id = quote(subscription_id, safe="")
         if provider == BillingProvider.DODO:
             api_key = (
                 self._settings.dodo_api_key.get_secret_value().strip()
@@ -135,7 +146,7 @@ class AdminBillingService:
                     "DODO_API_KEY is not configured for live billing resync.",
                     status_code=503,
                 )
-            endpoint = f"{self._settings.dodo_base_url.rstrip('/')}/subscriptions/{subscription_id}"
+            endpoint = f"{self._settings.dodo_base_url.rstrip('/')}/subscriptions/{encoded_sub_id}"
             raw = await self._get_json(endpoint, api_key=api_key, provider_name="Dodo Payments")
             data = _as_dict(raw.get("data")) or raw
             customer = _as_dict(data.get("customer"))
@@ -176,7 +187,7 @@ class AdminBillingService:
                     status_code=503,
                 )
             endpoint = (
-                f"{self._settings.paddle_base_url.rstrip('/')}/subscriptions/{subscription_id}"
+                f"{self._settings.paddle_base_url.rstrip('/')}/subscriptions/{encoded_sub_id}"
             )
             raw = await self._get_json(endpoint, api_key=api_key, provider_name="Paddle")
             data = _as_dict(raw.get("data")) or raw
@@ -277,6 +288,7 @@ class AdminBillingService:
         async with self._sessions.acquire() as db_session:
             ws_repo = WorkspaceRepository(db_session)
             bill_repo = BillingRepository(db_session)
+            admin_billing = AdminBillingRepository(db_session)
             user_row = await ws_repo.get_user_by_id(tenant_id)
             if user_row is None:
                 raise AdminBillingError("Tenant not found.", status_code=404)
@@ -286,15 +298,26 @@ class AdminBillingService:
                 "subscription": prev_sub.model_dump(mode="json") if prev_sub else None,
             }
 
-            await bill_repo.upsert_subscription(record)
-            await ws_repo.update_user_plan_tier(
-                tenant_id,
-                record.plan_tier,
-                sync_workspace_cap=True,
+            all_subs = await admin_billing.list_tenant_subscriptions(tenant_id)
+            superseded_downgrade = should_downgrade_to_free(record.status) and any(
+                s.provider != resolved_provider.value
+                and s.status in {SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value}
+                for s in all_subs
             )
+            await bill_repo.upsert_subscription(record)
+            effective_user_tier = (
+                PlanTier(user_row.plan_tier) if superseded_downgrade else record.plan_tier
+            )
+            if not superseded_downgrade:
+                await ws_repo.update_user_plan_tier(
+                    tenant_id,
+                    effective_user_tier,
+                    sync_workspace_cap=True,
+                )
             after_state = {
-                "plan_tier": record.plan_tier.value,
+                "plan_tier": effective_user_tier.value,
                 "subscription": record.model_dump(mode="json"),
+                "superseded_downgrade": superseded_downgrade,
             }
             await record_audit_log(
                 db_session,
@@ -316,7 +339,7 @@ class AdminBillingService:
             tenant_id=str(tenant_id),
             provider=resolved_provider.value,
             subscription_id=record.subscription_id,
-            plan_tier=record.plan_tier,
+            plan_tier=effective_user_tier,
             subscription_status=record.status.value,
             source="mor_api",
             synced_at=self._clock(),
@@ -394,14 +417,31 @@ class AdminBillingService:
             existing_for_provider = await bill_repo.get_subscription(
                 target_user.id, provider=provider
             )
-            effective_tier = (
-                PlanTier.FREE
-                if should_downgrade_to_free(event.status)
-                else (
+            all_subs = await admin_billing.list_tenant_subscriptions(target_user.id)
+            superseded_downgrade = should_downgrade_to_free(event.status) and any(
+                s.provider != provider.value
+                and s.status in {SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIALING.value}
+                for s in all_subs
+            )
+            stored_tier = (
+                (
                     event.plan_tier
                     or (existing_for_provider.plan_tier if existing_for_provider else None)
-                    or PlanTier(target_user.plan_tier)
+                    or PlanTier.FREE
                 )
+                if superseded_downgrade
+                else (
+                    PlanTier.FREE
+                    if should_downgrade_to_free(event.status)
+                    else (
+                        event.plan_tier
+                        or (existing_for_provider.plan_tier if existing_for_provider else None)
+                        or PlanTier(target_user.plan_tier)
+                    )
+                )
+            )
+            effective_tier = (
+                PlanTier(target_user.plan_tier) if superseded_downgrade else stored_tier
             )
             record = BillingSubscriptionRecord(
                 user_id=str(target_user.id),
@@ -414,18 +454,19 @@ class AdminBillingService:
                     event.subscription_id
                     or (existing_for_provider.subscription_id if existing_for_provider else None)
                 ),
-                plan_tier=effective_tier,
+                plan_tier=stored_tier,
                 status=event.status,
                 current_period_end=event.current_period_end,
                 cancel_at_period_end=event.cancel_at_period_end,
                 updated_at=self._clock(),
             )
             await bill_repo.upsert_subscription(record)
-            await ws_repo.update_user_plan_tier(
-                target_user.id,
-                effective_tier,
-                sync_workspace_cap=True,
-            )
+            if not superseded_downgrade:
+                await ws_repo.update_user_plan_tier(
+                    target_user.id,
+                    effective_tier,
+                    sync_workspace_cap=True,
+                )
             row.user_id = target_user.id
             row.event_type = event.event_type[:120]
             row.status = "PROCESSED"

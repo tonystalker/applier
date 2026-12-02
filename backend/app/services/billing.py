@@ -825,10 +825,11 @@ class BillingService:
         self,
         user_id: uuid.UUID,
     ) -> tuple[PlanEntitlement, BillingSubscriptionRecord | None]:
-        """Return current PlanEntitlement from PostgreSQL User.plan_tier + subscription record."""
+        """Return current PlanEntitlement enforcing operator trial expiry + subscription record."""
         async with self._sessions.acquire() as session:
-            user = await WorkspaceRepository(session).get_user_by_id(user_id)
-            tier = PlanTier(user.plan_tier) if user is not None else PlanTier.FREE
+            tier, _ = await WorkspaceRepository(session).resolve_effective_plan_tier(
+                user_id, now=self._clock()
+            )
         sub = await self._store.get_subscription(str(user_id))
         return get_plan_entitlement(tier), sub
 
