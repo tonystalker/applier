@@ -32,7 +32,13 @@ from app.adapters.telegram import TelegramAdapter
 from app.adapters.whatsapp import WhatsAppAdapter
 from app.agents.outreach_hitl import OutreachHITLService
 from app.agents.profile_manager import AsyncSessionProvider
-from app.api import auth_router, dashboard_router, google_oauth_router, growth_router
+from app.api import (
+    admin_router,
+    auth_router,
+    dashboard_router,
+    google_oauth_router,
+    growth_router,
+)
 from app.api.health import ReadinessProbes
 from app.api.health import router as health_router
 from app.api.webhooks import webhooks_router
@@ -55,6 +61,7 @@ from app.db.repositories import WorkspaceRepository
 from app.domain.discovery import infer_candidate_experience_from_text
 from app.memory.pipeline import LinkIngestionPipeline
 from app.memory.store import LangGraphPersistenceManager, TenantMemoryStore
+from app.services.admin_auth import AdminAuthService
 from app.services.billing import BillingService, SqlRedisBillingStore
 from app.services.calendar_service import GoogleCalendarService
 from app.services.channel_identity import RedisChannelIdentityStore
@@ -239,6 +246,28 @@ def wire_web_and_billing_services(
                 memory_store=memory_store,
                 http_client=http_client,
             )
+
+
+def wire_admin_services(
+    app: FastAPI,
+    *,
+    db_engine: AsyncEngine,
+    redis_client: Redis,
+    settings: Settings,
+) -> None:
+    """Attach isolated Part A1 AdminAuthService and DB session provider to app.state."""
+    if getattr(app.state, "session_provider", None) is None:
+        session_factory = async_sessionmaker(
+            db_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+        app.state.session_provider = AsyncSessionProvider(session_factory=session_factory)
+    if getattr(app.state, "admin_auth_service", None) is None:
+        app.state.admin_auth_service = AdminAuthService.from_settings(
+            settings,
+            redis_client=redis_client,
+        )
 
 
 def wire_gmail_dispatch_services(
@@ -525,6 +554,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings=settings,
         http_client=shared_http,
     )
+    wire_admin_services(
+        app,
+        db_engine=engine,
+        redis_client=redis_client,
+        settings=settings,
+    )
 
     lg_persistence: LangGraphPersistenceManager | None = None
     if settings.app_env != "test":
@@ -677,6 +712,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(growth_router)
     application.include_router(google_oauth_router)
     application.include_router(webhooks_router)
+    application.include_router(admin_router)
     return application
 
 

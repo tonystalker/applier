@@ -98,3 +98,18 @@ class SeniorityLevel(StrEnum):
     MID = "mid"
     SENIOR = "senior"
     STAFF_PLUS = "staff_plus"
+
+
+class AdminRole(StrEnum):
+    """Role-based access control roles for the isolated Admin Control Plane."""
+
+    SUPER_ADMIN = "SUPER_ADMIN"
+    SUPPORT = "SUPPORT"
+    OPS = "OPS"
+
+
+class FeatureFlagScope(StrEnum):
+    """Scope of a persistent kill switch or feature flag."""
+
+    GLOBAL = "GLOBAL"
+    TENANT = "TENANT"

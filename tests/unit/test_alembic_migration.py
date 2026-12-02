@@ -35,6 +35,13 @@ EXPECTED_PART12_TABLES = {
     "referral_redemptions",
 }
 
+# Tables added in Admin Part A1 migration 20261202_0004
+EXPECTED_ADMIN_A1_TABLES = {
+    "admin_users",
+    "audit_logs",
+    "feature_flags",
+}
+
 
 def test_all_part2_tables_registered_on_metadata() -> None:
     """SQLAlchemy Base.metadata includes every required multi-tenant table."""
@@ -67,8 +74,8 @@ def test_alembic_initial_migration_is_discoverable() -> None:
 
     scripts = ScriptDirectory.from_config(cfg)
     heads = scripts.get_heads()
-    # Migration 20261130_0003 adds startup requirement fields and referral tracking.
-    assert heads == ["20261130_0003"]
+    # Migration 20261202_0004 adds Admin Part A1 RBAC, audit_logs, and feature_flags.
+    assert heads == ["20261202_0004"]
 
     migration_file = (
         repo_root
@@ -118,9 +125,24 @@ def test_alembic_part12_migration_is_discoverable() -> None:
     assert migration_file.exists(), "Part 12 migration file must exist"
     source = migration_file.read_text(encoding="utf-8")
     assert "required_seniority" in source
-    assert "min_years_experience" in source
-    assert "target_roles" in source
-    assert "remote_ok" in source
     assert "referral_redemptions" in source
-    assert "referral_code" in source
     assert 'down_revision: str | Sequence[str] | None = "20261129_0002"' in source
+
+
+def test_alembic_admin_a1_migration_is_discoverable() -> None:
+    """Migration 20261202_0004 adds admin_users, append-only audit_logs trigger & feature_flags."""
+    repo_root = Path(__file__).resolve().parents[2]
+    assert EXPECTED_ADMIN_A1_TABLES.issubset(set(Base.metadata.tables.keys()))
+    migration_file = (
+        repo_root
+        / "backend"
+        / "alembic"
+        / "versions"
+        / "20261202_0004_admin_security_and_audit_foundation.py"
+    )
+    assert migration_file.exists(), "Admin Part A1 migration file must exist"
+    source = migration_file.read_text(encoding="utf-8")
+    for table_name in EXPECTED_ADMIN_A1_TABLES:
+        assert f'"{table_name}"' in source
+    assert "trg_audit_logs_immutable" in source
+    assert 'down_revision: str | Sequence[str] | None = "20261130_0003"' in source

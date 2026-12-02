@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -18,12 +19,17 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    event,
+    func,
 )
+from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, JSONBCompat, StringArrayCompat, TimestampMixin
 from app.domain.enums import (
+    AdminRole,
     EmailThreadStatus,
+    FeatureFlagScope,
     LeadStatus,
     PlanTier,
     VerificationStatus,
@@ -461,3 +467,140 @@ class ReferralRedemption(TimestampMixin, Base):
     referrer_bonus_days: Mapped[int] = mapped_column(Integer, nullable=False)
     referee_bonus_days: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="credited", nullable=False)
+
+
+class AdminUser(Base):
+    """Isolated internal operator account for Admin Control Plane & RBAC."""
+
+    __tablename__ = "admin_users"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(32), default=AdminRole.SUPPORT.value, nullable=False)
+    totp_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class AuditLog(Base):
+    """Append-only immutable audit log of every mutating admin operation."""
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_logs_target", "target_type", "target_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    actor_admin_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("admin_users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    action: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(160), nullable=False)
+    before_state_json: Mapped[Any | None] = mapped_column(JSONBCompat, nullable=True)
+    after_state_json: Mapped[Any | None] = mapped_column(JSONBCompat, nullable=True)
+    reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
+
+
+class FeatureFlag(Base):
+    """Operational feature flags and global/tenant emergency kill switches."""
+
+    __tablename__ = "feature_flags"
+    __table_args__ = (
+        CheckConstraint(
+            "(scope = 'GLOBAL' AND tenant_id IS NULL) OR "
+            "(scope = 'TENANT' AND tenant_id IS NOT NULL)",
+            name="scope_tenant_consistency",
+        ),
+    )
+
+    flag_key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    scope: Mapped[str] = mapped_column(
+        String(16), default=FeatureFlagScope.GLOBAL.value, nullable=False
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    config_json: Mapped[dict[str, Any] | None] = mapped_column(JSONBCompat, nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+def _install_audit_log_immutability_triggers(
+    target: Any,
+    connection: Connection,
+    **_: Any,
+) -> None:
+    """Install database-level append-only triggers blocking UPDATE and DELETE on audit_logs."""
+    _ = target
+    dialect_name = connection.dialect.name
+    if dialect_name == "sqlite":
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+            BEFORE UPDATE ON audit_logs
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_logs is append-only: UPDATE is forbidden');
+            END;
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+            BEFORE DELETE ON audit_logs
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_logs is append-only: DELETE is forbidden');
+            END;
+            """
+        )
+    elif dialect_name == "postgresql":
+        connection.exec_driver_sql(
+            """
+            CREATE OR REPLACE FUNCTION prevent_audit_logs_mutation()
+            RETURNS trigger AS $$
+            BEGIN
+                RAISE EXCEPTION 'audit_logs is append-only: % operations are forbidden', TG_OP;
+            END;
+            $$ LANGUAGE plpgsql;
+            """
+        )
+        connection.exec_driver_sql("DROP TRIGGER IF EXISTS trg_audit_logs_immutable ON audit_logs;")
+        connection.exec_driver_sql(
+            """
+            CREATE TRIGGER trg_audit_logs_immutable
+            BEFORE UPDATE OR DELETE ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION prevent_audit_logs_mutation();
+            """
+        )
+
+
+event.listen(AuditLog.__table__, "after_create", _install_audit_log_immutability_triggers)

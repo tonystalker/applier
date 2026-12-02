@@ -802,3 +802,42 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
   - `backend/alembic/versions/20261130_0003_matching_requirements_and_referrals.py` (`down_revision = "20261129_0002"`) adds `referral_code`, `referred_by_user_id`, `bonus_days_balance` to `users`, hiring requirement columns to `shared_startups`, and creates `referral_redemptions`.
 - **Tests:**
   - Added unit tests `tests/unit/test_matching_guardrails_and_resume_tailor.py`, `tests/unit/test_phase3_channels.py`, `tests/unit/test_growth_domain.py`, updated `tests/unit/test_alembic_migration.py`, added end-to-end `tests/integration/test_part12_guardrails_tailor_channels_growth.py`, and expanded `frontend/tests/TrustDashboard.test.tsx`.
+
+
+---
+
+## [Admin Part A1] - Admin Security Boundary, RBAC & Append-Only Audit Foundation (2026-12-02)
+
+### What Was Built
+- **Isolated Configuration & Security Hardening:**
+  - `backend/app/core/config.py`: Added isolated `ADMIN_JWT_SECRET`, `ADMIN_ENCRYPTION_KEY`, `ADMIN_COOKIE_NAME` (`outreach_admin_session`), `ADMIN_JWT_TTL_SECONDS`, `ADMIN_MAGIC_CODE_TTL_SECONDS`, `ADMIN_ALLOWED_EMAILS`, and `ADMIN_TOTP_ISSUER`, plus startup validation ensuring `ADMIN_JWT_SECRET != SECRET_KEY`, `ADMIN_ENCRYPTION_KEY != OAUTH_ENCRYPTION_KEY`, and `ADMIN_COOKIE_NAME != SESSION_COOKIE_NAME`.
+  - `.env.example`: Documented all seven `ADMIN_*` environment variables.
+  - `backend/app/core/hardening.py`: Routed `/admin-api/auth/*` to the strict auth rate-limit bucket, `/admin-api/*` to the API rate-limit bucket, and enforced `Cache-Control: no-store` on all `/admin-api/*` responses.
+- **Pure Domain Contracts, Secret Redaction & RFC 6238 TOTP:**
+  - `backend/app/domain/enums.py` & `backend/app/domain/admin.py`: Added `AdminRole` (`SUPER_ADMIN`, `SUPPORT`, `OPS`), `FeatureFlagScope` (`GLOBAL`, `TENANT`), recursive `redact_secrets()`, pure-Python RFC 6238 TOTP (`generate_totp_secret`, `compute_totp_code`, `verify_totp_code`, `build_totp_provisioning_uri`), `AdminTokenClaims`, `AdminContext`, `AdminUserView`, `AuditLogView`, and `FeatureFlagView` (exported via `backend/app/domain/__init__.py`).
+- **ORM Schema, Database Triggers & Additive Alembic Migration:**
+  - `backend/app/db/models.py`: Added `AdminUser`, `AuditLog`, `FeatureFlag` (with `ck_feature_flags_scope_tenant_consistency`), and the `_install_audit_log_immutability_triggers` SQLAlchemy `after_create` hook installing dialect-specific triggers that block `UPDATE` and `DELETE` on `audit_logs` in both SQLite and PostgreSQL.
+  - `backend/alembic/versions/20261202_0004_admin_security_and_audit_foundation.py`: Created additive migration (`down_revision = "20261130_0003"`) creating `admin_users`, `audit_logs` + `prevent_audit_logs_mutation()` / `trg_audit_logs_immutable`, and `feature_flags`, with clean `downgrade()`.
+- **Isolated Admin Services, Repositories & `/admin-api/*` Endpoints:**
+  - `backend/app/services/admin_audit.py`: Implemented transactional `record_audit_log()` (enforcing non-empty reason >= 3 chars, applying `redact_secrets()`, flushing inside the caller's `AsyncSession`).
+  - `backend/app/db/admin_repositories.py`: Added `AdminRepository` for operator lookups/upserts, encrypted TOTP persistence, feature flag upserts, and audit log filtering.
+  - `backend/app/services/admin_auth.py`: Implemented `AdminSecretCipher` and `AdminAuthService` issuing/verifying HS256 Admin JWTs (`iss="outreach-admin"`, `aud="outreach-admin-api"`), single-use allowlisted login codes with 5-attempt lockout, pending TOTP enrollment secrets, and Redis-backed JWT revocation.
+  - `backend/app/api/admin/{__init__.py,deps.py,auth.py,governance.py}` & `backend/app/main.py`: Mounted `admin_router` at `/admin-api` (`auth/{request-code,verify,logout,me,totp/setup,totp/enable}`, `admin-users`, `audit-logs`, `flags`), wired `wire_admin_services()` during FastAPI lifespan, and enforced `require_admin_role(...)` RBAC.
+- **Verification & Security Tooling:**
+  - Added `tests/unit/test_admin_part_a1.py`, `tests/integration/test_admin_a1_security_and_audit.py`, expanded `tests/unit/test_config.py`, `tests/unit/test_alembic_migration.py`, and updated `scripts/casa_security_check.py`.
+
+### Behind the Scenes (HLD & LLD Summary)
+- **Dual Security Planes:** Customer endpoints under `/api/v1/*` verify customer `HMAC-SHA256` tokens using `SECRET_KEY` and cookie `outreach_session`. Admin endpoints under `/admin-api/*` verify `HS256` Admin JWTs signed with `ADMIN_JWT_SECRET`, checked against `iss="outreach-admin"` and `aud="outreach-admin-api"`, cookie `outreach_admin_session` (`Path=/admin-api`, `HttpOnly`, `SameSite=Lax`), live `ADMIN_ALLOWED_EMAILS` membership, and an active row in `admin_users`.
+- **Operator Login & TOTP 2FA State Machine:** Allowlisted email requests a 6-digit OTP (`/admin-api/auth/request-code`, stored in Redis for `ADMIN_MAGIC_CODE_TTL_SECONDS`, 5-attempt lockout) -> exchanges OTP (+ 6-digit TOTP if `totp_secret_encrypted` is set) at `/admin-api/auth/verify`. The very first allowlisted operator auto-bootstraps as `SUPER_ADMIN`; subsequent allowlisted newcomers default to `SUPPORT` until promoted by a `SUPER_ADMIN`.
+- **Transactional Audit Trail:** Every state-changing admin handler executes domain mutation and `record_audit_log(...)` inside the same `sessions.acquire()` transaction. `redact_secrets()` strips sensitive keys (`api_key`, `secret`, `token`, `totp`, `password`, etc.) and inline credentials (`Bearer ...`, `whsec_...`, `gAAAAA...`) before flushing to `audit_logs`. Database triggers reject any SQL `UPDATE` or `DELETE` against `audit_logs`.
+
+### Why It Was Done This Way (Architectural Decisions)
+- **Strict Cryptographic & Cookie Isolation:** Using dedicated signing (`ADMIN_JWT_SECRET`), encryption (`ADMIN_ENCRYPTION_KEY`), and path-scoped `HttpOnly` cookies (`ADMIN_COOKIE_NAME` with `Path=/admin-api`) guarantees zero blast-radius overlap if customer credentials leak or if customer browsers make cross-route requests.
+- **Database-Level Append-Only Enforcement:** Trigger-level immutability in PostgreSQL and SQLite ensures even application bugs, raw SQL maintenance scripts, or compromised app roles cannot rewrite or delete historical forensics.
+- **Atomic Mutation + Audit Commit:** Binding `record_audit_log()` to the same `AsyncSession` transaction guarantees no silent un-audited mutations on success and no orphan audit entries on rollback.
+- **Zero-Dependency Standard-Library Crypto & TOTP:** Implementing RFC 7519 HS256 JWTs and RFC 6238 TOTP directly on Python's `hmac`, `hashlib`, `base64`, and `struct` modules eliminates extra package attack surface while keeping deterministic clock testing simple.
+
+### Why NOT the Alternative Way (Rejected Approaches)
+- **Rejected: Adding an `is_admin` claim or column to customer `users` / JWTs:** A bug or secret exposure in customer magic links, webhooks, or CSRF surfaces could elevate a tenant session into cross-tenant operator access. Separating `admin_users`, `ADMIN_JWT_SECRET`, and `/admin-api/*` removes that escalation path completely.
+- **Rejected: Application-only audit logging (`log_audit_event()` outside DB transaction or in plain logs):** Best-effort async fire-and-forget audit helpers can drop entries after DB commit on crash or leave false audit rows when a transaction rolls back, and log streams can be truncated or rotated away without DB-enforced integrity.
+- **Rejected: Storing TOTP secrets under `OAUTH_ENCRYPTION_KEY`:** Rotating or sharing OAuth encryption keys for customer Gmail credentials should never decrypt internal admin MFA seeds, and compromising admin DB backups must not assist customer token decryption.

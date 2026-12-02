@@ -98,7 +98,7 @@ def resolve_rate_limit_bucket(path: str, settings: Settings) -> tuple[str, int] 
     """Determine rate-limit bucket and per-minute quota for a request path."""
     if path in {"/health", "/ready", "/docs", "/openapi.json", "/redoc"}:
         return None
-    if path.startswith("/api/v1/auth"):
+    if path.startswith(("/api/v1/auth", "/admin-api/auth")):
         return "auth", settings.rate_limit_auth_requests_per_minute
     if path.startswith("/api/v1/webhooks"):
         return "webhook", settings.rate_limit_webhook_requests_per_minute
@@ -130,7 +130,7 @@ def apply_security_headers(
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         )
 
-    if path.startswith(("/api/v1/oauth", "/api/v1/auth")):
+    if path.startswith(("/api/v1/oauth", "/api/v1/auth", "/admin-api")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
 

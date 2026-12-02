@@ -36,16 +36,20 @@ def test_production_requires_strong_secret_and_oauth_key() -> None:
 
 
 def test_production_validates_with_proper_secrets() -> None:
-    """Production succeeds and defaults to JSON logging when valid secrets are supplied."""
+    """Production succeeds and defaults to JSON logging when valid isolated secrets are supplied."""
     key = generate_fernet_key()
+    admin_key = generate_fernet_key()
     settings = Settings(
         app_env="production",
         secret_key="a-very-strong-production-secret-key-32chars",
         oauth_encryption_key=key,
+        admin_jwt_secret="an-isolated-admin-jwt-secret-key-32chars",
+        admin_encryption_key=admin_key,
         _env_file=None,  # type: ignore[call-arg]
     )
     assert settings.use_json_logs is True
     assert settings.effective_oauth_keys == [key.encode("utf-8")]
+    assert settings.effective_admin_encryption_keys == [admin_key.encode("utf-8")]
 
 
 def test_invalid_fernet_key_fails_fast() -> None:
@@ -80,6 +84,40 @@ def test_production_rejects_wildcard_cors_origins() -> None:
             app_env="production",
             secret_key="a-very-strong-production-secret-key-32chars",
             oauth_encryption_key=generate_fernet_key(),
+            admin_jwt_secret="an-isolated-admin-jwt-secret-key-32chars",
+            admin_encryption_key=generate_fernet_key(),
             allowed_origins=["*"],
+            _env_file=None,  # type: ignore[call-arg]
+        )
+
+
+def test_production_enforces_isolated_admin_secrets_and_cookie() -> None:
+    """Admin JWT secret, Fernet key, and session cookie must be isolated from customer auth."""
+    shared_secret = "shared-secret-key-must-be-rejected-32chars"
+    shared_key = generate_fernet_key()
+    with pytest.raises(ValidationError, match="ADMIN_JWT_SECRET"):
+        Settings(
+            app_env="production",
+            secret_key=shared_secret,
+            oauth_encryption_key=shared_key,
+            admin_jwt_secret=shared_secret,
+            admin_encryption_key=generate_fernet_key(),
+            _env_file=None,  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError, match="ADMIN_ENCRYPTION_KEY"):
+        Settings(
+            app_env="production",
+            secret_key=shared_secret,
+            oauth_encryption_key=shared_key,
+            admin_jwt_secret="isolated-admin-jwt-secret-at-least-32chars",
+            admin_encryption_key=shared_key,
+            _env_file=None,  # type: ignore[call-arg]
+        )
+
+    with pytest.raises(ValidationError, match="ADMIN_COOKIE_NAME"):
+        Settings(
+            app_env="development",
+            admin_cookie_name="outreach_session",
             _env_file=None,  # type: ignore[call-arg]
         )

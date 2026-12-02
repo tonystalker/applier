@@ -14,6 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 Environment = Literal["development", "staging", "production", "test"]
 
 _DEV_INSECURE_SECRET_KEY = "dev-only-insecure-secret-key-replace-in-prod"
+_DEV_INSECURE_ADMIN_JWT_SECRET = "dev-only-insecure-admin-jwt-secret-replace-in-prod"
 
 
 class Settings(BaseSettings):
@@ -219,6 +220,15 @@ class Settings(BaseSettings):
     max_webhook_body_bytes: int = Field(default=1_048_576, ge=4096, le=10_485_760)
     trust_proxy_headers: bool = False
 
+    # --- Internal Admin & Operations Plane (Part A1: Strictly Isolated) ---
+    admin_jwt_secret: SecretStr = Field(default=SecretStr(_DEV_INSECURE_ADMIN_JWT_SECRET))
+    admin_encryption_key: SecretStr = Field(default=SecretStr(""))
+    admin_cookie_name: str = "outreach_admin_session"
+    admin_jwt_ttl_seconds: int = Field(default=3600, ge=60, le=14400)
+    admin_magic_code_ttl_seconds: int = Field(default=300, ge=60, le=900)
+    admin_allowed_emails: list[str] = Field(default_factory=list)
+    admin_totp_issuer: str = "Outreach Copilot Admin"
+
     @property
     def use_json_logs(self) -> bool:
         """Use structured JSON logs automatically in staging/production unless overridden."""
@@ -238,6 +248,21 @@ class Settings(BaseSettings):
         digest = hashlib.sha256(self.secret_key.get_secret_value().encode("utf-8")).digest()
         return [base64.urlsafe_b64encode(digest)]
 
+    @property
+    def effective_admin_encryption_keys(self) -> list[bytes]:
+        """Return ordered Fernet keys for encrypting admin TOTP secrets (isolated from OAuth)."""
+        raw = self.admin_encryption_key.get_secret_value().strip()
+        if raw:
+            return [part.strip().encode("utf-8") for part in raw.split(",") if part.strip()]
+
+        digest = hashlib.sha256(self.admin_jwt_secret.get_secret_value().encode("utf-8")).digest()
+        return [base64.urlsafe_b64encode(digest)]
+
+    @property
+    def normalized_admin_allowed_emails(self) -> set[str]:
+        """Return normalized lowercase set of allowlisted operator emails."""
+        return {item.strip().lower() for item in self.admin_allowed_emails if item and item.strip()}
+
     @model_validator(mode="after")
     def _validate_security_posture(self) -> Self:
         """Fail fast on missing or malformed security secrets."""
@@ -255,6 +280,23 @@ class Settings(BaseSettings):
                         "Generate one with `make gen-key`."
                     ) from exc
 
+        raw_admin_keys = self.admin_encryption_key.get_secret_value().strip()
+        if raw_admin_keys:
+            parsed_admin_keys = [k.strip() for k in raw_admin_keys.split(",") if k.strip()]
+            if not parsed_admin_keys:
+                raise ValueError("ADMIN_ENCRYPTION_KEY must contain at least one Fernet key.")
+            for key in parsed_admin_keys:
+                try:
+                    Fernet(key.encode("utf-8"))
+                except Exception as exc:
+                    raise ValueError(
+                        "Invalid Fernet key in ADMIN_ENCRYPTION_KEY. "
+                        "Generate one with `make gen-key`."
+                    ) from exc
+
+        if self.admin_cookie_name.strip() == self.session_cookie_name.strip():
+            raise ValueError("ADMIN_COOKIE_NAME must be distinct from SESSION_COOKIE_NAME.")
+
         if self.app_env in {"staging", "production"}:
             secret = self.secret_key.get_secret_value()
             if secret == _DEV_INSECURE_SECRET_KEY or len(secret) < 32:
@@ -264,6 +306,24 @@ class Settings(BaseSettings):
             if not raw_oauth_keys:
                 raise ValueError(
                     "OAUTH_ENCRYPTION_KEY must be explicitly configured in staging/production."
+                )
+            admin_secret = self.admin_jwt_secret.get_secret_value()
+            if admin_secret == _DEV_INSECURE_ADMIN_JWT_SECRET or len(admin_secret) < 32:
+                raise ValueError(
+                    "ADMIN_JWT_SECRET must be set to a strong >=32-char secret in "
+                    "staging/production."
+                )
+            if admin_secret == secret:
+                raise ValueError(
+                    "ADMIN_JWT_SECRET must be strictly separate from customer SECRET_KEY."
+                )
+            if not raw_admin_keys:
+                raise ValueError(
+                    "ADMIN_ENCRYPTION_KEY must be explicitly configured in staging/production."
+                )
+            if raw_admin_keys == raw_oauth_keys:
+                raise ValueError(
+                    "ADMIN_ENCRYPTION_KEY must be strictly separate from OAUTH_ENCRYPTION_KEY."
                 )
             if "*" in self.allowed_origins:
                 raise ValueError(

@@ -37,6 +37,8 @@ async def test_production_hides_docs_and_wraps_unhandled_500_with_security_heade
         debug=False,
         secret_key="prod-secret-key-with-at-least-32-characters!",
         oauth_encryption_key=generate_fernet_key(),
+        admin_jwt_secret="admin-prod-secret-key-with-at-least-32-chars!",
+        admin_encryption_key=generate_fernet_key(),
         _env_file=None,  # type: ignore[call-arg]
     )
     app = create_app(settings)
@@ -76,6 +78,8 @@ async def test_magic_link_email_validation_and_resend_delivery(test_settings: Se
         app_env="production",
         secret_key="prod-secret-key-with-at-least-32-characters!",
         oauth_encryption_key=generate_fernet_key(),
+        admin_jwt_secret="admin-prod-secret-key-with-at-least-32-chars!",
+        admin_encryption_key=generate_fernet_key(),
         resend_api_key=SecretStr("re_test_123"),
         auth_email_from="Outreach Copilot <login@outreach.dev>",
         _env_file=None,  # type: ignore[call-arg]

@@ -24,6 +24,8 @@ async def run_casa_preflight() -> int:
         app_env="production",
         secret_key="prod-test-secret-key-at-least-32-characters-long!",  # noqa: S106
         oauth_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        admin_jwt_secret="admin-prod-test-jwt-secret-at-least-32-chars!!",  # noqa: S106
+        admin_encryption_key="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
     )
     app = create_app(settings)
     transport = httpx.ASGITransport(app=app)
@@ -87,6 +89,18 @@ async def run_casa_preflight() -> int:
         if slack_resp.status_code != 401:
             failures.append(
                 f"Unauthenticated /api/v1/oauth/slack/install returned {slack_resp.status_code}"
+            )
+
+        admin_me = await client.get("/admin-api/auth/me")
+        if admin_me.status_code != 401:
+            failures.append(f"Unauthenticated /admin-api/auth/me returned {admin_me.status_code}")
+        if "no-store" not in admin_me.headers.get("cache-control", ""):
+            failures.append("Missing Cache-Control: no-store on /admin-api/*")
+
+        admin_users = await client.get("/admin-api/admin-users")
+        if admin_users.status_code != 401:
+            failures.append(
+                f"Unauthenticated /admin-api/admin-users returned {admin_users.status_code}"
             )
 
     if failures:
