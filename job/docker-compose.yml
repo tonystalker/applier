@@ -1,0 +1,217 @@
+x-job-worker-base: &job_worker_base
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  init: true
+  security_opt:
+    - no-new-privileges:true
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    PRODUCT_LINE: job_seeker
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-job_outreach}:${POSTGRES_PASSWORD:-job_dev_password}@postgres:5432/${POSTGRES_DB:-job_outreach}
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-job_outreach}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-job_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-job_outreach}
+    ports:
+      - "5432:5432"
+    volumes:
+      - job_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-job_outreach} -d ${POSTGRES_DB:-job_outreach}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - job_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PRODUCT_LINE: job_seeker
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-job_outreach}:${POSTGRES_PASSWORD:-job_dev_password}@postgres:5432/${POSTGRES_DB:-job_outreach}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PRODUCT_LINE: job_seeker
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      BASE_URL: ${BASE_URL:-http://localhost:8000}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-job_outreach}:${POSTGRES_PASSWORD:-job_dev_password}@postgres:5432/${POSTGRES_DB:-job_outreach}
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/ready', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  worker-debounce:
+    <<: *job_worker_base
+    command: ["python", "-m", "app.workers", "--mode", "debounce"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers", "--mode", "debounce", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker-send-queue:
+    <<: *job_worker_base
+    command: ["python", "-m", "app.workers", "--mode", "send-queue"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers", "--mode", "send-queue", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker-morning-drop:
+    <<: *job_worker_base
+    command: ["python", "-m", "app.workers", "--mode", "morning-drop"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers", "--mode", "morning-drop", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker-followup:
+    <<: *job_worker_base
+    command: ["python", "-m", "app.workers", "--mode", "followup"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers", "--mode", "followup", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker-inbox-watcher:
+    <<: *job_worker_base
+    command: ["python", "-m", "app.workers", "--mode", "inbox-watcher"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers", "--mode", "inbox-watcher", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  worker-recrawl:
+    <<: *job_worker_base
+    command: ["python", "-m", "app.workers", "--mode", "recrawl"]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.workers", "--mode", "recrawl", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+    restart: unless-stopped
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  job_postgres_data:
+  job_redis_data:

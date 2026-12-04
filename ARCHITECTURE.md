@@ -1,4 +1,4 @@
-# Architecture Overview — Autonomous Voice-First Outreach Agent SaaS
+# Architecture Overview: Autonomous Voice-First Outreach Agent SaaS (`job/` and `gtm/`)
 
 > **Single Source of Truth:** [`outreach_agent_saas_knowledge_base.md`](./outreach_agent_saas_knowledge_base.md)
 > **Build Playbook:** [`antigravity_build_skill_part_by_part_master_prompt.md`](./antigravity_build_skill_part_by_part_master_prompt.md)
@@ -8,19 +8,21 @@
 
 ## 1. System Vision & Architectural Principles
 
-This monorepo implements a **global, channel-agnostic, voice-first, human-in-the-loop (HITL) autonomous outreach SaaS** supporting two workspace modes on a single codebase:
-- **Job Hunt Mode:** Discovers freshly funded/hiring startups from funding, launch, and hiring signals and drafts personalized founder cold emails from the user's real Gmail.
-- **Product Marketing / Outbound Mode:** Monitors launch/funding/intent triggers and drafts personalized B2B sales, partnership, beta-user, or creator-collab outreach.
+This repository hosts two completely separate, independently buildable SaaS projects derived from the same hexagonal outreach architecture:
+
+- **`job/` (Job Outreach Copilot):** `PRODUCT_LINE=job_seeker`, API `:8000`, Next.js UI `:3000`, Postgres `:5432`, Redis `:6379`. Discovers freshly funded/hiring startups, enforces candidate seniority/experience/location guardrails, attaches tailored 1-page PDF resumes, and drafts personalized founder cold emails from the user's real Gmail.
+- **`gtm/` (GTM & Product Marketing Outreach Copilot):** `PRODUCT_LINE=product_marketer`, API `:8001`, Next.js UI `:3001`, Postgres `:5433`, Redis `:6380`. Monitors launch/funding/intent triggers and drafts personalized B2B sales, partnership, beta-user, or creator-collab outreach with A/B playbook analytics.
 
 ### Core Engineering Invariants
-1. **Hexagonal / Clean Architecture:**
-   - `backend/app/domain/` — Pure business models, invariants, and state machines (zero framework or SDK imports).
-   - `backend/app/agents/` & `backend/app/memory/` — Application orchestration (LangGraph workflows, LangMem 3-layer memory, crawlers).
-   - `backend/app/db/` & `backend/app/services/` — Infrastructure adapters (PostgreSQL + `pgvector`, Redis, Gmail API, Groq STT, Exa/Jina/Firecrawl).
-   - `backend/app/adapters/` & `backend/app/api/` — Inbound/outbound transport (FastAPI, Slack, Telegram, Sendblue, billing webhooks).
-2. **Channel-Agnostic Brain:** LangGraph workflows and memory tools never import Slack, Telegram, or Sendblue SDKs directly.
-3. **Tenant Isolation by Construction:** Every DB query and LangGraph store namespace is scoped by `user_id` / `workspace_id`, injected strictly from authenticated context (`RequestContext` / `RunnableConfig`), never from LLM tool arguments.
-4. **Encrypted Credentials at Rest:** OAuth refresh tokens are encrypted via `TokenCipher` (`MultiFernet`) supporting zero-downtime key rotation.
+1. **Complete Project Isolation (`job/` vs. `gtm/`):** Each top-level project owns its own `backend/`, `frontend/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`, `alembic.ini`, `Dockerfile`, `docker-compose.yml`, `Makefile`, and `.env.example`, with zero cross-project imports.
+2. **Hexagonal / Clean Architecture (inside both `job/` and `gtm/`):**
+   - `backend/app/domain/`: Pure business models, invariants, and state machines (zero framework or SDK imports).
+   - `backend/app/agents/` & `backend/app/memory/`: Application orchestration (LangGraph workflows, LangMem 3-layer memory, crawlers).
+   - `backend/app/db/` & `backend/app/services/`: Infrastructure adapters (PostgreSQL + `pgvector`, Redis, Gmail API, Groq STT, Exa/Jina/Firecrawl).
+   - `backend/app/adapters/` & `backend/app/api/`: Inbound/outbound transport (FastAPI, Slack, Telegram, Sendblue, WhatsApp, SimplyRCS, billing webhooks, admin API).
+3. **Channel-Agnostic Brain:** LangGraph workflows and memory tools never import Slack, Telegram, Sendblue, WhatsApp, or SimplyRCS SDKs directly.
+4. **Tenant Isolation by Construction:** Every DB query and LangGraph store namespace is scoped by `user_id` / `workspace_id`, injected strictly from authenticated context (`RequestContext` / `RunnableConfig`), never from LLM tool arguments.
+5. **Encrypted Credentials at Rest:** OAuth refresh tokens and Admin TOTP secrets are encrypted via `TokenCipher` (`MultiFernet`) supporting zero-downtime key rotation.
 
 ---
 
@@ -30,53 +32,32 @@ This monorepo implements a **global, channel-agnostic, voice-first, human-in-the
 applier/
 ├── CHANGELOG.md                                # Living part-by-part build & ADR decision log
 ├── ARCHITECTURE.md                             # Maintained system overview & onboarding guide
-├── CONTRIBUTING.md                             # 15-minute contributor & security onboarding guide
-├── alembic.ini                                 # Async Alembic configuration
-├── docker-compose.yml                          # Local Postgres (pgvector:pg16) + Redis 7 + Migrate/API/Worker/Frontend
-├── Dockerfile                                  # Non-root Python 3.12 container image + HEALTHCHECK
-├── Makefile                                    # lint, typecheck, test, migrate, run-api, frontend-check, casa-check
-├── pyproject.toml                              # uv/PEP 621 dependencies, ruff, mypy strict, pytest
-├── .env.example                                # Documented environment variables
-├── scripts/
-│   ├── casa_security_check.py                  # Automated Google CASA Tier 2 preflight verifier
-│   ├── casa_zap_baseline.sh                    # OWASP ZAP baseline container scan script
-│   └── casa_zap_rules.tsv                      # ZAP scan policy rules
-├── backend/
-│   ├── alembic/                                # Async DB migrations (20261128_0001 initial schema; 20261129_0002 playbook analytics + billing tables)
-│   └── app/
-│       ├── main.py                             # FastAPI entrypoint, lifespan wiring, security & rate-limit middleware
-│       ├── core/                               # config.py, logging.py, crypto.py, security.py, hardening.py
-│       ├── domain/                             # Pure models: enums, memory, channels, crawler, agent,
-│       │                                       # discovery, drafting, email_dispatch, inbox_watcher, billing, saas
-│       ├── db/                                 # base.py, session.py, models.py, repositories.py
-│       ├── memory/                             # store.py, crawlers.py, distiller.py, pipeline.py
-│       ├── agents/                             # context.py, profile_manager.py, tools.py,
-│       │                                       # conversational.py, outreach_hitl.py
-│       ├── services/                           # stt.py, pdf_parser.py, channel_identity.py, debouncer.py,
-│       │                                       # query_generator.py, discovery_connectors.py,
-│       │                                       # contact_waterfall.py, matching.py, micro_audit.py,
-│       │                                       # drafter.py, hitl_router.py, gmail_oauth.py,
-│       │                                       # gmail_sender.py, send_queue.py, followup_engine.py,
-│       │                                       # calendar_service.py, reply_prep.py, inbox_watcher.py,
-│       │                                       # web_auth.py, billing.py
-│       ├── adapters/                           # base.py, registry.py, slack.py, telegram.py, sendblue.py
-│       ├── workers/                            # __main__.py, debounce_worker.py, recrawl_worker.py,
-│       │                                       # morning_drop_worker.py, send_queue_worker.py,
-│       │                                       # followup_worker.py, inbox_watcher_worker.py
-│       └── api/                                # health.py, auth.py, dashboard.py, oauth_google.py,
-│                                               # webhooks/{slack,telegram,sendblue,billing,exa}.py
-├── frontend/                                   # Next.js 15 / React 19 / TypeScript Trust Front-Door
-│   ├── src/app/                                # layout.tsx, globals.css (palette tokens), page.tsx
-│   ├── src/components/ui/                      # Radix UI + CVA + Motion Primitives + Watermelon UI + Bencho components
-│   ├── src/components/                         # LandingPage, AuthGate, OnboardingView, PlaybookEditor,
-│   │                                           # LedgerAnalytics, ChannelSelector, BillingPanel, TrustDashboard
-│   ├── src/lib/                                # api.ts, types.ts, labels.ts, utils.ts
-│   └── tests/                                  # TrustDashboard.test.tsx, UiPrimitives.test.tsx (Vitest + RTL)
-└── tests/
-    ├── conftest.py
-    ├── unit/
-    ├── integration/
-    └── fixtures/
+├── CONTRIBUTING.md                             # Contributor & security onboarding guide
+├── Makefile                                    # Top-level orchestrator delegating to job/ and gtm/
+├── job/                                        # Standalone Job Outreach Copilot project
+│   ├── alembic.ini
+│   ├── docker-compose.yml                      # Postgres (5432), Redis (6379), API (8000), Workers, UI (3000)
+│   ├── Dockerfile
+│   ├── Makefile
+│   ├── pyproject.toml
+│   ├── uv.lock
+│   ├── .env.example
+│   ├── backend/                                # Alembic migrations + app/ (job_seeker)
+│   ├── frontend/                               # Next.js 15 / React 19 UI (port 3000)
+│   ├── scripts/                                # CASA security check & ZAP baseline
+│   └── tests/                                  # Standalone unit + integration suite
+└── gtm/                                        # Standalone GTM Outreach Copilot project
+    ├── alembic.ini
+    ├── docker-compose.yml                      # Postgres (5433), Redis (6380), API (8001), Workers, UI (3001)
+    ├── Dockerfile
+    ├── Makefile
+    ├── pyproject.toml
+    ├── uv.lock
+    ├── .env.example
+    ├── backend/                                # Alembic migrations + app/ (product_marketer)
+    ├── frontend/                               # Next.js 15 / React 19 UI (port 3001)
+    ├── scripts/                                # CASA security check & ZAP baseline
+    └── tests/                                  # Standalone unit + integration suite
 ```
 
 ---
@@ -200,38 +181,44 @@ flowchart LR
 
 ---
 
-## 4. Local Quickstart (15-Minute Onboarding)
+## 4. Local Quickstart (Inside Either `job/` or `gtm/`)
 
-1. **Copy environment config:**
+1. **Enter the project you want to build or run (`job/` or `gtm/`):**
+   ```bash
+   cd job   # or: cd gtm
+   ```
+2. **Copy environment config:**
    ```bash
    cp .env.example .env
    cp frontend/.env.example frontend/.env.local
    ```
-2. **Install dependencies (`uv` + `npm`):**
+3. **Install dependencies (`uv` + `npm`):**
    ```bash
    uv sync --all-groups
    cd frontend && npm install && cd ..
    ```
-3. **Start local PostgreSQL (`pgvector`) and Redis:**
+4. **Start local PostgreSQL (`pgvector`) and Redis:**
    ```bash
    docker compose up -d postgres redis
    ```
-4. **Apply database migrations:**
+5. **Apply database migrations:**
    ```bash
    uv run alembic upgrade head
    ```
-5. **Run quality checks (backend + CASA preflight + frontend):**
+6. **Run quality checks (backend + CASA preflight + frontend):**
    ```bash
-   uv run ruff format --check backend tests
-   uv run ruff check backend tests
-   uv run mypy backend/app
+   uv run ruff format --check backend tests scripts
+   uv run ruff check backend tests scripts
+   uv run mypy
    uv run pytest -v
    uv run python scripts/casa_security_check.py
    cd frontend && npm run typecheck && npm run lint && npm test && npm run build
    ```
-6. **Boot the API server, Next.js Trust Front-Door & background workers (each in its own terminal):**
+7. **Boot the API server, Next.js Trust Front-Door & background workers:**
+   - **Job (`job/`):** API on `:8000`, Frontend on `:3000`
+   - **GTM (`gtm/`):** API on `:8001`, Frontend on `:3001`
    ```bash
-   uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
+   uv run uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000  # 8001 in gtm/
    cd frontend && npm run dev
    uv run python -m app.workers --mode debounce
    uv run python -m app.workers --mode morning-drop
@@ -240,7 +227,6 @@ flowchart LR
    uv run python -m app.workers --mode inbox-watcher
    uv run python -m app.workers --mode recrawl
    ```
-   Then verify `http://localhost:8000/health`, `http://localhost:8000/ready`, and `http://localhost:3000`.
 
 ---
 
@@ -248,7 +234,7 @@ flowchart LR
 
 - **Implemented (Parts 1–12):** Core foundation, PostgreSQL + `pgvector` schema & 3-layer memory, Slack & Telegram adapters with 4s Redis debouncer + Groq Whisper STT + `pypdf`, multi-source link crawler & Proof-Card distiller + weekly re-crawl, conversational LangGraph onboarding & Rules-That-Replace agent, dual-mode startup discovery + verified-only contact waterfall + 14-day anti-saturation + Morning Drop worker, zero-slop drafter + micro-audit + durable LangGraph HITL approval loop, minimal-scope Google OAuth2 + warm-up jittered Gmail dispatcher + Day +3/+7/+12 follow-up engine, 4-case Gmail inbox watcher + 60-second Reply Prep Briefs + Google Calendar free slots + manual-send Social Fallback DMs, Next.js Trust Front-Door (`frontend/`), Sendblue (`iMessage`/`RCS`/`SMS`), WhatsApp Business Cloud API & Branded Carrier (`SimplyRCS`) Phase 3 adapters with inbound-first `Verify`, strict candidate seniority/experience/location matching guardrails + LLM Two-Sided Fit Check, dynamic per-startup 1-page tailored PDF resume attachments, built-in Growth Loops (blurred public daily digest + 1-click unlock, referral deep links, anonymized Reply Receipt cards), Merchant of Record billing webhooks (Dodo Payments / Paddle), and Google CASA Tier 2 production hardening (`CONTRIBUTING.md`, security headers, rate limiting, OWASP ZAP baseline).
 
-### 3.10 Part 11 Persistence Gaps — Playbook Analytics Migration & SQL Billing Table (2026-11-29)
+### 3.10 Part 11 Persistence Gaps: Playbook Analytics Migration & SQL Billing Table (2026-11-29)
 - **Alembic migration `20261129_0002`** (additive, `down_revision = "20261128_0001"`): adds `email_type_slug VARCHAR(64) NULL` + composite index on `email_threads`; adds `email_type_slug VARCHAR(64) NULL` on `sent_emails`; creates `billing_subscriptions` (PK `id UUID`, `user_id → users.id CASCADE`, unique `(user_id, provider)`, indexes on `(provider, customer_id)` and `(provider, subscription_id)`) and `billing_webhook_events` (PK `id UUID`, unique `(provider, event_id)`) tables with `created_at`/`updated_at` server defaults.
 - **A/B Playbook Analytics End-to-End:** `OutreachHITLService` -> `JitteredSendQueueService` (`enqueue_approved_send()`, `dispatch_job()`) -> `SendQueueWorker` -> `ApplicationLedgerRepository.record_sent_email()` tag both `email_threads` and `sent_emails` with `email_type_slug` (with Day +3/+7/+12 follow-ups and bounce-recovery co-founder drafts preserving the thread's slug). `ApplicationLedgerRepository.get_dashboard_ledger_and_analytics()` groups `email_threads` by `email_type_slug` and computes per-slug `sent_count`, `reply_count`, and `reply_rate_pct` for `DashboardAnalyticsSummary.playbook_breakdown`, rendered in the Next.js Trust Front-Door (`LedgerAnalytics.tsx`, alongside per-row playbook badges).
 - **SQL Billing Subscription Table & `main.py` Wiring:** `BillingSubscription` and `BillingWebhookEventLog` ORM models persist subscription state and idempotency audit logs durably in PostgreSQL via `BillingRepository` (with `begin_nested()` `IntegrityError` recovery on concurrent `upsert_subscription()` inserts and active-subscription prioritization across provider switches). `SqlRedisBillingStore` (`services/billing.py`) is wired in `wire_web_and_billing_services()` (`main.py`) as the SQL-primary durable store with Redis read-through caching (per-provider + primary keys): writes go to PostgreSQL first, then Redis indexes are populated; `BillingService.process_webhook()` scopes provider fallbacks per `(user_id, provider)`, protects active paid tiers from stale cancellations on superseded providers, and wraps subscription persistence inside the webhook release-on-failure guard.

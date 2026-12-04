@@ -5,6 +5,8 @@ __pycache__/
 *.so
 .Python
 .venv/
+job/.venv/
+gtm/.venv/
 venv/
 env/
 build/
@@ -21,12 +23,17 @@ htmlcov/
 .env.local
 .env.*.local
 
-# Node / Frontend (Part 10)
-frontend/node_modules/
-frontend/.next/
-frontend/out/
-frontend/next-env.d.ts
-frontend/tsconfig.tsbuildinfo
+# Node / Frontend (Job & GTM standalone projects)
+job/frontend/node_modules/
+job/frontend/.next/
+job/frontend/out/
+job/frontend/next-env.d.ts
+job/frontend/tsconfig.tsbuildinfo
+gtm/frontend/node_modules/
+gtm/frontend/.next/
+gtm/frontend/out/
+gtm/frontend/next-env.d.ts
+gtm/frontend/tsconfig.tsbuildinfo
 
 # Security Reports
 zap-reports/
