@@ -41,7 +41,7 @@ export function ContinuousTabs<T extends string = string>({
       <LayoutGroup id={`underline-${instanceId}`}>
         <nav
           aria-label={ariaLabel}
-          className={cn("flex gap-1 overflow-x-auto", className)}
+          className={cn("flex gap-1 overflow-x-auto no-scrollbar snap-x snap-mandatory", className)}
         >
           {items.map((item) => {
             const isActive = value === item.id;
@@ -53,7 +53,7 @@ export function ContinuousTabs<T extends string = string>({
                 aria-current={isActive ? "page" : undefined}
                 onClick={() => onValueChange(item.id)}
                 className={cn(
-                  "relative px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 rounded-t-lg disabled:opacity-50 disabled:cursor-not-allowed",
+                  "relative shrink-0 snap-start min-h-[42px] px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cobalt-600)]/40 rounded-t-lg disabled:opacity-50 disabled:cursor-not-allowed",
                   isObsidian
                     ? isActive
                       ? "text-white"

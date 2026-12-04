@@ -879,3 +879,23 @@ cd frontend && npm run typecheck && npm run lint && npm test && npm run build
 - **Rejected: Full-Access Customer Impersonation Tokens Without `READ_ONLY` Default:** Issuing unrestricted customer sessions for support debugging creates high risk of accidental outbound emails or billing changes; defaulting to 15-minute `READ_ONLY` sessions guarded by middleware eliminates accidental mutations while still allowing `SUPER_ADMIN` elevation when explicitly audited.
 - **Rejected: Storing Raw Unredacted MoR Webhook Payloads or Impersonation Tokens in `audit_logs`:** Raw webhook metadata or bearer tokens in audit tables create credential leakage vectors; redacting payloads via `redact_secrets()` and logging only `session_jti` / metadata keeps forensics complete and secret-free.
 - **Rejected: Blocking Referral Redemptions Synchronously on Soft Heuristics Like IP Matching:** Hard-blocking signups from shared office/university NAT IPs causes false-positive user friction; logging `ReferralLedger` rows with `FLAGGED` status lets legitimate users onboard while giving operators 1-click `VOID` with automatic bonus-day clawback for confirmed abuse.
+
+
+---
+
+## [Standalone Separation, Production Hardening & Responsive UI] - Dual `job/` & `gtm/` SaaS Stacks (2026-12-04)
+
+### 1. What Was Built
+- **Complete Two-Project Repository Split (`job/` & `gtm/`, commit `8951444`):**
+  - Replaced the shared `backend/` and `frontend/` layout with two completely standalone, independently buildable project folders: `job/` (`PRODUCT_LINE=job_seeker`, API `:8000`, Next.js `:3000`, Postgres `:5432`, Redis `:6379`) and `gtm/` (`PRODUCT_LINE=product_marketer`, API `:8001`, Next.js `:3001`, Postgres `:5433`, Redis `:6380`).
+  - Provisioned dedicated `backend/`, `frontend/`, `tests/`, `scripts/`, `pyproject.toml`, `uv.lock`, `alembic.ini`, `Dockerfile`, `docker-compose.yml`, `Makefile`, `.gitignore`, `.env.example`, and `README.md` inside both `job/` and `gtm/`, with root `Makefile`, `README.md`, `ARCHITECTURE.md`, and `CONTRIBUTING.md` updated accordingly.
+- **SaaS Production-Readiness & Full Redis Isolation (`job/` & `gtm/`):**
+  - Propagated `settings.redis_key_prefix` (`job_seeker:` / `product_marketer:`) across every Redis-backed store and worker (`JitteredSendQueueService`, `WarmupRateLimiter`, `FollowUpEngineService`, `FollowUpApprovalHandler`, `ReplyBriefActionHandler`, `GmailInboxWatcherService`, `WeeklyRecrawlWorker`, `MorningDropWorker`, `RedisBillingStore`, `RedisDebounceBuffer`, `RedisChannelIdentityStore`, `RedisHITLSessionRegistry`, and `WebSessionService`).
+  - Hardened backend & frontend Dockerfiles (`uv export --no-emit-project`, non-root users, `STOPSIGNAL SIGTERM`, `NO_PROXY=127.0.0.1,localhost`, proxy-safe loopback healthchecks, standalone Next.js `node server.js`) and Compose manifests (`init: true`, `no-new-privileges:true`, bounded `json-file` log rotation, worker `--healthcheck` probes).
+  - Enforced `Cache-Control: no-store` on `/api/v1/growth/referrals` and `/api/v1/growth/reply-receipt`, blocked `ELEVATED` impersonation tokens when `TenantQuotaOverride.is_suspended` is active, added Next.js `global-error.tsx`, `sitemap.ts`, and `robots.txt` routes with safe empty `NEXT_PUBLIC_SITE_URL` fallbacks, and added matrix CI in `.github/workflows/ci.yml`.
+- **Cross-Device Responsive UI Refinements (`job/frontend/` & `gtm/frontend/`):**
+  - Upgraded form primitives (`ui/input.tsx`, `AuthGate.tsx`) to `text-base sm:text-sm min-h-10` to eliminate iOS Safari focus zoom while keeping compact desktop styling, and added `scroll-padding-top: 5.5rem` plus `.no-scrollbar` in `globals.css`.
+  - Added collapsible mobile/tablet navigation menus (`LandingPage.tsx`), compact mobile sticky headers & 2-column telemetry grids (`TrustDashboard.tsx`), `snap-x` swipeable tabs (`ui/continuous-tabs.tsx`), stacked mobile card-rows (`block md:table`) with full-width filters in `LedgerAnalytics.tsx`, sticky capability columns in `BillingPanel.tsx` & comparison tables, and `h-[100dvh]` safe-area slide-over drawers.
+- **Documentation & Verification:**
+  - Updated `ARCHITECTURE.md` (Admin Parts A1–A2, two-project split, CI, responsive UI) and `CHANGELOG.md`.
+  - Verified independently across `job/` and `gtm/`: Python `ruff format`/`ruff check`, strict `mypy` (103 source files each), `casa_security_check.py`, `alembic heads` (`20261202_0005`), `docker compose config -q`, `196 passed` pytest tests per project, and `npm run typecheck`, `lint`, `test` (`23 passed` in `job/frontend`, `20 passed` in `gtm/frontend`), and Next.js production `build` in both frontends.

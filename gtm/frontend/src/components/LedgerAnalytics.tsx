@@ -611,8 +611,8 @@ export function LedgerAnalytics({
         </Card>
       )}
 
-      <Card className="p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <Card className="p-4 sm:p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-[var(--ink-primary)] font-display">
               GTM Pipeline &amp; Outreach CRM
@@ -622,16 +622,19 @@ export function LedgerAnalytics({
               follow-up due status.
             </p>
           </div>
-          <form onSubmit={handleFilterSubmit} className="flex flex-wrap gap-2">
-            <div className="relative">
-              <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3 top-2.5" />
+          <form
+            onSubmit={handleFilterSubmit}
+            className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full lg:w-auto"
+          >
+            <div className="relative flex-1 sm:flex-initial">
+              <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3 top-3" />
               <Input
                 type="text"
                 aria-label="Search company or contact"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search company or contact"
-                className="pl-9 pr-3 py-2 w-auto"
+                className="pl-9 pr-3 py-2 w-full sm:w-56"
               />
             </div>
             <Select
@@ -642,6 +645,7 @@ export function LedgerAnalytics({
                 setStatusFilter(e.target.value);
                 void onFilterChange(e.target.value, search, false);
               }}
+              className="w-full sm:w-auto"
             >
               <option value="">All Statuses</option>
               <option value="ACTIVE">Active</option>
@@ -653,23 +657,25 @@ export function LedgerAnalytics({
               <option value="DRAFT_READY">Needs Approval</option>
               <option value="RETRYING_CONTACT">Finding Contact</option>
             </Select>
-            <Button type="submit" variant="obsidian" size="md">
-              Filter
-            </Button>
-            {(statusFilter || search || onlyDueNow) && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setOnlyDueNow(false);
-                  setStatusFilter("");
-                  setSearch("");
-                  void onFilterChange("", "", false);
-                }}
-              >
-                Clear
+            <div className="flex gap-2">
+              <Button type="submit" variant="obsidian" size="md" className="flex-1 sm:flex-initial">
+                Filter
               </Button>
-            )}
+              {(statusFilter || search || onlyDueNow) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setOnlyDueNow(false);
+                    setStatusFilter("");
+                    setSearch("");
+                    void onFilterChange("", "", false);
+                  }}
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
           </form>
         </div>
 
@@ -724,9 +730,9 @@ export function LedgerAnalytics({
           </button>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] divide-y divide-[var(--border-subtle)] text-sm">
-            <thead className="bg-[var(--surface-stone)] text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
+        <div className="overflow-x-auto no-scrollbar">
+          <table className="block md:table w-full md:min-w-[720px] md:divide-y md:divide-[var(--border-subtle)] text-sm">
+            <thead className="hidden md:table-header-group bg-[var(--surface-stone)] text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-secondary)]">
               <tr>
                 <th className="px-4 py-3 rounded-l-xl">Account &amp; Signal</th>
                 <th className="px-4 py-3">Decision-Maker &amp; Source</th>
@@ -735,10 +741,13 @@ export function LedgerAnalytics({
                 <th className="px-4 py-3 rounded-r-xl">Follow-Up Timing</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
+            <tbody className="block md:table-row-group space-y-3 md:space-y-0 md:divide-y md:divide-[var(--border-subtle)]">
               {displayedRows.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-[var(--ink-secondary)]">
+                <tr className="block md:table-row">
+                  <td
+                    colSpan={5}
+                    className="block md:table-cell px-4 py-8 text-center text-[var(--ink-secondary)]"
+                  >
                     {onlyDueNow
                       ? "No follow-ups are due right now. All active sequences are on schedule."
                       : "No outreach leads matched yet. Complete onboarding to receive your first Morning Drop."}
@@ -753,8 +762,11 @@ export function LedgerAnalytics({
                   const messageCount = row.sent_emails_count ?? (row.sent_at ? 1 : 0);
 
                   return (
-                    <tr key={row.lead_id} className="hover:bg-[var(--surface-input)] transition">
-                      <td className="px-4 py-3.5 align-top">
+                    <tr
+                      key={row.lead_id}
+                      className="block md:table-row rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-input)]/75 md:bg-transparent p-4 md:p-0 md:border-0 md:rounded-none hover:bg-[var(--surface-input)] transition"
+                    >
+                      <td className="block md:table-cell px-0 pb-2 md:px-4 md:py-3.5 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {row.thread_id ? (
                             <button
@@ -775,7 +787,9 @@ export function LedgerAnalytics({
                             </Badge>
                           )}
                         </div>
-                        <div className="text-xs text-[var(--ink-secondary)]">{row.domain}</div>
+                        <div className="text-xs text-[var(--ink-secondary)] break-all sm:break-normal">
+                          {row.domain}
+                        </div>
                         {(row.signal_source || row.funding_summary) && (
                           <div className="mt-1 flex flex-wrap items-center gap-1">
                             {row.signal_source &&
@@ -803,7 +817,7 @@ export function LedgerAnalytics({
                         )}
                       </td>
 
-                      <td className="px-4 py-3.5 align-top">
+                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top border-t border-[var(--border-subtle)]/60 md:border-t-0">
                         <div className="text-[var(--ink-primary)] font-medium">
                           {row.contact_name ?? "Pending lookup"}
                           {row.contact_role ? (
@@ -813,7 +827,7 @@ export function LedgerAnalytics({
                             </span>
                           ) : null}
                         </div>
-                        <div className="text-xs text-[var(--ink-secondary)]">
+                        <div className="text-xs text-[var(--ink-secondary)] break-all sm:break-normal">
                           {row.contact_email ?? "7-day verified retry"}
                         </div>
                         {row.email_source && /^https?:\/\//i.test(row.email_source) ? (
@@ -832,8 +846,8 @@ export function LedgerAnalytics({
                         ) : null}
                       </td>
 
-                      <td className="px-4 py-3.5 max-w-xs text-[var(--ink-primary)] align-top">
-                        <div className="truncate font-medium">
+                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 md:max-w-xs text-[var(--ink-primary)] align-top border-t border-[var(--border-subtle)]/60 md:border-t-0">
+                        <div className="break-words md:truncate font-medium">
                           {row.subject ?? "Awaiting your approval"}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -863,40 +877,44 @@ export function LedgerAnalytics({
                         </div>
                       </td>
 
-                      <td className="px-4 py-3.5 align-top">
-                        <Badge
-                          variant={badgeVariant}
-                          className={
-                            statusKey === "ACTIVE"
-                              ? "bg-[var(--obsidian-850)] text-[var(--cobalt-tint)] border-[var(--obsidian-border)]"
-                              : undefined
-                          }
-                        >
-                          {STATUS_LABELS[statusKey] ?? statusKey}
-                        </Badge>
-                        {sentTiming ? (
-                          <div className="mt-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
-                            <div className="font-medium text-[var(--ink-primary)]">
-                              {sentTiming.relative}
+                      <td className="block md:table-cell px-0 py-1.5 md:px-4 md:py-3.5 align-top border-t border-[var(--border-subtle)]/60 md:border-t-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2 md:block">
+                          <Badge
+                            variant={badgeVariant}
+                            className={
+                              statusKey === "ACTIVE"
+                                ? "bg-[var(--obsidian-850)] text-[var(--cobalt-tint)] border-[var(--obsidian-border)]"
+                                : undefined
+                            }
+                          >
+                            {STATUS_LABELS[statusKey] ?? statusKey}
+                          </Badge>
+                          {sentTiming ? (
+                            <div className="md:mt-1.5 text-xs text-[var(--ink-secondary)] tabular-nums text-right md:text-left">
+                              <div className="font-medium text-[var(--ink-primary)]">
+                                {sentTiming.relative}
+                              </div>
+                              <div className="text-[11px] text-[var(--ink-muted)]">
+                                {sentTiming.exactDate}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-[var(--ink-muted)]">
-                              {sentTiming.exactDate}
+                          ) : (
+                            <div className="md:mt-1.5 text-xs text-[var(--ink-muted)]">
+                              Not sent yet
                             </div>
-                          </div>
-                        ) : (
-                          <div className="mt-1.5 text-xs text-[var(--ink-muted)]">
-                            Not sent yet
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </td>
 
-                      <td className="px-4 py-3.5 align-top tabular-nums">
-                        <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                          Step {row.followup_step}/3
+                      <td className="block md:table-cell px-0 pt-2 md:px-4 md:py-3.5 align-top tabular-nums border-t border-[var(--border-subtle)]/60 md:border-t-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2 md:block">
+                          <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                            Step {row.followup_step}/3
+                          </div>
+                          <Badge variant={followupTiming.variant} className="md:mt-1">
+                            {followupTiming.label}
+                          </Badge>
                         </div>
-                        <Badge variant={followupTiming.variant} className="mt-1">
-                          {followupTiming.label}
-                        </Badge>
                         {followupTiming.detail && (
                           <div className="text-[11px] text-[var(--ink-muted)] mt-1">
                             {followupTiming.detail}
@@ -922,16 +940,16 @@ export function LedgerAnalytics({
             role="dialog"
             aria-modal="true"
             aria-labelledby="crm-thread-dialog-title"
-            className="h-full w-full max-w-2xl bg-white shadow-2xl border-l border-[var(--border-subtle)] flex flex-col overflow-hidden"
+            className="h-[100dvh] w-full max-w-2xl bg-white shadow-2xl border-l border-[var(--border-subtle)] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="px-6 py-5 border-b border-[var(--border-subtle)] bg-[var(--surface-stone)] flex items-start justify-between gap-4">
+            <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-[var(--border-subtle)] bg-[var(--surface-stone)] flex items-start justify-between gap-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3
                     id="crm-thread-dialog-title"
-                    className="text-xl font-semibold text-[var(--ink-primary)] font-display truncate"
+                    className="text-lg sm:text-xl font-semibold text-[var(--ink-primary)] font-display truncate"
                   >
                     {selectedLead.company_name}
                   </h3>
@@ -962,7 +980,7 @@ export function LedgerAnalytics({
                   {selectedLead.contact_email && (
                     <>
                       <span>•</span>
-                      <span className="font-mono">{selectedLead.contact_email}</span>
+                      <span className="font-mono break-all">{selectedLead.contact_email}</span>
                     </>
                   )}
                 </div>
@@ -971,14 +989,14 @@ export function LedgerAnalytics({
                 type="button"
                 aria-label="Close thread details"
                 onClick={closeModal}
-                className="p-2 rounded-xl border border-[var(--border-subtle)] bg-white text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+                className="p-2 rounded-xl border border-[var(--border-subtle)] bg-white text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5">
               {/* Match & Verified Source Summary */}
               <Card variant="stone" className="p-4 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

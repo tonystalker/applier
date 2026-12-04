@@ -264,44 +264,47 @@ export function TrustDashboard() {
   return (
     <div className="min-h-screen bg-[var(--surface-stone)] text-[var(--ink-primary)]">
       <header className="sticky top-0 z-30 backdrop-blur-md border-b transition-colors bg-[var(--obsidian-950)]/95 text-white border-[var(--obsidian-border)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="h-7 w-7 rounded-lg inline-flex items-center justify-center bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] text-white">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="h-7 w-7 rounded-lg inline-flex items-center justify-center bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] text-white shrink-0">
                 <ShieldCheck className="w-4 h-4 text-[var(--cobalt-tint)]" />
               </span>
-              <span className="text-lg font-bold tracking-tight text-white">
+              <span className="text-base sm:text-lg font-bold tracking-tight text-white truncate">
                 GTM Outreach Copilot
               </span>
-              <Badge variant="darkLavender" className="text-xs">
+              <Badge variant="darkLavender" className="hidden xs:inline-flex text-[11px] sm:text-xs">
                 Product Marketing • GTM
               </Badge>
               <Badge
                 variant={overview.user.plan_tier === "FREE" ? "darkPeach" : "obsidian"}
-                className="text-xs"
+                className="text-[11px] sm:text-xs"
               >
                 {formatPlanName(overview.user.plan_tier)}
               </Badge>
             </div>
-            <div className="text-xs mt-1 tabular-nums text-slate-400">
-              {overview.user.email} • Daily quota: {usedToday}/{limitToday} • Warm-up Day{" "}
-              {overview.warmup.warmup_day}
-            </div>
-          </div>
 
-          <Button
-            type="button"
-            variant="outlineDark"
-            size="sm"
-            onClick={handleLogout}
-            className="self-start sm:self-auto px-3.5 py-2"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </Button>
+            <Button
+              type="button"
+              variant="outlineDark"
+              size="sm"
+              onClick={handleLogout}
+              className="shrink-0 min-h-9 px-3 sm:px-3.5 py-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </Button>
+          </div>
+          <div className="text-xs tabular-nums text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="truncate max-w-full">{overview.user.email}</span>
+            <span aria-hidden="true">•</span>
+            <span>Daily quota: {usedToday}/{limitToday}</span>
+            <span aria-hidden="true">•</span>
+            <span>Warm-up Day {overview.warmup.warmup_day}</span>
+          </div>
         </div>
 
-        <div className="max-w-6xl mx-auto px-4 sm:px-6">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6">
           <ContinuousTabs
             variant="underline"
             tone="obsidian"
@@ -313,24 +316,24 @@ export function TrustDashboard() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7 space-y-6">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-12 sm:py-7 space-y-6">
         {/* Obsidian Live Workspace Telemetry Strip */}
         <Card
           variant="obsidianElevated"
-          className="relative overflow-hidden px-5 py-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+          className="relative overflow-hidden px-4 sm:px-5 py-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
         >
           <Spotlight size={240} />
           <BorderTrail size={68} />
-          <div className="relative z-10 flex items-center gap-3">
+          <div className="relative z-10 flex items-start sm:items-center gap-3 min-w-0">
             <span className="h-9 w-9 rounded-xl bg-[var(--obsidian-850)] border border-[var(--obsidian-border)] inline-flex items-center justify-center shrink-0">
               <Sparkles className="w-4 h-4 text-[var(--cobalt-tint)]" />
             </span>
-            <div>
-              <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs font-mono uppercase tracking-wider text-[var(--cobalt-tint)]">
                 <StatusIndicator state="active" size="sm" />
                 <span>GTM Signal Command • Guardrails Active</span>
               </div>
-              <div className="text-sm font-medium text-white">
+              <div className="text-xs sm:text-sm font-medium text-white break-words mt-0.5">
                 {overview.gmail.connected
                   ? `Sending via ${overview.gmail.account_email}`
                   : "Connect Gmail to activate warm-up dispatch"}{" "}
@@ -342,7 +345,7 @@ export function TrustDashboard() {
             </div>
           </div>
 
-          <div className="relative z-10 flex flex-wrap items-center gap-3 text-xs tabular-nums">
+          <div className="relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-3 text-xs tabular-nums">
             <div className="rounded-xl bg-[var(--obsidian-950)] border border-[var(--obsidian-border)] px-3 py-1.5">
               <span className="text-slate-400">Active playbook: </span>
               <span className="font-semibold text-[var(--cobalt-tint)]">{activePlaybookName}</span>

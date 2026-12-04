@@ -8,6 +8,7 @@ import { CheckKey } from "@/components/ui/check-key";
 import { ContinuousTabs } from "@/components/ui/continuous-tabs";
 import { CopyField } from "@/components/ui/copy-field";
 import { InView } from "@/components/ui/in-view";
+import { Input, Select } from "@/components/ui/input";
 import { ProgressChecklist } from "@/components/ui/progress-checklist";
 import { Spotlight } from "@/components/ui/spotlight";
 import { StatusIndicator } from "@/components/ui/status-indicator";
@@ -181,5 +182,35 @@ describe("UI Primitives & Micro-interactions", () => {
       </MotionConfig>
     );
     expect(container.querySelector('[aria-hidden="true"]')?.children.length).toBe(0);
+  });
+
+  it("applies mobile zoom-safe typography and touch-friendly scroll containers", () => {
+    render(
+      <div>
+        <Input aria-label="Mobile input" placeholder="Email" />
+        <Select aria-label="Mobile select">
+          <option value="all">All</option>
+        </Select>
+        <ContinuousTabs
+          variant="underline"
+          ariaLabel="Responsive tabs"
+          value="one"
+          onValueChange={() => undefined}
+          items={[
+            { id: "one", label: "Overview" },
+            { id: "two", label: "Analytics" },
+          ]}
+        />
+      </div>
+    );
+
+    const inputEl = screen.getByLabelText("Mobile input");
+    const selectEl = screen.getByLabelText("Mobile select");
+    const navEl = screen.getByRole("navigation", { name: "Responsive tabs" });
+    expect(inputEl.className).toContain("text-base");
+    expect(inputEl.className).toContain("sm:text-sm");
+    expect(selectEl.className).toContain("min-h-10");
+    expect(navEl.className).toContain("no-scrollbar");
+    expect(navEl.className).toContain("snap-x");
   });
 });

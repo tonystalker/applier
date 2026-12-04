@@ -240,25 +240,32 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
 
       {/* GTM Service Capability Comparison Matrix */}
       {billing.plans.length > 0 && (
-        <Card variant="obsidian" className="p-6 space-y-4">
-          <div>
-            <h3 className="text-base font-semibold font-display text-white">
-              Service Capabilities by Offering Level
-            </h3>
-            <p className="text-xs mt-0.5 text-slate-300">
-              Compare buying-signal outreach quotas, A/B reply attribution, and multi-campaign
-              workspaces.
-            </p>
+        <Card variant="obsidian" className="p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-semibold font-display text-white">
+                Service Capabilities by Offering Level
+              </h3>
+              <p className="text-xs mt-0.5 text-slate-300">
+                Compare buying-signal outreach quotas, A/B reply attribution, and multi-campaign
+                workspaces.
+              </p>
+            </div>
+            <span className="sm:hidden text-[11px] font-medium text-slate-400">
+              Swipe table to compare plans
+            </span>
           </div>
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y text-xs divide-white/10">
+          <div className="overflow-x-auto no-scrollbar">
+            <table className="min-w-[540px] w-full divide-y text-xs divide-white/10">
               <thead className="text-left text-[11px] font-semibold uppercase tracking-[0.06em] bg-[var(--obsidian-950)] text-slate-400">
                 <tr>
-                  <th className="px-4 py-2.5 rounded-l-xl">Service Capability</th>
+                  <th className="sticky left-0 z-10 bg-[var(--obsidian-950)] px-3 sm:px-4 py-2.5 rounded-l-xl">
+                    Service Capability
+                  </th>
                   {billing.plans.map((p, idx) => (
                     <th
                       key={p.tier}
-                      className={`px-4 py-2.5 text-center ${
+                      className={`px-3 sm:px-4 py-2.5 text-center whitespace-nowrap ${
                         idx === billing.plans.length - 1 ? "rounded-r-xl" : ""
                       }`}
                     >
@@ -269,22 +276,26 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
               </thead>
               <tbody className="divide-y divide-white/10">
                 <tr>
-                  <td className="px-4 py-2.5 font-medium text-white">Daily Gmail Send Limit</td>
+                  <td className="sticky left-0 z-10 bg-[var(--obsidian-900)] px-3 sm:px-4 py-2.5 font-medium text-white">
+                    Daily Gmail Send Limit
+                  </td>
                   {billing.plans.map((p) => (
                     <td
                       key={p.tier}
-                      className="px-4 py-2.5 text-center font-semibold tabular-nums text-white"
+                      className="px-3 sm:px-4 py-2.5 text-center font-semibold tabular-nums text-white whitespace-nowrap"
                     >
                       {p.daily_send_limit}/day
                     </td>
                   ))}
                 </tr>
                 <tr>
-                  <td className="px-4 py-2.5 font-medium text-white">Campaign Workspaces</td>
+                  <td className="sticky left-0 z-10 bg-[var(--obsidian-900)] px-3 sm:px-4 py-2.5 font-medium text-white">
+                    Campaign Workspaces
+                  </td>
                   {billing.plans.map((p) => (
                     <td
                       key={p.tier}
-                      className="px-4 py-2.5 text-center font-semibold tabular-nums text-white"
+                      className="px-3 sm:px-4 py-2.5 text-center font-semibold tabular-nums text-white"
                     >
                       {p.max_workspaces}
                     </td>
@@ -292,7 +303,7 @@ export function BillingPanel({ token, billing }: BillingPanelProps) {
                 </tr>
                 {CAPABILITY_ROWS.map((cap) => (
                   <tr key={cap.key}>
-                    <td className="px-4 py-2.5">
+                    <td className="sticky left-0 z-10 bg-[var(--obsidian-900)] px-3 sm:px-4 py-2.5 min-w-[180px]">
                       <div className="font-medium text-white">{cap.label}</div>
                       <div className="text-[11px] text-slate-400">{cap.hint}</div>
                     </td>

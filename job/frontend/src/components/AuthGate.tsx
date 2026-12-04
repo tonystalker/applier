@@ -104,14 +104,14 @@ export function AuthGate({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@company.com"
-                    className="w-full min-w-0 bg-transparent py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                    className="w-full min-w-0 bg-transparent py-2.5 sm:py-2 text-base sm:text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                   />
                 </div>
                 <Button
                   type="submit"
                   disabled={busy}
                   size="pill"
-                  className="rounded-xl sm:rounded-full shrink-0"
+                  className="w-full sm:w-auto min-h-11 sm:min-h-0 rounded-xl sm:rounded-full shrink-0"
                 >
                   <span>{busy ? "Sending..." : "Continue with Magic Code"}</span>
                   <ArrowRight className="w-3.5 h-3.5 shrink-0" />
